@@ -48,6 +48,7 @@ class RefreshedTokens:
     access_token: str
     refresh_token: Optional[str]
     id_token: Optional[str]
+    expires_in: Optional[float] = None
 
 
 def _parse_curl_header_dump(raw: bytes) -> dict:
@@ -166,4 +167,5 @@ def refresh_access_token(refresh_token: str, timeout: float = 30.0,
         access_token=access_token,
         refresh_token=data.get("refresh_token"),  # may be absent; caller keeps the old one
         id_token=data.get("id_token"),
+        expires_in=data["expires_in"] if isinstance(data.get("expires_in"), (int, float)) else None,
     )
