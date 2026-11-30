@@ -121,17 +121,21 @@ _LIMIT_KEYS = ("limit", "allowance", "creditslimit", "creditlimit", "totalcredit
 _REMAINING_KEYS = ("remaining", "creditsremaining", "remainingcredits", "creditremaining")
 
 
+_CREDIT_OBJECT_WORDS = ("credit", "usage", "quota", "balance", "currentperiod")
+
+
 def _flatten(body, depth: int = 0, out: Optional[dict] = None) -> dict:
-    """{normalized key: number} over a few levels of nesting. The first
-    occurrence wins, so a top-level figure beats a nested one of the same name."""
+    """{normalized key: number} over a few levels of nesting. Descends only
+    into credit-shaped objects, so `seats: {used, limit}` is never read as the
+    allowance. The first occurrence wins, so a top-level figure beats a nested one."""
     out = {} if out is None else out
     if isinstance(body, dict) and depth < 3:
         for key, value in body.items():
             number = _number(value)
             if number is not None:
                 out.setdefault(_norm(key), number)
-        for value in body.values():
-            if isinstance(value, dict):
+        for key, value in body.items():
+            if isinstance(value, dict) and (depth > 0 or any(w in _norm(key) for w in _CREDIT_OBJECT_WORDS)):
                 _flatten(value, depth + 1, out)
     return out
 
