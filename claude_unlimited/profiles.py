@@ -56,6 +56,13 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
         raise ValidationError(f"Unknown tag_color; must be one of {_TAG_COLORS}.")
 
 
+def _validate_effort_for_kind(kind: str, effort: Optional[str]) -> None:
+    """Grok takes fewer effort tiers than the shared validator allows (no
+    `none`, no `max`); a Profile that pinned one would 400 on every request."""
+    if kind == "grok" and effort is not None and effort not in grok_models.EFFORTS:
+        raise ValidationError(f"The reasoning effort of a Grok profile must be one of {list(grok_models.EFFORTS)}.")
+
+
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
     """Delegates to net_scope, which upstream.py reads too — the rule that
     decides what is saved and the rule that decides what is sent must be the
@@ -247,6 +254,7 @@ def create_profile(
 ) -> Profile:
     _validate(name, kind, base_url, auth_mode, tag_color)
     codex_reasoning_effort = upgrade_reasoning_effort(codex_reasoning_effort)
+    _validate_effort_for_kind(kind, codex_reasoning_effort)
     # Same reachable-from-HTTP surface as update_profile: POST /api/profiles
     # hands this a decoded JSON body. `priority` is excluded because None is
     # legitimate here and means "compute the next free slot" just below.
@@ -495,6 +503,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
 
         updated = replace(existing, **changes)
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
+        _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
         released: list[Profile] = []
         if updated.forced_for_subagents:
             others, released = _claim_forced_subagents(

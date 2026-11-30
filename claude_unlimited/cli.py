@@ -493,6 +493,26 @@ _MIXED_MODEL_LABELS = {
 }
 
 
+_GROK_MODEL_LABELS = {
+    "FABLE": ("Fable 5.2 | Grok 4.7", "Served by Grok · reasoning: xhigh"),
+    "OPUS": ("Opus 5.5 | Grok 4.7", "Served by Grok · reasoning: high"),
+    "SONNET": ("Sonnet 5.5 | Grok 4.7", "Served by Grok · reasoning: medium"),
+    "HAIKU": ("Haiku 5.5 | Grok 4.7 Build Fast", "Served by Grok · reasoning: low"),
+}
+_GROK_MIXED_LABELS = {
+    tier: (name, desc.replace("Served by Grok", "Whichever account is active · Grok"))
+    for tier, (name, desc) in _GROK_MODEL_LABELS.items()
+}
+
+# kind -> (labels when pinned to it, labels on a rotated mixed pool, the word
+# the description leads with). A kind not listed (oauth, api) keeps Claude Code's
+# own native labels.
+_PICKER_LABELS = {
+    "codex": (_CODEX_MODEL_LABELS, _MIXED_MODEL_LABELS, "Codex"),
+    "grok": (_GROK_MODEL_LABELS, _GROK_MIXED_LABELS, "Grok"),
+}
+
+
 def _fetch_parity_labels(host: str, port: int, token: str, timeout: float = 2.0) -> dict:
     """`{claude_id: (name, effort)}` from the daemon's own parity list.
 
@@ -550,17 +570,19 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
     The env mechanism has only four tier slots (FABLE/OPUS/SONNET/HAIKU); a
     parity list with extra rows advertises them via /v1/models but Claude
     Code's picker can relabel at most these four — see the README note."""
-    kind = getattr(forced_profile, "kind", None)
     if forced_profile is not None:
-        labels = _CODEX_MODEL_LABELS if kind == "codex" else None
-        codex_pinned = kind == "codex"
+        kind = getattr(forced_profile, "kind", None)
     else:
-        has_codex = any(getattr(p, "kind", None) == "codex" for p in (enabled_profiles or []))
-        # An all-Claude pool never mislabels anything; leave it native.
-        labels = _MIXED_MODEL_LABELS if has_codex else None
-        codex_pinned = False
-    if labels is None:
+        kinds = {getattr(p, "kind", None) for p in (enabled_profiles or [])}
+        # An all-Claude pool never mislabels anything; leave it native. With
+        # both providers in the pool, Codex's names are the ones shown.
+        kind = "codex" if "codex" in kinds else "grok" if "grok" in kinds else None
+    entry = _PICKER_LABELS.get(kind)
+    if entry is None:
         return
+    codex_pinned = forced_profile is not None   # (the name predates Grok: "pinned to one provider")
+    pinned_labels, mixed_labels, provider_word = entry
+    labels = pinned_labels if codex_pinned else mixed_labels
 
     live = _fetch_parity_labels(host, port, token) if (host and port and token) else {}
     fable_id = _newest_fable_id()
@@ -573,7 +595,8 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
         if match is not None:
             name, effort = match
             name = _relead_newer_tier(live, tier_id, _MODEL_TIER_FAMILY[tier], name)
-            lead = "Served by Codex" if codex_pinned else "Whichever account is active · Codex"
+            lead = (f"Served by {provider_word}" if codex_pinned
+                    else f"Whichever account is active · {provider_word}")
             description = f"{lead} · reasoning: {effort}" if effort else lead
         elif live:
             # Fetch succeeded but the user's parity list has no row for this
