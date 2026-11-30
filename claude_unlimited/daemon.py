@@ -745,7 +745,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             last_use = usage_history.latest_by_profile()
             now_utc = datetime.now(timezone.utc)
             for item in items:
-                item["live_agents"] = live_agents.get(item["id"], 0)
+                # A disabled account serves nothing, so a leftover pin is not a live agent.
+                item["live_agents"] = live_agents.get(item["id"], 0) if item["enabled"] else 0
                 # The widget's "serving now" block. last_* is the latest
                 # COMPLETED request (usage is recorded once known), so it is
                 # labelled as the latest, never as what is running this second.
