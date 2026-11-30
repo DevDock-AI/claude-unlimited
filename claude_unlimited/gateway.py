@@ -1871,11 +1871,12 @@ class Gateway:
             self._in_flight.add(profile.id)
             self._in_flight_since.setdefault(profile.id, time.monotonic())
 
-        provider = responses_backend.for_profile(profile).provider
+        backend = responses_backend.for_profile(profile)
+        provider = backend.provider
         try:
             branch = project_attribution.branch_key(headers, body)
             result = openai_bridge.run(profile, credential, body,
-                                        parity=pool.settings.model_parity,
+                                        parity=responses_backend.parity_for(backend, pool.settings),
                                         context=openai_bridge.ConversationContext(
                                             claude_session_id=branch[0] if branch else None,
                                             agent_id=(branch[1] if branch and branch[1] != project_attribution.MAIN_BRANCH
@@ -1903,7 +1904,7 @@ class Gateway:
 
         codex_headers = _filter_openai_headers(result.headers)
         known_rt = self._runtime.get(profile.id)
-        observation = responses_backend.for_profile(profile).classify(
+        observation = backend.classify(
             result.status, codex_headers, now, error_text=result.error_text,
             period_end=known_rt.resets_at if known_rt is not None else None)
         # Credits ride along on both 200s and 429s and never decide a state on

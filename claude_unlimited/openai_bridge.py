@@ -155,7 +155,7 @@ def _installation_id() -> str:
 # daemon lifetime, not one on every request. Deliberately not persisted: a
 # model that comes back, or an account that gains access to one, should be
 # retried after a restart rather than written off permanently.
-_MODEL_SUBSTITUTIONS: dict[str, str] = {}
+_MODEL_SUBSTITUTIONS: dict[tuple[Optional[str], str], str] = {}
 _MODEL_SUBSTITUTION_LOCK = threading.Lock()
 
 # Matched against the error body, not the status code: the backend answers 400
@@ -234,20 +234,20 @@ def forget_model_substitutions() -> None:
         _EFFORT_SUBSTITUTIONS.clear()
 
 
-def _substitute_model(model: str) -> str:
+def _substitute_model(host: Optional[str], model: str) -> str:
     with _MODEL_SUBSTITUTION_LOCK:
         seen = set()
-        while model in _MODEL_SUBSTITUTIONS and model not in seen:
+        while (host, model) in _MODEL_SUBSTITUTIONS and model not in seen:
             seen.add(model)
-            model = _MODEL_SUBSTITUTIONS[model]
+            model = _MODEL_SUBSTITUTIONS[host, model]
         return model
 
 
-def _remember_substitution(rejected: str, accepted: str) -> None:
+def _remember_substitution(host: Optional[str], rejected: str, accepted: str) -> None:
     if rejected == accepted:
         return
     with _MODEL_SUBSTITUTION_LOCK:
-        _MODEL_SUBSTITUTIONS[rejected] = accepted
+        _MODEL_SUBSTITUTIONS[host, rejected] = accepted
 
 
 def _build_headers(cred: openai_credential.StoredOpenAICredential, *, is_subscription: bool,
@@ -523,11 +523,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     # is honoured as the first candidate but is not the only one: a pinned
     # model that gets retired should degrade to a working one rather than take
     # the Profile down with it.
-    # Gated with the ladder, not before it: the memo is a process-global dict
-    # keyed by model name alone, so a substitution learned against the Codex
-    # backend would otherwise be applied to a same-named model on a completely
-    # different server.
-    first_choice = _substitute_model(target.model) if fmt.uses_model_ladder else target.model
+    first_choice = _substitute_model(parts.hostname, target.model) if fmt.uses_model_ladder else target.model
     candidates = [first_choice]
     if fmt.uses_model_ladder:
         # Scoped to formats served by the Codex backend, whose lineup the
@@ -586,7 +582,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             raise OpenAIBridgeError(f"Could not reach {parts.hostname}: {exc}") from exc
 
         if resp.status < 400:
-            _remember_substitution(target.model, model)
+            _remember_substitution(parts.hostname, target.model, model)
             served_model = model
             break
 

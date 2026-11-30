@@ -1790,7 +1790,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 s = update_settings(**body)
-                if "model_parity" in body:
+                if "model_parity" in body or "grok_model_parity" in body:
                     from . import openai_bridge
                     openai_bridge.forget_model_substitutions()
                 self._send_json(200, {"settings": asdict(s)})
