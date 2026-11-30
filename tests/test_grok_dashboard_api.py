@@ -32,3 +32,31 @@ def test_a_bad_grok_parity_is_refused_and_saves_nothing(running_server):
     assert status == 400
     _, body = _request(f"{base}/api/settings")
     assert body["settings"]["grok_model_parity"] == []
+
+
+def test_a_grok_profile_is_listed_with_its_kind_tier_and_overrides_and_never_a_credential(running_server):
+    import claude_unlimited.profiles as profile_repo
+    from claude_unlimited.openai_credential import StoredOpenAICredential, encode
+    base, csrf = running_server
+    cred = encode(StoredOpenAICredential(access_token="secret-access-token", refresh_token="secret-refresh",
+                                         account_id="user-1", client_id="client-1"))
+    profile_repo.create_profile(name="G", kind="grok", credential=cred, credential_already_encoded=True,
+                                auth_mode="grok_subscription", account_uuid="user-1", plan="SuperGrok Lite",
+                                codex_model="grok-4.6", codex_reasoning_effort="low")
+    status, body = _request(f"{base}/api/profiles")
+    assert status == 200
+    [p] = body["profiles"]
+    assert (p["kind"], p["auth_mode"], p["plan"], p["codex_model"], p["codex_reasoning_effort"]) == (
+        "grok", "grok_subscription", "SuperGrok Lite", "grok-4.6", "low")
+    assert {"usage_5h_percent", "usage_5h_resets_at", "usage_window_label", "state", "status_word"} <= set(p)
+    assert "secret-access-token" not in str(body) and "secret-refresh" not in str(body)
+
+
+def test_the_grok_cli_switch_is_a_setting_that_defaults_off(running_server):
+    base, csrf = running_server
+    _, body = _request(f"{base}/api/settings")
+    assert body["settings"]["grok_cli_serving"] is False
+    status, body = _request(f"{base}/api/settings", "PATCH", {"grok_cli_serving": True}, {"X-CSRF-Token": csrf})
+    assert status == 200 and body["settings"]["grok_cli_serving"] is True
+    status, _ = _request(f"{base}/api/settings", "PATCH", {"grok_cli_serving": "yes"}, {"X-CSRF-Token": csrf})
+    assert status == 400

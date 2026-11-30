@@ -834,7 +834,7 @@ function renderStatsRank(rows, { valueOf, metaOf }) {
 
 // One colour per provider kind, from the theme tokens — the same mapping the
 // dock uses, so a Codex line is teal in both places.
-const STATS_KIND_COLOR = { codex: 'var(--codex)', oauth: 'var(--accent)', api: 'var(--text-dim)', other: 'var(--warn)' };
+const STATS_KIND_COLOR = { codex: 'var(--codex)', grok: 'var(--grok)', oauth: 'var(--accent)', api: 'var(--text-dim)', other: 'var(--warn)' };
 
 // The chart is drawn by a small vendored chart library (served from /vendor). Hand-rolled
 // SVG got us a shape but no cursor, no hit-testing and no per-point readout;
@@ -961,12 +961,12 @@ function statsCssVar(name) {
 /// CSS var() string means nothing.
 /// "oauth" is our internal kind, not a product. Users see Claude / Codex / API.
 function kindLabel(kind) {
-  const names = { oauth: 'Claude', codex: 'Codex', api: 'API', other: 'Other' };
+  const names = { oauth: 'Claude', codex: 'Codex', grok: 'Grok', api: 'API', other: 'Other' };
   return names[kind] || (kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : '');
 }
 
 function statsKindColor(kind) {
-  const map = { codex: '--codex', oauth: '--accent', api: '--text-dim' };
+  const map = { codex: '--codex', grok: '--grok', oauth: '--accent', api: '--text-dim' };
   return statsCssVar(map[kind] || '--warn');
 }
 
@@ -1244,9 +1244,13 @@ const API_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 // without it.
 const CODEX_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>';
 
+// GROK: a plain ring-and-slash mark, not a vendor logo.
+const GROK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8 16 16 8"/></svg>';
+
 function kindIcon(p) {
   if (p.kind === 'oauth') return OAUTH_ICON;
   if (p.kind === 'codex') return CODEX_ICON;
+  if (p.kind === 'grok') return GROK_ICON;
   return API_ICON;
 }
 
@@ -1308,6 +1312,12 @@ function liveAgentsPill(p) {
 }
 
 function planBadge(p) {
+  if (p.kind === 'grok') {
+    // p.plan is xAI's own tier name ("SuperGrok Lite"), shown as reported; an
+    // api_key Profile has no subscription tier.
+    const grokLabel = p.auth_mode === 'api_key' ? t('profiles.kind_codex_api_key_badge') : (p.plan || t('profiles.kind_grok_badge'));
+    return `<span class="plan-badge grok">${GROK_ICON}<span>${esc(grokLabel)}</span></span>`;
+  }
   if (p.kind === 'codex') {
     // An api_key codex Profile is a raw OpenAI API key — there's no ChatGPT
     // plan tier to show for it at all, so it gets its own label instead of
@@ -1600,6 +1610,7 @@ function renderProfileCard(p) {
   // like oauth.
   const kindLabel = p.kind === 'oauth' ? '' :
     p.kind === 'codex' ? (p.auth_mode === 'api_key' ? esc(p.base_url || 'api.openai.com') : '') :
+    p.kind === 'grok' ? (p.auth_mode === 'api_key' ? esc(p.base_url || 'api.x.ai') : '') :
     esc(p.base_url || 'api.anthropic.com');
 
   const has5h = p.usage_5h_percent !== null && p.usage_5h_percent !== undefined;
@@ -1636,7 +1647,7 @@ function renderProfileCard(p) {
   return `
     <div class="p-card ${isActive ? 'active-card' : ''}${tagClass}" data-id="${esc(p.id)}"${tagStyle}>
       <div class="p-top">
-        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}">${kindIcon(p)}</div>
+        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}">${kindIcon(p)}</div>
         <span class="p-name">${esc(p.name)}</span>
         ${planBadge(p)}${tokenExpiryTag(p)}${subagentTag(p)}${fableLeaveTag(p)}${loadSharePill(p)}${liveAgentsPill(p)}
         ${p.in_use_now ? `<span class="used-now-pill"><span class="used-now-dot"></span>${esc(t('profiles.used_now_tag'))}</span>` : ''}
@@ -1716,6 +1727,11 @@ let _profileStatusFilter = 'all';
 let _profileSort = 'priority';
 
 function oauthKindLabel(p) {
+  if (p.kind === 'grok') {
+    return p.auth_mode === 'api_key'
+      ? `${t('profiles.kind_grok_api')} · ${esc(p.base_url || 'api.x.ai')}`
+      : t('profiles.kind_grok_subscription');
+  }
   if (p.kind === 'codex') {
     return p.auth_mode === 'chatgpt_subscription'
       ? t('profiles.kind_codex_chatgpt')
@@ -1779,7 +1795,7 @@ function renderProfileTableRow(p) {
         <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>
       </div>
       <div class="row-name-cell">
-        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}">${kindIcon(p)}</div>
+        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}">${kindIcon(p)}</div>
         <div class="row-name-text">
           <div class="p-name">${esc(p.name)} ${planBadge(p)}${tokenExpiryTag(p)}${subagentTag(p)}${fableLeaveTag(p)}${loadSharePill(p)}${liveAgentsPill(p)}${p.in_use_now ? `<span class="used-now-pill"><span class="used-now-dot"></span>${esc(t('profiles.used_now_tag'))}</span>` : ''}${creditsPill(p)}${paymentRequiredBadge(p)}</div>
           <div class="p-kind">${kindLabel}</div>${modelUsageChips(p)}
@@ -2148,6 +2164,7 @@ function openProfileDetailModal(profileId) {
   pdIcon.innerHTML = kindIcon(p);
   pdIcon.classList.toggle('has-tag', !!p.tag_color);
   pdIcon.classList.toggle('kind-codex', p.kind === 'codex');
+  pdIcon.classList.toggle('kind-grok', p.kind === 'grok');
   pdIcon.style.setProperty('--tag-color', p.tag_color || '');
   document.getElementById('pd_name').firstChild.textContent = p.name + ' ';
   document.getElementById('pd_name_input').value = p.name;
@@ -2528,7 +2545,8 @@ function renderCostRow(profiles, costByProfile) {
   setLiveHtml(el, profiles.map((p) => {
     // A chatgpt_subscription codex Profile is flat-fee, like oauth. Only an
     // api-kind Profile, or a codex Profile in api_key auth_mode, is metered.
-    const isFlatFee = p.kind === 'oauth' || (p.kind === 'codex' && p.auth_mode === 'chatgpt_subscription');
+    const isFlatFee = p.kind === 'oauth' || (p.kind === 'codex' && p.auth_mode === 'chatgpt_subscription')
+      || (p.kind === 'grok' && p.auth_mode === 'grok_subscription');
     if (isFlatFee) {
       const hasPct = p.usage_5h_percent !== null && p.usage_5h_percent !== undefined;
       const pct = hasPct ? `${p.usage_5h_percent}%` : '—';
@@ -3591,6 +3609,8 @@ function selectType(type) {
   const codexChatgpt = type === 'codex' && _selectedCodexAuthMode === 'chatgpt_subscription';
   const codexApiKey = type === 'codex' && _selectedCodexAuthMode === 'api_key';
   document.getElementById('codexAddAccountPane').style.display = codexChatgpt ? '' : 'none';
+  // Grok accounts are CLI-created (cu add-grok-account), like Claude's: a pane with the command, no form.
+  document.getElementById('grokAddAccountPane').style.display = type === 'grok' ? '' : 'none';
 
   // manualPane (name + credential + advanced settings) covers 'api' and
   // codex's api_key sub-choice. A chatgpt_subscription codex account is
@@ -3620,7 +3640,7 @@ function selectType(type) {
   // An API key reports no Fable limit, so "leave when it is spent" has
   // nothing to act on there.
   document.getElementById('f_leave_fable_wrap').style.display = type === 'api' ? 'none' : '';
-  document.getElementById('saveBtn').style.display = (type === 'import' || (type === 'oauth' && !oauthToken) || codexChatgpt) ? 'none' : '';
+  document.getElementById('saveBtn').style.display = (type === 'import' || (type === 'oauth' && !oauthToken) || codexChatgpt || type === 'grok') ? 'none' : '';
 }
 
 // Closes a modal on a genuine backdrop click, but not when the click is the
