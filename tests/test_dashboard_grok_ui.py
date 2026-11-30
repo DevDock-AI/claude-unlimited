@@ -1,0 +1,62 @@
+"""The Grok half of the dashboard. There is no JS test runner, so the real
+static/app.js is run in node against a stub DOM (tests/js/dashboard_render.js)
+and these tests read what it rendered, saved and toggled."""
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+PKG = ROOT / "claude_unlimited"
+
+
+@pytest.fixture(scope="module")
+def rendered():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    run = subprocess.run([node, str(ROOT / "tests" / "js" / "dashboard_render.js")],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_a_grok_card_names_its_tier_and_weekly_window_like_a_codex_one(rendered):
+    assert "SuperGrok Lite" in rendered["grok_card"]
+    assert "7d weekly" in rendered["grok_card"] and "exhausted" in rendered["grok_card"]
+    assert "Plus" in rendered["codex_card"] and "7d weekly" in rendered["codex_card"]
+
+
+def test_the_grok_detail_modal_shows_overrides_and_saves_them_in_the_shared_fields(rendered):
+    d = rendered["grok_detail"]
+    assert (d["grok_fields"], d["codex_fields"]) == ("", "none")
+    assert (d["model"], d["effort"]) == ("grok-x", "high")
+    assert d["status"] == "exhausted" and "7d weekly" in d["bars"]
+    saved = rendered["grok_detail_save"]
+    assert saved["codex_model"] == "grok-y" and saved["codex_reasoning_effort"] is None
+    assert rendered["codex_detail"]["grok_fields"] == "none"  # codex profiles never see them
+
+
+def test_the_grok_map_editor_adds_saves_and_resets_through_the_settings_endpoint(rendered):
+    assert rendered["map_rows"][:3] == ["grok_claude_0=claude-opus-5-5", "grok_model_0=grok-x", "grok_effort_0=high"]
+    assert rendered["map_after_add"][-1] == {"claude_model": "claude-sonnet-5-5", "model": "grok-y", "effort": "medium"}
+    [saved] = rendered["map_save"]
+    assert [r["claude_model"] for r in saved["grok_model_parity"]] == ["claude-opus-5-5", "claude-sonnet-5-5"]
+    assert rendered["map_reset"] == [{"grok_model_parity": []}]
+
+
+def test_the_grok_cli_toggle_patches_the_setting_and_the_sections_need_a_grok_profile(rendered):
+    assert rendered["cli_toggle"] == [{"grok_cli_serving": True}] and rendered["cli_toggle_off_class"] is False
+    assert rendered["visible_with_grok"] == {"cli": "", "map": ""}
+    assert rendered["visible_without_grok"] == {"cli": "none", "map": "none"}
+
+
+def test_every_grok_string_the_page_asks_for_exists_in_english():
+    en = json.loads((PKG / "locales" / "en.json").read_text(encoding="utf-8"))
+    page = (PKG / "static" / "app.js").read_text(encoding="utf-8") + (PKG / "static" / "index.html").read_text(encoding="utf-8")
+    asked = set(re.findall(r"""['"]((?:settings\.grok|modal\.detail\.grok)[a-z0-9_.]*)['"]""", page))
+    assert asked and [k for k in asked if k not in en] == []
+    assert [k for k in en if k.startswith(("settings.grok", "modal.detail.grok")) and k not in asked] == []
