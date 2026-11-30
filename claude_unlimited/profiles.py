@@ -48,7 +48,7 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
         raise ValidationError("Profile name is too long (max 80 characters).")
     if kind not in _VALID_KINDS:
         raise ValidationError(f"Unknown Profile kind {kind!r}; must be one of {_VALID_KINDS}.")
-    if kind in ("api", "codex") and auth_mode not in _VALID_AUTH_MODES:
+    if connectors.get(kind).auth_modes and auth_mode not in _VALID_AUTH_MODES:
         raise ValidationError(f"Unknown auth_mode {auth_mode!r}; must be one of {_VALID_AUTH_MODES}.")
     if base_url:
         _validate_base_url(base_url, kind)
