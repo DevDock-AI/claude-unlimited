@@ -66,7 +66,8 @@ def upstream_path(path: str, query: str = "") -> Optional[str]:
 def thread_key(parsed: dict, headers: dict) -> Optional[str]:
     """The conversation a request belongs to: the CLI's `x-grok-conv-id`."""
     lowered = {k.lower(): v for k, v in headers.items()}
-    return (lowered.get("x-grok-conv-id") or (parsed.get("prompt_cache_key") if isinstance(parsed, dict) else None)
+    key = parsed.get("prompt_cache_key") if isinstance(parsed, dict) else None
+    return (lowered.get("x-grok-conv-id") or (key if isinstance(key, str) else None)
             or lowered.get("x-grok-session-id") or None)
 
 
