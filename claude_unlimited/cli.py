@@ -37,7 +37,7 @@ from . import i18n
 from . import updater
 from . import profiles as profile_repo
 from . import responses_backend
-from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, ensure_app_dir, load_pool
+from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
 # The escalation ladder for stopping a process. SIGKILL is Unix-only — even
@@ -2022,6 +2022,69 @@ def add_codex_account() -> int:
     return 0
 
 
+GROK_INSTALL_HINT = "Install Grok Build first (https://x.ai/cli), then run this command again."
+
+
+def add_grok_account(device_auth: bool = False) -> int:
+    """`claude-unlimited add-grok-account`: logs into a Grok (SuperGrok /
+    Grok Build) subscription via `grok login`, under a throwaway GROK_HOME so
+    it never touches the `~/.grok` login on this machine.
+
+    Mirrors add_codex_account(): one interactive step, then the credential is
+    moved into secret_store (openai_credential's shape) and the plaintext
+    auth.json goes with the whole directory, which is removed on every exit,
+    success or not. The daemon never shells out to `grok` again: requests and
+    refreshes use grok_backend.py's direct HTTPS calls."""
+    _banner()
+    if not shutil.which("grok"):
+        print(f"The Grok CLI (`grok`) was not found on PATH. {GROK_INSTALL_HINT}", file=sys.stderr)
+        return 1
+
+    GROK_ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+    home = GROK_ACCOUNTS_DIR / secrets.token_hex(8)
+    home.mkdir()
+    try:
+        home.chmod(0o700)
+    except OSError:
+        pass
+    try:
+        return _add_grok_account_in(home, device_auth)
+    finally:
+        _discard_login_dir(home)   # also the plaintext auth.json `grok login` wrote
+
+
+def _add_grok_account_in(home: Path, device_auth: bool) -> int:
+    from . import grok_backend, openai_credential
+
+    print("Signing in to the Grok account you want to add — this uses an isolated GROK_HOME, so it")
+    print("will NOT affect the `grok` login in ~/.grok.\n")
+    login_proc = _run_tool(["grok", "login", "--device-auth" if device_auth else "--oauth"],
+                           env={**os.environ, "GROK_HOME": str(home)})
+    if login_proc.returncode != 0:
+        print("\n`grok login` did not complete successfully.", file=sys.stderr)
+        return 1
+
+    try:
+        login = grok_backend.read_login(home / "auth.json")
+    except grok_backend.GrokAuthError as exc:
+        print(f"Logged in, but could not read the new account's credentials: {exc}", file=sys.stderr)
+        return 1
+
+    encoded = openai_credential.encode(grok_backend.credential_from_login(login))
+    try:
+        profile, reused = profile_repo.upsert_grok_profile(
+            name=login.email or "Grok account", user_id=login.user_id, encoded_credential=encoded)
+    except (profile_repo.ValidationError, profile_repo.ProfileRepositoryError) as exc:
+        print(f"Logged in, but could not save the profile: {exc}", file=sys.stderr)
+        return 1
+
+    if not reused:
+        _prime_via_daemon(profile.id)
+    print(f"\n{'Refreshed existing profile' if reused else 'Added profile'}: {profile.name}")
+    print("\nManage priority, threshold, and everything else for it from the Dashboard.")
+    return 0
+
+
 def _drop_plaintext_login(config_dir: Path, filename: str) -> None:
     """Deletes the plaintext token file a login tool wrote, once its contents
     are in the OS keystore.
@@ -2220,6 +2283,10 @@ def main(argv=None) -> int:
     sub.add_parser("add-account", aliases=["ac"],
                     help="log into a Claude account via an isolated Claude Code session "
                          "(doesn't affect other logged-in accounts) and add it as a Profile")
+    grok_acct = sub.add_parser("add-grok-account", help="log into a Grok (xAI SuperGrok) subscription via an "
+                                                        "isolated `grok login` and add it as a grok-kind Profile")
+    grok_acct.add_argument("--device-auth", action="store_true",
+                           help="sign in with a device code instead of opening a browser")
     sub.add_parser("add-codex-account", aliases=["aca"],
                     help="log into a ChatGPT/Codex subscription via an isolated "
                          "session and add it as a codex-kind Profile")
@@ -2276,6 +2343,8 @@ def main(argv=None) -> int:
         return doctor()
     if args.cmd in ("add-account", "ac"):
         return add_account()
+    if args.cmd == "add-grok-account":
+        return add_grok_account(device_auth=args.device_auth)
     if args.cmd in ("add-codex-account", "aca"):
         return add_codex_account()
     if args.cmd == "reauth":
