@@ -117,18 +117,18 @@ def _norm(key) -> str:
     return re.sub(r"[^a-z0-9]", "", str(key).lower())
 
 
-_PERCENT_KEYS = ("usedpercent", "percentused", "usagepercent", "usedpercentage", "percentageused", "usagepercentage")
+_PERCENT_KEYS = ("creditusagepercent", "usedpercent", "percentused", "usagepercent", "usedpercentage", "percentageused", "usagepercentage")
 _USED_KEYS = ("used", "usage", "creditsused", "usedcredits", "consumed", "creditused")
 _LIMIT_KEYS = ("limit", "allowance", "creditslimit", "creditlimit", "totalcredits", "quota", "includedcredits", "cap")
 _REMAINING_KEYS = ("remaining", "creditsremaining", "remainingcredits", "creditremaining", "balance", "creditbalance")
 
 
 _CREDIT_OBJECT_WORDS = ("credit", "usage", "quota", "balance", "currentperiod", "period")
-_WRAPPERS = ("data", "credits", "result")
+_WRAPPERS = ("data", "credits", "result", "config")
 _TIER_KEYS = ("subscriptiontier", "tier", "plan", "planname")
 _PERIOD_KEYS = ("currentperiod", "period")
-_END_KEYS = ("end", "endtime", "periodend", "resetsat", "resetat")
-_START_KEYS = ("start", "starttime", "periodstart")
+_END_KEYS = ("end", "endtime", "periodend", "billingperiodend", "resetsat", "resetat")
+_START_KEYS = ("start", "starttime", "periodstart", "billingperiodstart")
 
 
 def _roots(body: dict) -> list:
@@ -209,7 +209,10 @@ def parse_billing(body) -> Optional[Billing]:
         return None
     roots = _roots(body)
     period = _period(roots)
-    start, end = _moment(_get(period, _START_KEYS)), _moment(_get(period, _END_KEYS))
+    start = _moment(_get(period, _START_KEYS)) or next(
+        (m for r in roots if (m := _moment(_get(r, ("billingperiodstart",)))) is not None), None)
+    end = _moment(_get(period, _END_KEYS)) or next(
+        (m for r in roots if (m := _moment(_get(r, ("billingperiodend",)))) is not None), None)
     kind = str(_get(period, ("type",)) or "").upper()
     minutes = next((m for name, m in _PERIOD_MINUTES if name in kind), None)
     if minutes is None and start is not None and end is not None and end > start:
@@ -218,7 +221,7 @@ def parse_billing(body) -> Optional[Billing]:
     for root in roots:
         for key, value in _flatten(root).items():
             fields.setdefault(key, value)
-    return Billing(plan=_tier(roots), percent=_derive_percent(fields), resets_at=end,
+    return Billing(plan=_tier(roots) or _tier([period]), percent=_derive_percent(fields), resets_at=end,
                    window_minutes=minutes or (_WEEK_MINUTES if period else None))
 
 

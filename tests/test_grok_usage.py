@@ -490,3 +490,14 @@ def test_fetch_info_on_an_unrecognised_200_says_why_in_the_reply_and_the_activit
     expected = "billing read: HTTP 200, unrecognised billing response, no tier or period found; keys: mystery{inner}"
     assert (status, body["ok"], body["status"], body["message"]) == (200, False, 200, expected)
     assert expected in [e.meta for e in activity.list_events()]
+
+
+def test_real_billing_shape_is_read_from_the_config_wrapper():
+    body = {"config": {"currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"}, "creditUsagePercent": 37.5,
+                       "billingPeriodStart": "2026-11-25T00:00:00Z", "billingPeriodEnd": "2026-12-02T00:00:00Z",
+                       "prepaidBalance": {}, "isUnifiedBillingUser": True}}
+    b = grok_observation.parse_billing(body)
+    assert b.percent == 37.5
+    assert b.resets_at.isoformat().startswith("2026-12-02")
+    assert b.window_minutes == 7 * 24 * 60
+    assert grok_observation.billing_problem(body) is None
