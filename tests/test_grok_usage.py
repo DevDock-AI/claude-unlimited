@@ -312,3 +312,95 @@ def test_a_full_window_read_parks_the_account_until_the_reset(daemon_env, monkey
     daemon._run_usage_probe_tick()
     rt = gw.runtime_snapshot()[p.id]
     assert rt.state.value in ("draining", "exhausted") and rt.resets_at == END_DT
+
+
+def test_a_plan_only_billing_read_is_not_repeated_every_tick(daemon_env, monkeypatch):
+    # A read that returns only the tier (no percent) is still a read: the next
+    # one waits the usual 5-10 minutes rather than firing on every 30s tick.
+    daemon, gw, scheduler, profile_repo = daemon_env
+    _stored_grok_login(profile_repo)
+    urls = []
+    monkeypatch.setattr(usage_probe, "_urlopen", lambda request, timeout: urls.append(1) or _Response(KNOWN_SHAPE))
+    scheduler.note_activity()
+    daemon._run_usage_probe_tick()
+    daemon._run_usage_probe_tick()
+    assert len(urls) == 1
+
+
+# ---- Fetch info and priming: the billing read, never a /responses ping ----------------------
+
+@pytest.fixture
+def grok_server(daemon_env, monkeypatch):
+    import threading
+    import claude_unlimited.connection_test as connection_test
+    daemon, _gw, _scheduler, profile_repo = daemon_env
+    monkeypatch.setattr(connection_test, "_last_test_at", {})
+    monkeypatch.setattr(connection_test, "secret_store", profile_repo.secret_store)   # never the real keystore
+    monkeypatch.setattr(gateway_module.openai_bridge, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no /responses ping for a usage read")))
+    server = daemon.make_server(host="127.0.0.1", port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", daemon, profile_repo
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _fetch_info(base, daemon, profile_id):
+    import urllib.request
+    req = urllib.request.Request(f"{base}/api/profiles/{profile_id}/refresh", data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json", "X-CSRF-Token": daemon._CSRF_TOKEN})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return resp.status, json.loads(resp.read())
+
+
+def _billing(monkeypatch, body):
+    monkeypatch.setattr(usage_probe, "_urlopen", lambda request, timeout: _Response(body))
+
+
+def test_fetch_info_on_a_grok_account_records_the_tier_xai_reports(grok_server, monkeypatch):
+    base, daemon, profile_repo = grok_server
+    p = _stored_grok_login(profile_repo)
+    _billing(monkeypatch, {**KNOWN_SHAPE, "usedPercent": 31})
+    status, body = _fetch_info(base, daemon, p.id)
+    assert (status, body["ok"], body["status"]) == (200, True, 200)
+    assert body["profile"]["plan"] == "SuperGrok Lite" and body["profile"]["usage_5h_percent"] == 31.0
+    assert profile_repo.list_profiles()[0].plan == "SuperGrok Lite"
+
+
+def test_fetch_info_keeps_a_known_tier_when_billing_omits_it_and_follows_a_change(grok_server, monkeypatch):
+    base, daemon, profile_repo = grok_server
+    p = _stored_grok_login(profile_repo)
+    _billing(monkeypatch, KNOWN_SHAPE)
+    _fetch_info(base, daemon, p.id)
+    _billing(monkeypatch, {"currentPeriod": PERIOD})                           # tier absent: keep what we know
+    import claude_unlimited.connection_test as connection_test
+    connection_test._last_test_at.clear()
+    assert _fetch_info(base, daemon, p.id)[1]["profile"]["plan"] == "SuperGrok Lite"
+    _billing(monkeypatch, {**KNOWN_SHAPE, "subscriptionTier": "SuperGrok Heavy"})   # upgraded
+    connection_test._last_test_at.clear()
+    assert _fetch_info(base, daemon, p.id)[1]["profile"]["plan"] == "SuperGrok Heavy"
+
+
+def test_fetch_info_reports_a_refused_billing_read_as_not_ok(grok_server, monkeypatch):
+    base, daemon, profile_repo = grok_server
+    p = _stored_grok_login(profile_repo)
+
+    def denied(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 401, "no", None, None)
+
+    monkeypatch.setattr(usage_probe, "_urlopen", denied)
+    status, body = _fetch_info(base, daemon, p.id)
+    assert (status, body["ok"], body["status"], body["profile"]["plan"]) == (200, False, 401, None)
+
+
+def test_priming_a_new_grok_account_reads_billing(daemon_env, monkeypatch):
+    # What add-grok-account asks the daemon for once the login is saved.
+    daemon, _gw, _scheduler, profile_repo = daemon_env
+    monkeypatch.setattr(gateway_module.openai_bridge, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no /responses ping for a usage read")))
+    p = _stored_grok_login(profile_repo)
+    _billing(monkeypatch, KNOWN_SHAPE)
+    daemon._prime_profile(p.id)
+    assert profile_repo.list_profiles()[0].plan == "SuperGrok Lite"
