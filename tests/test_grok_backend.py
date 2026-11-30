@@ -6,8 +6,9 @@ import pytest
 import claude_unlimited.grok_backend as grok_backend
 import claude_unlimited.openai_bridge as bridge_module
 import claude_unlimited.openai_login as login_module
-from claude_unlimited import codex_state, openai_credential, responses_backend
-from claude_unlimited.config import Pool, Profile, save_pool
+from claude_unlimited import connection_test, codex_state, openai_credential, responses_backend
+from claude_unlimited.config import Pool, Profile, Settings, save_pool
+from claude_unlimited.gateway import Gateway
 from claude_unlimited.openai_bridge import ConversationContext, run
 from claude_unlimited.openai_credential import StoredOpenAICredential, decode, encode
 from grok_fixtures import CLIENT_ID, USER_ID, auth_entry, auth_json, jwt
@@ -221,3 +222,47 @@ def test_the_registry_serves_grok_and_still_knows_codex():
     assert grok.subscription_url == "https://cli-chat-proxy.grok.com/v1/responses"
     assert responses_backend.get("codex").subscription_auth_mode == "chatgpt_subscription"
     assert grok.certainly_fits_bytes < responses_backend.get("codex").certainly_fits_bytes   # 256K < 272K
+
+
+@pytest.mark.parametrize("kind,auth_mode,expected", [
+    ("grok", "grok_subscription", "grok-custom"),
+    ("codex", "chatgpt_subscription", "gpt-5.5"),
+])
+@pytest.mark.parametrize("probe", [False, True])
+def test_saved_parity_only_applies_to_its_backend(monkeypatch, kind, auth_mode, expected, probe):
+    model = "claude-haiku-4-5-20251001"
+    profile = _profile(kind=kind, auth_mode=auth_mode, automatic=True)
+    save_pool(Pool(profiles=[profile], settings=Settings(
+        model_parity=[{"claude_model": model, "model": "gpt-5.5"}],
+        grok_model_parity=[{"claude_model": model, "model": "grok-custom"}],
+    )))
+    store = FakeSecretStore()
+    store.set_token(profile.id, _cred())
+    monkeypatch.setattr("claude_unlimited.gateway.secret_store", store)
+    monkeypatch.setattr(connection_test, "secret_store", store)
+    monkeypatch.setattr(connection_test, "_last_test_at", {})
+    conns = _install_fake_connections(monkeypatch, [_turn("call_1")])
+    if probe:
+        assert connection_test.test_connection(profile.id)["ok"]
+    else:
+        result = Gateway().handle("POST", "/v1/messages", {}, _body(FIRST, model))
+        assert result.status == 200
+        list(result.body_chunks)
+    assert json.loads(conns[0].requests[0]["body"])["model"] == expected
+
+
+@pytest.mark.parametrize("kind", ["grok", "codex"])
+def test_model_substitution_stays_on_the_host_that_rejected_it(monkeypatch, kind):
+    grok = _profile(codex_model="shared-model")
+    codex = _profile(kind="codex", auth_mode="chatgpt_subscription", codex_model="shared-model")
+    first, other = (grok, codex) if kind == "grok" else (codex, grok)
+    reject = FakeHTTPResponse(400, {}, b'{"error":{"message":"The model shared-model does not exist"}}')
+    conns = _install_fake_connections(monkeypatch, [reject, *[_turn(str(i)) for i in range(3)]])
+    monkeypatch.setattr(bridge_module, "_MODEL_SUBSTITUTIONS", {})
+    for profile in (first, other, first):
+        result = run(profile, _cred(), _body(FIRST))
+        assert result.status == 200
+        list(result.body_chunks)
+    models = [json.loads(c.requests[0]["body"])["model"] for c in conns]
+    assert models[1] != "shared-model"
+    assert models == ["shared-model", models[1], "shared-model", models[1]]
