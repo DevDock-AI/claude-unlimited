@@ -484,3 +484,115 @@ def test_response_headers_with_only_a_weekly_window_are_a_weekly_reading():
         "anthropic-ratelimit-unified-5h-utilization": "bad",
         "anthropic-ratelimit-unified-7d-utilization": "0.3",
         "anthropic-ratelimit-unified-7d-reset": "1793862000"}) is None
+
+
+# ---------------------------------------------------------------------------
+# Plan backfill: an oauth Profile with no plan gets one profile lookup a day,
+# riding the usage tick, until its plan is known.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def plan_env(daemon_env, monkeypatch, tmp_path):
+    daemon, gw, _scheduler, profile_repo = daemon_env
+    clock = {"now": 1_000_000.0}
+    scheduler = Scheduler(clock=lambda: clock["now"], state_file=tmp_path / "plan_probe_state.json")
+    monkeypatch.setattr(daemon, "_usage_probe", scheduler)
+    monkeypatch.setattr(usage_probe, "fetch_anthropic_usage", lambda token: ProbeResult(status=500))
+    lookups = []
+    account = {"fields": {}}
+
+    def fake_lookup(token):
+        from claude_unlimited.anthropic_oauth import AccountProfile
+        lookups.append(token)
+        if isinstance(account["fields"], Exception):
+            raise account["fields"]
+        return AccountProfile(account_uuid="u1", email=None, display_name=None, org_uuid=None,
+                              org_name=None, **{"has_claude_max": None, "has_claude_pro": None,
+                                                **account["fields"]})
+
+    monkeypatch.setattr(daemon, "_account_profile_lookup", fake_lookup)
+    scheduler.note_activity()
+    return daemon, gw, profile_repo, clock, lookups, account
+
+
+def _plan(profile_repo, profile_id):
+    return next(p.plan for p in profile_repo.list_profiles() if p.id == profile_id)
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({"has_claude_max": False, "has_claude_pro": True}, "pro"),
+    ({"has_claude_max": True, "has_claude_pro": False, "rate_limit_tier": "default_claude_max_5x"}, "max"),
+    ({"has_claude_max": True, "rate_limit_tier": "default_claude_max_20x"}, "ultra"),
+    ({"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_ultra"}, "ultra"),
+    ({"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team"}, None),
+])
+def test_a_tick_fills_in_a_missing_claude_plan(plan_env, fields, expected):
+    daemon, _gw, profile_repo, _clock, lookups, account = plan_env
+    p = profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = fields
+
+    daemon._run_usage_probe_tick()
+
+    assert lookups == ["sk-ant-12345678"]
+    assert _plan(profile_repo, p.id) == expected
+
+
+def test_a_plan_lookup_runs_once_a_day_while_the_plan_is_unknown(plan_env):
+    daemon, _gw, profile_repo, clock, lookups, account = plan_env
+    p = profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team"}
+
+    daemon._run_usage_probe_tick()
+    clock["now"] += 23 * 3600
+    daemon._usage_probe.note_activity()
+    daemon._run_usage_probe_tick()
+    assert len(lookups) == 1                        # unknown plan, but inside the day
+
+    clock["now"] += 3600
+    daemon._usage_probe.note_activity()
+    account["fields"] = {"has_claude_max": True}
+    daemon._run_usage_probe_tick()
+    assert len(lookups) == 2 and _plan(profile_repo, p.id) == "max"
+
+    clock["now"] += 2 * 24 * 3600
+    daemon._usage_probe.note_activity()
+    daemon._run_usage_probe_tick()
+    assert len(lookups) == 2                        # known now: never asked again
+
+
+def test_a_failed_plan_lookup_is_swallowed_and_waits_a_day(plan_env):
+    daemon, _gw, profile_repo, clock, lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    p = profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = ProfileLookupError("Anthropic rejected this token (HTTP 500)")
+
+    daemon._run_usage_probe_tick()
+    clock["now"] += 600
+    daemon._run_usage_probe_tick()
+
+    assert len(lookups) == 1 and _plan(profile_repo, p.id) is None
+
+
+def test_a_plan_lookup_is_never_sent_while_idle_or_for_other_accounts(plan_env, monkeypatch):
+    daemon, gw, profile_repo, clock, lookups, account = plan_env
+    from claude_unlimited.observation import AuthInvalid
+    account["fields"] = {"has_claude_max": True}
+    disabled = profile_repo.create_profile(name="Off", kind="oauth", credential="sk-ant-11111111", account_uuid="u2")
+    profile_repo.update_profile(disabled.id, enabled=False)
+    invalid = profile_repo.create_profile(name="Dead", kind="oauth", credential="sk-ant-22222222", account_uuid="u3")
+    gw.runtime_snapshot()
+    with gw._lock:
+        gw._observe(invalid.id, AuthInvalid(), datetime.now(timezone.utc))
+    profile_repo.create_profile(name="Setup token", kind="oauth", credential="sk-ant-33333333",
+                                account_uuid="u4", token_expires_at=2_000_000_000_000)
+    profile_repo.create_profile(name="Key", kind="api", credential="sk-ant-api-12345678")
+    profile_repo.create_profile(name="GPT", kind="codex", credential="sk-codex-12345678")
+    monkeypatch.setattr(usage_probe, "fetch_codex_usage", lambda cred: ProbeResult(status=500))
+
+    daemon._run_usage_probe_tick()
+    assert lookups == []
+
+    idle = profile_repo.create_profile(name="Idle", kind="oauth", credential="sk-ant-44444444", account_uuid="u5")
+    clock["now"] += usage_probe.IDLE_AFTER_SECONDS + 1
+    daemon._run_usage_probe_tick()
+    assert lookups == [] and _plan(profile_repo, idle.id) is None

@@ -182,7 +182,9 @@ This is the part worth being explicit about:
     backs off to hours, not minutes);
   - while you're active, reading each subscription account's usage from the provider's
     read-only usage endpoint every 5–10 minutes. It pauses after 30 minutes idle and sends
-    no messages ([details](#keeping-usage-numbers-fresh)).
+    no messages ([details](#keeping-usage-numbers-fresh));
+  - for a Claude account whose plan (Pro/Max/Ultra) is still unknown, one read-only
+    account-profile lookup, at most once a day while you're active.
 
 ---
 

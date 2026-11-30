@@ -73,6 +73,8 @@ def no_real_usage_endpoint_calls(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("a test tried to reach a real usage endpoint")
     monkeypatch.setattr(usage_probe, "_urlopen", refuse)
+    import claude_unlimited.daemon as daemon
+    monkeypatch.setattr(daemon, "_account_profile_lookup", refuse)
 
 
 @pytest.fixture(autouse=True)

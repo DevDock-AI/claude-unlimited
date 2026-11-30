@@ -2187,6 +2187,34 @@ def _probe_usage(profile) -> None:
         activity.record("error", f"{profile.name} — usage check paused", meta=message)
 
 
+# The plan backfill's one network call; the suite refuses it by default.
+_account_profile_lookup = anthropic_oauth.fetch_account_profile
+
+
+def _backfill_plan(pool, candidates) -> None:
+    """Detects the plan of one Claude account that has none, so its card can
+    show Pro/Max/Ultra. The plan is otherwise read only when an account is
+    added, so an account added before detection existed, pasted with its
+    account UUID, restored from an older export, or whose lookup failed kept
+    None forever. Same read-only profile lookup the add flows use, at most one
+    per tick and once a day per account (Scheduler.claim_plan_lookup)."""
+    for c in candidates:
+        profile = pool.get(c.profile_id)
+        # A `claude setup-token` token lacks the user:profile scope; its lookup can only fail.
+        if (c.provider != usage_probe.PROVIDER_ANTHROPIC or profile.plan
+                or profile.token_expires_at is not None
+                or not _usage_probe.claim_plan_lookup(profile.id, c.provider)):
+            continue
+        try:
+            token = _gateway._maybe_refresh_credential(profile, profile_repo.secret_store.get_token(profile.id))
+            plan = anthropic_oauth.plan_from_account(_account_profile_lookup(token))
+            if plan:
+                profile_repo.update_profile(profile.id, plan=plan)
+        except Exception:  # noqa: BLE001 - tried again after the daily gate
+            pass
+        return
+
+
 def _run_usage_probe_tick() -> None:
     """One pass: read usage for whichever accounts are due. Never overlaps
     itself (a resume can race the timer), never raises."""
@@ -2196,10 +2224,12 @@ def _run_usage_probe_tick() -> None:
         pool = load_pool()
         if not pool.settings.keep_usage_fresh:
             return
-        for profile_id in _usage_probe.due(_usage_probe_candidates(pool)):
+        candidates = _usage_probe_candidates(pool)
+        for profile_id in _usage_probe.due(candidates):
             profile = pool.get(profile_id)
             if profile is not None:
                 _probe_usage(profile)
+        _backfill_plan(pool, candidates)
     except Exception:  # noqa: BLE001 - a background courtesy, never a crash
         pass
     finally:

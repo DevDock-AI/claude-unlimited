@@ -67,6 +67,8 @@ AUTH_BACKOFF_CEILING_SECONDS = 24 * 3600.0
 FAILURE_BACKOFF_SECONDS = 300.0
 FAILURE_BACKOFF_CEILING_SECONDS = 3600.0
 FAILURES_BEFORE_LOGGING = 3
+# An oauth Profile with no plan gets one profile lookup a day until one succeeds.
+PLAN_LOOKUP_INTERVAL_SECONDS = 24 * 3600.0
 
 _BACKOFF = {
     "rate_limited": (RATE_LIMIT_BACKOFF_SECONDS, RATE_LIMIT_BACKOFF_CEILING_SECONDS),
@@ -389,6 +391,24 @@ class Scheduler:
         ready.sort(key=lambda c: -1.0 if c.observed_at is None else c.observed_at)
         return [c.profile_id for c in ready[:MAX_PROBES_PER_TICK]]
 
+    def claim_plan_lookup(self, profile_id: str, provider: str) -> bool:
+        """Whether a plan lookup for this account may go out now: only while
+        the user is active, never while the provider is paused, and at most
+        once per PLAN_LOOKUP_INTERVAL_SECONDS. A True answer records the
+        attempt first, so a lookup that fails also waits a day."""
+        now = self._clock()
+        with self._lock:
+            if not self._active(now):
+                return False
+            state = self._loaded()
+            last = state["plan_lookups"].get(profile_id)
+            if state["providers"].get(provider, 0) > now or (
+                    isinstance(last, (int, float)) and now - last < PLAN_LOOKUP_INTERVAL_SECONDS):
+                return False
+            state["plan_lookups"][profile_id] = now
+            self._save()
+            return True
+
     # -- what happened --
     def record(self, profile_id: str, provider: str, result: ProbeResult) -> Optional[str]:
         """Applies backoff for a non-success. Returns a short message when the
@@ -439,11 +459,11 @@ class Scheduler:
 
     def _loaded(self) -> dict:
         if self._state is None:
-            state = {"profiles": {}, "providers": {}}
+            state = {"profiles": {}, "providers": {}, "plan_lookups": {}}
             try:
                 data = json.loads(self._file().read_text())
                 if isinstance(data, dict):
-                    for key in ("profiles", "providers"):
+                    for key in state:
                         if isinstance(data.get(key), dict):
                             state[key] = data[key]
             except (OSError, json.JSONDecodeError):
