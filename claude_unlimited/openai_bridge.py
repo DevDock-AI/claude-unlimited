@@ -64,6 +64,7 @@ class OpenAIBridgeResult:
     status: int
     headers: dict[str, str]
     body_chunks: Iterator[bytes]
+    error_text: Optional[str] = None   # an error response's body, for the kinds that classify on it (grok)
 
 
 def _uuid7() -> str:
@@ -631,7 +632,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             message = raw.decode("utf-8", errors="replace")[:2000]
             yield json.dumps({"type": "error", "error": {"type": "api_error", "message": message}}).encode("utf-8")
 
-        return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks())
+        return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks(),
+                                  error_text=text)
 
     assert resp is not None and conn is not None  # candidates is never empty
     response_headers = dict(resp.getheaders())

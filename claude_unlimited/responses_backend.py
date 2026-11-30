@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from . import gpt_windows, grok_backend, grok_models, openai_login, openai_models
+from . import gpt_windows, grok_backend, grok_models, grok_observation, openai_login, openai_models, openai_observation
 
 RESPONSES_MAX_REQUEST_BYTES = 50 * 1024 * 1024  # OpenAI's image-input limit; xAI's is unverified, so the same one
 
@@ -54,6 +54,8 @@ class ResponsesBackend:
     # gateway._request_guard's stage-1 cutoff: a body smaller than this cannot
     # exceed this backend's smallest window, so it is never parsed or sized.
     certainly_fits_bytes: int
+    # (status, allowlisted lowercase headers, now, *, error_text, period_end) -> Observation
+    classify: Callable
     max_request_bytes: int = RESPONSES_MAX_REQUEST_BYTES
 
 
@@ -67,6 +69,10 @@ def _codex_refresh(cred):
     # Through the module attribute at call time, so a test (or a future
     # caller) replacing openai_login.refresh_access_token still takes effect.
     return openai_login.refresh_access_token(cred.refresh_token)
+
+
+def _codex_classify(status, headers, now, *, error_text=None, period_end=None):
+    return openai_observation.classify(status, headers, now)   # Codex reads quota off the headers alone
 
 
 BACKENDS: dict[str, ResponsesBackend] = {
@@ -87,6 +93,7 @@ BACKENDS: dict[str, ResponsesBackend] = {
         window_for=gpt_windows.window_for,
         profile_windows=openai_models.codex_profile_windows,
         certainly_fits_bytes=gpt_windows.CERTAINLY_FITS_BYTES,
+        classify=_codex_classify,
     ),
     "grok": ResponsesBackend(
         kind="grok",
@@ -105,6 +112,7 @@ BACKENDS: dict[str, ResponsesBackend] = {
         window_for=grok_models.window_for,
         profile_windows=grok_models.profile_windows,
         certainly_fits_bytes=grok_models.estimated_floor_bytes(),
+        classify=grok_observation.classify,
     ),
 }
 
