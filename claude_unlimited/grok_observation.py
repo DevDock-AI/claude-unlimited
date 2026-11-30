@@ -8,10 +8,12 @@ Two inputs, both parsed defensively because neither shape is documented:
     `usage_pool_exhausted` are the account's allowance being spent;
     `concurrency_limit`, `global_rate_limit` are momentary);
   * GET /billing?format=credits, read by usage_probe.fetch_grok_usage. Only
-    `subscriptionTier` and `currentPeriod{type,start,end}` are known to exist.
-    The usage figures are derived from whatever used / limit / remaining /
-    percent fields turn up, and when none do the account simply shows no
-    percent: the tier is still recorded, nothing is invented.
+    `subscriptionTier` and `currentPeriod{type,start,end}` are known to exist,
+    so the tier, the period and the usage figures are looked for under the
+    spellings and wrappers (`data`, `credits`, `result`) a real answer could
+    plausibly use. When no percent is derivable the account simply shows none:
+    the tier is still recorded, nothing is invented. A body that yields
+    neither is explained by billing_problem(), never silently dropped.
 
 The billing reading is handed to the existing pipeline as synthesized
 `x-codex-primary-*` headers (the way usage_probe already does for Codex), so a
@@ -118,10 +120,54 @@ def _norm(key) -> str:
 _PERCENT_KEYS = ("usedpercent", "percentused", "usagepercent", "usedpercentage", "percentageused", "usagepercentage")
 _USED_KEYS = ("used", "usage", "creditsused", "usedcredits", "consumed", "creditused")
 _LIMIT_KEYS = ("limit", "allowance", "creditslimit", "creditlimit", "totalcredits", "quota", "includedcredits", "cap")
-_REMAINING_KEYS = ("remaining", "creditsremaining", "remainingcredits", "creditremaining")
+_REMAINING_KEYS = ("remaining", "creditsremaining", "remainingcredits", "creditremaining", "balance", "creditbalance")
 
 
-_CREDIT_OBJECT_WORDS = ("credit", "usage", "quota", "balance", "currentperiod")
+_CREDIT_OBJECT_WORDS = ("credit", "usage", "quota", "balance", "currentperiod", "period")
+_WRAPPERS = ("data", "credits", "result")
+_TIER_KEYS = ("subscriptiontier", "tier", "plan", "planname")
+_PERIOD_KEYS = ("currentperiod", "period")
+_END_KEYS = ("end", "endtime", "periodend", "resetsat", "resetat")
+_START_KEYS = ("start", "starttime", "periodstart")
+
+
+def _roots(body: dict) -> list:
+    """The body, then the objects a real answer may wrap it in, each read as a
+    top level of its own (so `data.seats` is still not credit-shaped)."""
+    roots = [body]
+    for _ in range(2):
+        for root in list(roots):
+            for key, value in root.items():
+                if _norm(key) in _WRAPPERS and isinstance(value, dict) and value not in roots:
+                    roots.append(value)
+    return roots
+
+
+def _get(obj: dict, names: tuple):
+    """First value under a key whose normalized name is in `names`, in `names` order."""
+    normed = {_norm(k): v for k, v in obj.items()}
+    return next((normed[n] for n in names if n in normed), None)
+
+
+def _tier(roots: list) -> Optional[str]:
+    for root in roots:
+        sub = _get(root, ("subscription",))
+        if isinstance(sub, dict):
+            sub = _get(sub, ("tier", "name", "plan"))
+        for value in (_get(root, _TIER_KEYS), sub):
+            if isinstance(value, dict):
+                value = _get(value, ("name", "tier", "displayname"))
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _period(roots: list) -> dict:
+    for root in roots:
+        value = _get(root, _PERIOD_KEYS)
+        if isinstance(value, dict):
+            return value
+    return {}
 
 
 def _flatten(body, depth: int = 0, out: Optional[dict] = None) -> dict:
@@ -161,16 +207,45 @@ def parse_billing(body) -> Optional[Billing]:
     object. Never raises, whatever the body is."""
     if not isinstance(body, dict):
         return None
-    tier = body.get("subscriptionTier")
-    plan = tier.strip() if isinstance(tier, str) and tier.strip() else None
-    period = body.get("currentPeriod") if isinstance(body.get("currentPeriod"), dict) else {}
-    start, end = _moment(period.get("start")), _moment(period.get("end"))
-    kind = str(period.get("type") or "").upper()
+    roots = _roots(body)
+    period = _period(roots)
+    start, end = _moment(_get(period, _START_KEYS)), _moment(_get(period, _END_KEYS))
+    kind = str(_get(period, ("type",)) or "").upper()
     minutes = next((m for name, m in _PERIOD_MINUTES if name in kind), None)
     if minutes is None and start is not None and end is not None and end > start:
         minutes = round((end - start).total_seconds() / 60)
-    return Billing(plan=plan, percent=_derive_percent(_flatten(body)), resets_at=end,
+    fields: dict = {}
+    for root in roots:
+        for key, value in _flatten(root).items():
+            fields.setdefault(key, value)
+    return Billing(plan=_tier(roots), percent=_derive_percent(fields), resets_at=end,
                    window_minutes=minutes or (_WEEK_MINUTES if period else None))
+
+
+def key_names(body, limit: int = 24) -> str:
+    """Top-level and one-level-deep key NAMES, never a value: `a, b{c,d}, e`."""
+    if not isinstance(body, dict):
+        return "none"
+    parts = []
+    for key, value in list(body.items())[:limit]:
+        inner = ",".join(str(k) for k in list(value)[:limit]) if isinstance(value, dict) else ""
+        parts.append(f"{key}{{{inner}}}" if inner else str(key))
+    return ", ".join(parts)[:500] or "none (empty object)"
+
+
+def billing_problem(body) -> Optional[str]:
+    """Why a 200 billing body gives usage_headers() nothing, for the Activity
+    line and the Fetch info message; None when it is readable."""
+    if body is None:
+        return "billing body was not JSON"
+    if not isinstance(body, dict):
+        return f"billing body was JSON {type(body).__name__}, not an object"
+    billing = parse_billing(body)
+    if billing.plan or billing.percent is not None:
+        return None
+    if billing.resets_at is not None or billing.window_minutes is not None:
+        return f"no tier or usage figure found (only a period); keys: {key_names(body)}"
+    return f"unrecognised billing response, no tier or period found; keys: {key_names(body)}"
 
 
 def usage_headers(body) -> Optional[dict]:

@@ -404,3 +404,89 @@ def test_priming_a_new_grok_account_reads_billing(daemon_env, monkeypatch):
     _billing(monkeypatch, KNOWN_SHAPE)
     daemon._prime_profile(p.id)
     assert profile_repo.list_profiles()[0].plan == "SuperGrok Lite"
+
+
+# ---- tolerant parsing, and saying why a 200 gave nothing -------------------------------------
+
+@pytest.mark.parametrize("body,plan", [
+    ({"subscription_tier": "A"}, "A"),
+    ({"tier": "B"}, "B"),
+    ({"plan": "C"}, "C"),
+    ({"planName": "D"}, "D"),
+    ({"plan": {"name": "E"}}, "E"),
+    ({"subscription": {"tier": "F"}}, "F"),
+    ({"subscription": {"name": "G"}}, "G"),
+    ({"data": {"subscriptionTier": "H"}}, "H"),
+    ({"result": {"subscription": {"name": "I"}}}, "I"),
+])
+def test_the_tier_is_found_under_any_plausible_spelling_or_wrapper(body, plan):
+    assert grok_observation.parse_billing(body).plan == plan
+
+
+@pytest.mark.parametrize("body", [
+    {"data": {"credits": {"used": 30, "limit": 120}}},
+    {"result": {"used": 30, "limit": 120}},
+    {"credits": {"limit": 120, "balance": 90}},
+    {"data": {"usedPercent": 25}},
+])
+def test_credits_nested_under_a_wrapper_still_give_a_percent(body):
+    assert grok_observation.parse_billing(body).percent == 25.0
+
+
+@pytest.mark.parametrize("key", ["currentPeriod", "current_period", "period"])
+@pytest.mark.parametrize("end", [END, int(END_DT.timestamp()), int(END_DT.timestamp()) * 1000])
+def test_a_period_object_is_read_under_each_spelling_and_time_format(key, end):
+    assert grok_observation.parse_billing({"tier": "t", key: {"start": "2098-11-30T00:00:00Z", "end": end}}).resets_at == END_DT
+
+
+def test_a_wrapped_seat_count_is_still_not_an_allowance():
+    assert grok_observation.parse_billing({"data": {"tier": "t", "seats": {"used": 3, "limit": 5}}}).percent is None
+
+
+@pytest.mark.parametrize("body,expected", [
+    (None, "not JSON"),
+    ([1], "JSON list"),
+    ({"alpha": 1, "beta": {"gamma": "secret-value", "delta": 2}}, "unrecognised billing response, no tier or period found; keys: alpha, beta{gamma,delta}"),
+    ({"period": {"end": END}, "x": 1}, "no tier or usage figure found (only a period)"),
+])
+def test_an_unreadable_billing_body_is_explained_with_key_names_only(body, expected):
+    problem = grok_observation.billing_problem(body)
+    assert expected in problem and "secret-value" not in problem
+
+
+def test_a_readable_body_has_no_problem():
+    assert grok_observation.billing_problem(KNOWN_SHAPE) is None
+
+
+def test_the_probe_sends_the_cli_version_and_explains_each_empty_read(monkeypatch):
+    seen = {}
+
+    def fake(request, timeout):
+        seen["headers"] = {k.lower(): v for k, v in request.header_items()}
+        return _Response({"mystery": {"inner": "v"}})
+
+    monkeypatch.setattr(usage_probe, "_urlopen", fake)
+    result = usage_probe.fetch_grok_usage(_Cred())
+    assert seen["headers"]["x-grok-client-version"] == "1.0.92"
+    assert (result.status, result.headers) == (200, None)
+    assert result.note == "billing read: HTTP 200, unrecognised billing response, no tier or period found; keys: mystery{inner}"
+
+    monkeypatch.setattr(usage_probe, "_urlopen", lambda r, timeout: _Response(b"<html>"))
+    assert usage_probe.fetch_grok_usage(_Cred()).note == "billing read: HTTP 200, billing body was not JSON"
+
+    def denied(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 403, "no", None, None)
+
+    monkeypatch.setattr(usage_probe, "_urlopen", denied)
+    assert usage_probe.fetch_grok_usage(_Cred()).note == "billing read: HTTP 403"
+
+
+def test_fetch_info_on_an_unrecognised_200_says_why_in_the_reply_and_the_activity_log(grok_server, monkeypatch):
+    import claude_unlimited.activity as activity
+    base, daemon, profile_repo = grok_server
+    p = _stored_grok_login(profile_repo)
+    _billing(monkeypatch, {"mystery": {"inner": "v"}})
+    status, body = _fetch_info(base, daemon, p.id)
+    expected = "billing read: HTTP 200, unrecognised billing response, no tier or period found; keys: mystery{inner}"
+    assert (status, body["ok"], body["status"], body["message"]) == (200, False, 200, expected)
+    assert expected in [e.meta for e in activity.list_events()]
