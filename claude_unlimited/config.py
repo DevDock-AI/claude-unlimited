@@ -21,6 +21,10 @@ _CLAUDE_ACCOUNTS_LEAF = "claude-accounts"
 _CODEX_ACCOUNTS_LEAF = "codex-accounts"
 CLAUDE_ACCOUNTS_DIR = APP_DIR / _CLAUDE_ACCOUNTS_LEAF
 CODEX_ACCOUNTS_DIR = APP_DIR / _CODEX_ACCOUNTS_LEAF
+# Scratch space for `add-grok-account`: each login runs in a throwaway
+# GROK_HOME here, and it is removed as soon as its credential is in the
+# secret store. A Grok Profile therefore never names a directory of its own.
+GROK_ACCOUNTS_DIR = APP_DIR / "grok-accounts"
 
 
 def accounts_roots() -> tuple:
@@ -54,12 +58,15 @@ class Profile:
       "api"    any Anthropic-compatible endpoint (base_url defaults to
                Anthropic's own API and can be pointed at a gateway);
       "codex"  a ChatGPT/Codex subscription, translated to and from
-               Anthropic's Messages API shape.
+               Anthropic's Messages API shape;
+      "grok"   a Grok (xAI SuperGrok) subscription, translated the same way.
+               It shares the `codex_model` / `codex_reasoning_effort` fields
+               below: they mean "this Profile's own backend model / effort".
     """
 
     id: str
     name: str
-    kind: str = "oauth"  # oauth | api | codex
+    kind: str = "oauth"  # oauth | api | codex | grok
     base_url: Optional[str] = None  # api kind only; None/"" means api.anthropic.com
     auth_mode: str = "api_key"  # api_key | bearer; api kind only
     priority: int = 1
@@ -155,6 +162,10 @@ class Settings:
     # — the config file keeps its old shape until the user's next save writes
     # the list, so no on-load rewrite is needed.
     model_parity: object = field(default_factory=dict)
+    # The same idea for Grok-served sessions: an ordered list of rows
+    # [{"claude_model", "model"?, "effort"?}, ...] (grok_models.normalize_parity).
+    # Empty means the built-in family table.
+    grok_model_parity: list = field(default_factory=list)
 
     # ECO — Efficient Context Optimization. Rewrites what a TOOL printed into a
     # shorter form before the request leaves the daemon; never the system
@@ -303,6 +314,8 @@ def load_pool() -> Pool:
         distribute_sessions_default=bool(settings_data.get("distribute_sessions_default", False)),
         keep_usage_fresh=bool(settings_data.get("keep_usage_fresh", True)),
         model_parity=_upgrade_parity_efforts(settings_data.get("model_parity") or {}),
+        grok_model_parity=(settings_data.get("grok_model_parity")
+                           if isinstance(settings_data.get("grok_model_parity"), list) else []),
         # Unknown values fall back to off: a hand-edited or newer config must
         # never switch on something that changes what the model is sent.
         eco_tier=settings_data.get("eco_tier") if settings_data.get("eco_tier") in ECO_TIERS else "off",
@@ -387,7 +400,7 @@ def save_pool(pool: Pool) -> None:
 _SETTINGS_FIELDS = {
     "update_mode", "language", "notifications_enabled", "notify_update_available",
     "notify_approaching_threshold", "notify_rotated", "notify_quota_reset", "notify_needs_attention",
-    "distribute_sessions_default", "keep_usage_fresh", "model_parity",
+    "distribute_sessions_default", "keep_usage_fresh", "model_parity", "grok_model_parity",
     "eco_tier", "speech_level", "codex_spend_credits", "return_to_preferred", "codex_cli_serving",
     "fable_limit_all_profiles", "context_1m",
 }
@@ -486,6 +499,43 @@ def _validated_model_parity(raw):
     return cleaned
 
 
+def _validated_grok_parity(raw):
+    """The Grok model map: a list of {claude_model, model?, effort?} rows,
+    refused whole when any row is bad (same rule as _validated_model_parity)."""
+    from .grok_models import EFFORTS
+    from .model_catalogue import base_id
+
+    if not isinstance(raw, list):
+        raise ValueError("grok_model_parity must be a list of rows")
+    if len(raw) > 64:
+        raise ValueError("grok_model_parity has too many entries")
+    cleaned: list = []
+    seen: set = set()
+    for i, row in enumerate(raw):
+        if not isinstance(row, dict):
+            raise ValueError(f"grok_model_parity[{i}] must be an object")
+        claude_id = row.get("claude_model")
+        if not isinstance(claude_id, str) or not claude_id.strip() or len(claude_id) > 128:
+            raise ValueError(f"grok_model_parity[{i}].claude_model must be a short non-empty model id")
+        claude_id = claude_id.strip()
+        if base_id(claude_id) in seen:
+            raise ValueError(f"grok_model_parity has a duplicate Claude model: {claude_id}")
+        seen.add(base_id(claude_id))
+        entry = {"claude_model": claude_id}
+        model = row.get("model")
+        if model is not None:
+            if not isinstance(model, str) or not model.strip() or len(model) > 128:
+                raise ValueError(f"grok_model_parity[{i}].model must be a short non-empty string")
+            entry["model"] = model.strip()
+        effort = row.get("effort")
+        if effort is not None:
+            if effort not in EFFORTS:
+                raise ValueError(f"grok_model_parity[{i}].effort must be one of {list(EFFORTS)}")
+            entry["effort"] = effort
+        cleaned.append(entry)
+    return cleaned
+
+
 def validated_settings_changes(changes: dict) -> dict:
     """Validates a settings payload. Shared by PATCH /api/settings and by
     bundle import, so an imported bundle cannot set something the API would
@@ -514,6 +564,8 @@ def validated_settings_changes(changes: dict) -> dict:
         raise ValueError(f"speech_level must be one of {SPEECH_LEVELS}")
     if "model_parity" in changes:
         changes["model_parity"] = _validated_model_parity(changes["model_parity"])
+    if "grok_model_parity" in changes:
+        changes["grok_model_parity"] = _validated_grok_parity(changes["grok_model_parity"])
     if "language" in changes:
         from . import i18n
 
