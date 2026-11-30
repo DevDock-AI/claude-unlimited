@@ -167,7 +167,7 @@ def test_equal_plans_still_share_evenly():
 
 # ---- unknown plans, mixed kinds, API keys -----------------------------------
 
-def test_an_unknown_plan_is_neither_penalised_nor_boosted():
+def test_an_unknown_plan_counts_as_the_smallest_tier():
     candidates = [weekly("max", plan="max"), weekly("pro", plan="pro"),
                   weekly("mystery", plan="enterprise"), weekly("blank", plan=None)]
     weights = _branch_weights(candidates, NOW)
@@ -175,6 +175,13 @@ def test_an_unknown_plan_is_neither_penalised_nor_boosted():
     assert weights["mystery"] == baseline["mystery"] == weights["blank"]
     assert weights["pro"] == baseline["pro"]      # the pool's low median is a pro: factor 1.0
     assert weights["max"] / weights["pro"] == pytest.approx(5.0)
+
+
+def test_an_unknown_grok_beside_a_max_gets_a_pro_sized_share():
+    weights = _branch_weights([weekly("max", plan="max"), weekly("grok", kind="grok")], NOW)
+    assert weights["grok"] / weights["max"] == pytest.approx(1 / 5)
+    shares = branch_shares(pool(weekly("max", plan="max"), weekly("grok", kind="grok")), NOW)
+    assert shares["grok"] == pytest.approx(1 / 6)
 
 
 def test_a_pool_where_no_plan_is_known_is_all_neutral():

@@ -15,14 +15,15 @@ measured quotas. Providers rename and resize plans: adjust the numbers here
   * Claude: Max 5x is 5; "ultra" is how anthropic_oauth.plan_from_account
     records the 20x tier, so it is 20. A Team standard seat is
     a bit above Pro (1.5) and a Team premium seat above Max 5x (6): approximations,
-    since Anthropic publishes no seat quota. Enterprise is left out (neutral).
+    since Anthropic publishes no seat quota. Enterprise is left out (counts as the smallest tier).
   * ChatGPT/Codex: "pro" is 10, the midpoint of the 5x and 20x Pro tiers.
     "prolite" is the 5x tier. Enterprise and edu are left out.
   * Grok: anchored to the $8 Plus tier = 1, from xAI's published multiples
     (Lite 2x, SuperGrok 5x). The $100 tier (15) and Heavy/Ultra (50) are
     third-party estimates. Grok has one shared weekly pool and no 5h window.
 
-A plan not listed has no entry and counts as neutral (see capacity()).
+A plan not listed has no entry; the router counts it as the smallest paid tier
+(1.0), not as neutral (see router._capacity_factors).
 """
 
 from __future__ import annotations
@@ -46,8 +47,8 @@ _CAPACITY: dict[str, dict[str, float]] = {
 
 def capacity(kind: Optional[str], plan: Optional[str]) -> Optional[float]:
     """The plan's size in "one Claude Pro" units, or None when it is not known:
-    no plan, an unlisted plan, or a kind with no plans (an API key). None means
-    neutral to the router, never smaller or larger than the rest of the pool.
+    no plan, an unlisted plan, or a kind with no plans (an API key). The router
+    reads an unknown subscription plan as the smallest tier (1.0).
 
     kind None reads as oauth, as it does on ProfileRuntime. A plan matches its
     longest listed key it starts with, so "Max 20x", "max_20x" and "pro-annual"

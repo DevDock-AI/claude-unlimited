@@ -525,14 +525,17 @@ def _five_hour_room(p: ProfileRuntime, now: datetime) -> float:
 def _capacity_factors(candidates: list) -> dict[str, float]:
     """Each candidate's plan size over the low median plan size of the
     candidates, so only the pool being distributed over counts and shares
-    re-normalise as accounts drop out. An account whose plan is unknown (or
-    has no plan, like an API key) gets 1.0: neither penalised nor boosted. A
-    pool of one plan size, or of none known, is all 1.0."""
+    re-normalise as accounts drop out. An account whose plan is unknown counts
+    as the smallest paid tier (1.0, one "Claude Pro"), for its own weight and
+    for the median: a Grok account on an unread tier must not share evenly with
+    a Max. An API key has no plan: it is not in the median and gets 1.0. A pool
+    of one plan size, or of none known, is all 1.0."""
     sizes = {}
     for p in candidates:
+        if p.kind == "api":
+            continue
         size = plan_capacity.capacity(p.kind, p.plan)
-        if size is not None and math.isfinite(size) and size > 0:
-            sizes[p.profile_id] = size
+        sizes[p.profile_id] = size if size is not None and math.isfinite(size) and size > 0 else 1.0
     median = statistics.median_low(sizes.values()) if sizes else 1.0
     return {p.profile_id: sizes.get(p.profile_id, median) / median for p in candidates}
 
