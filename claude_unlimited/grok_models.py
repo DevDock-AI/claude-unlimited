@@ -194,6 +194,33 @@ def advertised_models(parity=None) -> list[tuple[str, str]]:
     return out
 
 
+def selectable_models() -> list[dict]:
+    """`[{"id","label"}]` of the Grok models a row or a Profile override may
+    pick, most capable first."""
+    return [{"id": m, "label": DISPLAY_NAMES.get(m, m)} for m in LADDER]
+
+
+def automatic_mapping(parity=None) -> list[dict]:
+    """The model map the Dashboard renders: one entry per saved row, carrying
+    the built-in default beside it so the UI can mark an override and preview a
+    Reset. Same job as openai_models.automatic_mapping, with a plain `model`."""
+    from .openai_models import _claude_label
+
+    out = []
+    for row in normalize_parity(parity):
+        default = _family_target(row["claude_model"])
+        out.append({
+            "claude_model": row["claude_model"],
+            "claude_label": _claude_label(row["claude_model"], None),
+            "model": row["model"],
+            "reasoning_effort": row["effort"],
+            "default_model": default.model,
+            "default_effort": default.reasoning_effort,
+            "overridden": row["model"] != default.model or row["effort"] != default.reasoning_effort,
+        })
+    return out
+
+
 def estimated_floor_bytes() -> int:
     """gateway._request_guard's stage-1 cutoff for this backend: a body this
     small cannot exceed MIN_BUDGET, so nothing is parsed or sized."""

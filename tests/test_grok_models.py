@@ -91,3 +91,43 @@ def test_the_grok_parity_setting_is_validated_whole():
                 [{"claude_model": "a"}, {"claude_model": "a"}]):
         with pytest.raises(ValueError):
             validated_settings_changes({"grok_model_parity": bad})
+
+
+# ---- surfaces that expose the map ---------------------------------------------------------
+
+def test_the_dashboard_mapping_marks_overrides_and_keeps_the_defaults_beside_them():
+    rows = grok_models.automatic_mapping([{"claude_model": "claude-sonnet-5-5", "model": "grok-4.6", "effort": "high"},
+                                          {"claude_model": "claude-opus-5-5"}])
+    sonnet, opus = rows
+    assert (sonnet["model"], sonnet["default_model"], sonnet["overridden"]) == ("grok-4.6", "grok-4.7", True)
+    assert (opus["model"], opus["reasoning_effort"], opus["overridden"]) == ("grok-4.7", "high", False)
+    assert sonnet["claude_label"] == "Claude Sonnet 5.5"
+    assert [m["id"] for m in grok_models.selectable_models()] == list(grok_models.LADDER)
+
+
+def test_a_grok_profile_override_effort_must_be_one_grok_takes():
+    from claude_unlimited import profiles as profile_repo
+    with pytest.raises(profile_repo.ValidationError):
+        profile_repo.create_profile(name="G", kind="grok", credential="x" * 12, auth_mode="api_key",
+                                    codex_reasoning_effort="max")
+
+
+def _clean_picker_env(monkeypatch):
+    for tier in ("FABLE", "OPUS", "SONNET", "HAIKU"):
+        for suffix in ("", "_NAME", "_DESCRIPTION"):
+            name = f"ANTHROPIC_DEFAULT_{tier}_MODEL{suffix}"
+            monkeypatch.setenv(name, "")    # registers the undo, so the test leaves os.environ as it found it
+            monkeypatch.delenv(name)
+
+
+def test_the_picker_is_labelled_with_the_grok_models_for_a_grok_pin_and_a_grok_only_pool(monkeypatch):
+    import os
+    import claude_unlimited.cli as cli
+    grok = Profile(id="g", name="G", kind="grok", auth_mode="grok_subscription", priority=1, automatic=True)
+    _clean_picker_env(monkeypatch)
+    cli._apply_model_labels(grok)
+    assert os.environ["ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"] == "Opus 5.5 | Grok 4.7"
+    assert os.environ["ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION"] == "Served by Grok · reasoning: high"
+    _clean_picker_env(monkeypatch)
+    cli._apply_model_labels(None, [grok])
+    assert os.environ["ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION"].startswith("Whichever account is active · Grok")
