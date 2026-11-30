@@ -56,6 +56,15 @@ def test_the_percent_is_derived_from_whatever_fields_exist(extra, percent):
     assert grok_observation.parse_billing({**KNOWN_SHAPE, **extra}).percent == percent
 
 
+@pytest.mark.parametrize("body", [
+    {"subscriptionTier": "t", "currentPeriod": {}, "seats": {"used": 3, "limit": 5}},
+    {"subscriptionTier": "t", "team": {"members": {"used": 3, "limit": 5}}},
+])
+def test_figures_outside_credit_fields_never_become_a_percent(body):
+    billing = grok_observation.parse_billing(body)
+    assert (billing.plan, billing.percent) == ("t", None)
+
+
 def test_a_derived_percent_lands_as_a_weekly_snapshot_reset_at_the_period_end():
     snap = _snapshot({**KNOWN_SHAPE, "credits": {"used": 30, "limit": 120}})
     assert isinstance(snap, observation.UsageSnapshot)
