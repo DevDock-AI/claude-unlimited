@@ -716,5 +716,17 @@
   "profiles.long_lived_tag": "Langlebiges Token · läuft ab am {date}",
   "profiles.long_lived_expired": "Langlebiges Token abgelaufen",
   "profiles.long_lived_tooltip": "Über claude setup-token hinzugefügt. Es kann nicht erneuert werden: füge vor Ablauf ein neues Token ein.",
-  "help.cmd.add_account_token": "Kein Browser auf dem Rechner? Führe dort stattdessen claude setup-token aus und füge das Token unter Profil hinzufügen → Claude-Abo → Langlebiges Token einfügen ein, zusammen mit der Konto-UUID aus ~/.claude.json. Es gilt etwa ein Jahr und kann nicht automatisch erneuert werden; die Karte zeigt das Ablaufdatum."
+  "help.cmd.add_account_token": "Kein Browser auf dem Rechner? Führe dort stattdessen claude setup-token aus und füge das Token unter Profil hinzufügen → Claude-Abo → Langlebiges Token einfügen ein, zusammen mit der Konto-UUID aus ~/.claude.json. Es gilt etwa ein Jahr und kann nicht automatisch erneuert werden; die Karte zeigt das Ablaufdatum.",
+  "settings.grok_cli.title": "Grok CLI",
+  "settings.grok_cli.sub": "xAIs eigene grok CLI über die Grok-Konten des Pools betreiben",
+  "settings.grok_cli.label": "grok CLI aus dem Pool bedienen",
+  "settings.grok_cli.label_sub": "Standardmäßig aus. Danach mit cu grok starten — dein eigener grok-Login und ~/.grok bleiben unberührt.",
+  "settings.grok_cli.explainer": "cu grok ist der Starter: Er startet die echte grok CLI und leitet ihre Anfragen über diesen Daemon an eines deiner Grok-Abo-Konten. Erreicht dieses Konto sein Wochenlimit, geht die nächste Anfrage an ein anderes, bevor grok einen Fehler sieht. Nur Grok-Abo-Konten bedienen grok — nie ein Claude-Konto oder ein API-Schlüssel. Die Nutzung erscheint wie bei jedem anderen Konto unter dem jeweiligen Konto.",
+  "settings.grok_cli.terms": "Bitte vor dem Einschalten lesen: Ein Grok-Abo über einen Drittanbieter-Proxy zu bedienen, liegt nach den Bedingungen von xAI in deiner Verantwortung. xAI hat nicht gesagt, ob es erlaubt ist, die Arbeit einer Person zwischen mehreren Abos zu verteilen. Jedes Konto unterliegt weiterhin den Bedingungen seines eigenen Tarifs, und das Risiko für diese Konten trägst du.",
+  "settings.grok_parity.title": "Grok-Modellzuordnung",
+  "settings.grok_parity.desc": "Jede Zeile ordnet ein Claude-Modell dem Grok-Modell und der Denkstufe zu, die es auf einem Grok-Konto bedienen.",
+  "settings.grok_parity.col_model": "Grok-Modell",
+  "settings.grok_parity.col_effort": "Grok-Stufe",
+  "settings.grok_parity.cost_note": "Höhere Modellstufen und höhere Denkstufen verbrauchen mehr vom Wochenlimit eines Grok-Tarifs.",
+  "modal.detail.grok_model_help_auto": "Wird derzeit aus dem jeweils angefragten Claude-Modell abgeleitet — siehe Grok-Modellzuordnung in den Einstellungen"
 }

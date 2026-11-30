@@ -1590,6 +1590,28 @@
       </div>
     </div>
 
+    <div data-sgroup="routing" class="section" id="grokCliSection" style="display:none">
+      <div class="section-head">
+        <div class="section-title" data-i18n="settings.grok_cli.title">Grok CLI</div>
+        <div class="section-sub" data-i18n="settings.grok_cli.sub">Run xAI's own grok CLI on the pool's Grok accounts</div>
+      </div>
+      <div class="section-body">
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.grok_cli.label">Serve the grok CLI from the pool</div>
+            <div class="field-sub" data-i18n="settings.grok_cli.label_sub">Off by default. Then launch it with cu grok — your own grok login and ~/.grok are never touched.</div>
+          </div>
+          <div class="toggle off" id="grokCliToggle" data-field="grok_cli_serving"><div class="toggle-knob"></div></div>
+        </div>
+        <div class="routing-explainer">
+          <div data-i18n="settings.grok_cli.explainer">cu grok is the launcher: it starts the real grok CLI and sends its requests through this daemon to one of your Grok-subscription accounts. When that account reaches its weekly limit, the next request goes to another one before grok sees an error. Only Grok-subscription accounts serve grok — never a Claude account or an API key. Usage appears under each account like any other.</div>
+        </div>
+        <div class="routing-explainer">
+          <div data-i18n="settings.grok_cli.terms">Read this before turning it on: serving a Grok subscription through a third-party proxy is your responsibility under xAI's terms. xAI has not said whether moving one person's work between several subscriptions is allowed. Each account stays subject to its own plan's terms, and the risk to those accounts is yours.</div>
+        </div>
+      </div>
+    </div>
+
     <div data-sgroup="routing" class="section" id="modelParitySection" style="display:none">
       <div class="section-head with-actions">
         <div class="section-title" data-i18n="settings.parity.title">Models parity</div>
@@ -1624,6 +1646,35 @@
         <div class="field-row">
           <div class="field-text"></div>
           <div class="btn primary" id="paritySaveBtn" data-i18n="settings.parity.save">Save</div>
+        </div>
+      </div>
+    </div>
+
+    <div data-sgroup="routing" class="section" id="grokParitySection" style="display:none">
+      <div class="section-head with-actions">
+        <div class="section-title" data-i18n="settings.grok_parity.title">Grok model mapping</div>
+        <div class="section-actions">
+          <div class="btn warn" id="grokParityResetBtn" data-i18n="settings.parity.reset">Reset to defaults</div>
+        </div>
+      </div>
+      <div class="section-body">
+        <div class="field-sub" data-i18n="settings.grok_parity.desc">Each row maps a Claude model to the Grok model and reasoning effort that serve it on a Grok account.</div>
+        <table class="model-map-table" id="grokParityTable">
+          <thead><tr>
+            <th data-i18n="settings.parity.col_claude_model">Claude model</th>
+            <th data-i18n="settings.grok_parity.col_model">Grok model</th>
+            <th data-i18n="settings.grok_parity.col_effort">Grok effort</th>
+            <th aria-hidden="true"></th>
+          </tr></thead>
+          <tbody id="grokParityRows"></tbody>
+        </table>
+        <div class="field-row">
+          <div class="btn" id="grokParityAddBtn" data-i18n="settings.parity.add_row">+ Add model</div>
+        </div>
+        <div class="field-sub" data-i18n="settings.grok_parity.cost_note">Higher tiers and higher effort use more of a Grok plan's weekly limit.</div>
+        <div class="field-row">
+          <div class="field-text"></div>
+          <div class="btn primary" id="grokParitySaveBtn" data-i18n="settings.parity.save">Save</div>
         </div>
       </div>
     </div>
@@ -2878,6 +2929,26 @@
               <tbody id="pd_codex_mapping_rows">
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+      <div id="pd_grok_fields" style="display:none">
+        <div class="input-row">
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_model_label">Model override</div>
+            <div class="select-input" id="pd_grok_model" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" id="pd_grok_model_help"></div>
+          </div>
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_reasoning_label">Reasoning effort override</div>
+            <div class="select-input" id="pd_grok_reasoning" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" data-i18n="modal.add_profile.codex_reasoning_help">Leave on Automatic to use the mapping's own default per model</div>
           </div>
         </div>
       </div>

@@ -236,6 +236,10 @@ function refreshCodexSelectOptions() {
     const el = document.getElementById(id);
     if (el && el._cuRenderValue) { el._cuOptions = CODEX_REASONING_OPTIONS(); el._cuRenderValue(); }
   });
+  const grokModel = document.getElementById('pd_grok_model');
+  if (grokModel && grokModel._cuRenderValue) { grokModel._cuOptions = GROK_MODEL_OPTIONS(); grokModel._cuRenderValue(); }
+  const grokEffort = document.getElementById('pd_grok_reasoning');
+  if (grokEffort && grokEffort._cuRenderValue) { grokEffort._cuOptions = GROK_REASONING_OPTIONS(); grokEffort._cuRenderValue(); }
 }
 
 async function api(path, opts = {}) {
@@ -2187,6 +2191,7 @@ function openProfileDetailModal(profileId) {
   // only), a read-only codex_home, and the model/reasoning-effort overrides.
   const isApi = p.kind === 'api';
   const isCodex = p.kind === 'codex';
+  const isGrok = p.kind === 'grok';
   const codexIsApiKey = isCodex && p.auth_mode === 'api_key';
   document.getElementById('pd_api_fields').style.display = isApi ? '' : 'none';
   document.getElementById('pd_base_url_input').value = p.base_url || '';
@@ -2212,6 +2217,19 @@ function openProfileDetailModal(profileId) {
     const reasoningSelect = document.getElementById('pd_codex_reasoning');
     reasoningSelect.dataset.value = p.codex_reasoning_effort || '';
     reasoningSelect._cuRenderValue();
+  }
+
+  // A grok Profile keeps its overrides in the same codex_model /
+  // codex_reasoning_effort fields; only the option lists differ.
+  document.getElementById('pd_grok_fields').style.display = isGrok ? '' : 'none';
+  if (isGrok) {
+    const grokModelSelect = document.getElementById('pd_grok_model');
+    grokModelSelect.dataset.value = p.codex_model || '';
+    grokModelSelect._cuRenderValue();
+    updateCodexModelHelp('pd', 'grok');
+    const grokEffortSelect = document.getElementById('pd_grok_reasoning');
+    grokEffortSelect.dataset.value = p.codex_reasoning_effort || '';
+    grokEffortSelect._cuRenderValue();
   }
 
   document.getElementById('pd_bars').style.display = isApi ? 'none' : '';
@@ -2311,6 +2329,10 @@ async function saveProfileDetail() {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
     payload.codex_reasoning_effort = document.getElementById('pd_codex_reasoning').dataset.value || null;
     if (codexIsApiKey) payload.base_url = document.getElementById('pd_codex_base_url_input').value.trim() || null;
+  }
+  if (p.kind === 'grok') {
+    payload.codex_model = document.getElementById('pd_grok_model').dataset.value || null;
+    payload.codex_reasoning_effort = document.getElementById('pd_grok_reasoning').dataset.value || null;
   }
 
   try {
@@ -3152,6 +3174,7 @@ async function loadSettings() {
     setToggleState(document.getElementById('usageFreshToggle'), settings.keep_usage_fresh);
     setToggleState(document.getElementById('codexSpendCreditsToggle'), settings.codex_spend_credits);
     setToggleState(document.getElementById('codexCliToggle'), settings.codex_cli_serving);
+    setToggleState(document.getElementById('grokCliToggle'), settings.grok_cli_serving);
     setToggleState(document.getElementById('returnPreferredToggle'), settings.return_to_preferred);
     setToggleState(document.getElementById('fableLimitAllToggle'), settings.fable_limit_all_profiles);
     refreshCodexCreditsVisibility();
@@ -3304,6 +3327,12 @@ async function refreshCodexCreditsVisibility(opts = {}) {
     cliSection.style.display = profiles.some(
       (p) => p.kind === 'codex' && p.auth_mode === 'chatgpt_subscription') ? '' : 'none';
   }
+  // The Grok settings only make sense once a Grok account exists; only a
+  // subscription account can serve the grok CLI.
+  const grokCli = document.getElementById('grokCliSection');
+  if (grokCli) grokCli.style.display = profiles.some((p) => p.kind === 'grok' && p.auth_mode === 'grok_subscription') ? '' : 'none';
+  const grokParity = document.getElementById('grokParitySection');
+  if (grokParity) grokParity.style.display = profiles.some((p) => p.kind === 'grok') ? '' : 'none';
 }
 
 // What a session launched right now would actually get, and why. The decision
@@ -3359,6 +3388,11 @@ async function toggleReturnPreferred() {
 async function toggleCodexCli() {
   const el = document.getElementById('codexCliToggle');
   await patchSettingToggle(el, 'codex_cli_serving', el.classList.contains('off'));
+}
+
+async function toggleGrokCli() {
+  const el = document.getElementById('grokCliToggle');
+  await patchSettingToggle(el, 'grok_cli_serving', el.classList.contains('off'));
 }
 
 async function toggleCodexSpendCredits() {
@@ -4121,7 +4155,7 @@ function switchView(view, { history = 'push' } = {}) {
   if (view === 'profiles') loadProfilesTable();
   if (view === 'stats') loadStats();
   if (view === 'activity') { renderActivityFilters(); loadActivity(); }
-  if (view === 'settings') { setSettingsGroup(_settingsGroup, { sync: false }); loadSettings(); loadModelParity(); }
+  if (view === 'settings') { setSettingsGroup(_settingsGroup, { sync: false }); loadSettings(); loadModelParity(); loadGrokModelMap(); }
 
   // 'none' is for restoring from the URL on load or on popstate — writing
   // history there would either duplicate the entry or fight the Back button.
@@ -4275,6 +4309,9 @@ async function reopenWidget() {
   }
 }
 
+document.getElementById('grokParitySaveBtn').addEventListener('click', saveGrokModelMap);
+document.getElementById('grokParityResetBtn').addEventListener('click', resetGrokModelMap);
+document.getElementById('grokParityAddBtn').addEventListener('click', onAddGrokRow);
 document.getElementById('parityAddBtn').addEventListener('click', onAddParityRow);
 document.getElementById('railWidgetBtn').addEventListener('click', reopenWidget);
 document.getElementById('parityAddMissingBtn').addEventListener('click', onAddMissingParityRows);
@@ -4340,6 +4377,7 @@ document.getElementById('returnPreferredToggle').addEventListener('click', toggl
 document.getElementById('fableLimitAllToggle').addEventListener('click', toggleFableLimitAll);
 document.getElementById('codexSpendCreditsToggle').addEventListener('click', toggleCodexSpendCredits);
 document.getElementById('codexCliToggle').addEventListener('click', toggleCodexCli);
+document.getElementById('grokCliToggle').addEventListener('click', toggleGrokCli);
 document.getElementById('autostartToggle').addEventListener('click', toggleAutostart);
 document.getElementById('regenTokenBtn').addEventListener('click', regeneratePlaceholderToken);
 document.getElementById('killProcessBtn').addEventListener('click', killProcess);
@@ -4512,14 +4550,14 @@ document.querySelectorAll('.seg-btn[data-codex-auth-mode]').forEach((btn) => {
 // it states that the chosen model is always used regardless of what Claude
 // Code requests. Called from setupSelectInput's onChange plus every place a
 // select's value is set programmatically (modal open/reset, language change).
-function updateCodexModelHelp(prefix) {
-  const help = document.getElementById(`${prefix}_codex_model_help`);
-  const select = document.getElementById(`${prefix}_codex_model`);
+function updateCodexModelHelp(prefix, kind = 'codex') {
+  const help = document.getElementById(`${prefix}_${kind}_model_help`);
+  const select = document.getElementById(`${prefix}_${kind}_model`);
   if (!help || !select) return;
   const model = select.dataset.value;
   help.innerHTML = model
     ? `${esc(t('modal.add_profile.codex_model_help_manual_prefix'))} <code class="mono">${esc(model)}</code> ${esc(t('modal.add_profile.codex_model_help_manual_suffix'))}`
-    : esc(t('modal.add_profile.codex_model_help_auto'));
+    : esc(t(kind === 'grok' ? 'modal.detail.grok_model_help_auto' : 'modal.add_profile.codex_model_help_auto'));
 }
 
 // ---- Models parity (Settings) ----
@@ -4534,8 +4572,8 @@ function updateCodexModelHelp(prefix) {
 let _parityRows = [];   // working list: {claude_model, model, effort, claude_effort}
 let _parityMeta = { defaults: [], claude_selectable: [], claude_efforts: [] };
 
-function _claudeModelOptionsFor(current) {
-  const opts = _parityMeta.claude_selectable.map((m) => ({ value: m.id, label: m.label }));
+function _claudeModelOptionsFor(current, list = _parityMeta.claude_selectable) {
+  const opts = list.map((m) => ({ value: m.id, label: m.label }));
   if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current });
   return opts;  // catalogue order = most expensive/capable first
 }
@@ -4701,6 +4739,109 @@ async function resetModelParity() {
   }
 }
 
+// ---- Grok model mapping (Settings) ----
+// The Grok twin of the Models parity table, from /api/grok/model-map. Same
+// explicit list, one fewer column: a Grok row is a Claude model, a Grok model
+// and a Grok effort. Model ids come from the endpoint, never from this file.
+let _grokRows = [];     // working list: {claude_model, model, effort}
+let _grokMeta = { claude_selectable: [], defaults: [] };
+let _grokModels = [];   // [{id, label}], most capable first
+let _grokEfforts = [];
+
+const GROK_MODEL_OPTIONS = () => [
+  { value: '', label: t('modal.add_profile.automatic_option') },
+  ..._grokModels.map((m) => ({ value: m.id, label: m.label })),
+];
+const GROK_REASONING_OPTIONS = () => [
+  { value: '', label: t('modal.add_profile.automatic_option') },
+  ..._grokEfforts.map((e) => ({ value: e, label: e })),
+];
+
+function _grokModelOptionsFor(current) {
+  const opts = _grokModels.map((m) => ({ value: m.id, label: m.label }));
+  if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current });
+  return opts;
+}
+
+function collectGrokMap() {
+  return _grokRows.filter((r) => r.claude_model)
+    .map((r) => ({ claude_model: r.claude_model, model: r.model, effort: r.effort }));
+}
+
+function renderGrokRows() {
+  const body = document.getElementById('grokParityRows');
+  if (!body) return;
+  const sel = (id, val) => `<div class="select-input" id="${id}" data-value="${esc(val || '')}"><span class="select-value"></span>${_CHEVRON}</div>`;
+  body.innerHTML = _grokRows.map((r, i) => `
+    <tr>
+      <td>${sel(`grok_claude_${i}`, r.claude_model)}</td>
+      <td>${sel(`grok_model_${i}`, r.model)}</td>
+      <td>${sel(`grok_effort_${i}`, r.effort)}</td>
+      <td><button class="parity-del" data-row="${i}" title="${esc(t('settings.parity.delete_row'))}" aria-label="${esc(t('settings.parity.delete_row'))}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+      </button></td>
+    </tr>`).join('');
+  _grokRows.forEach((r, i) => {
+    setupSelectInput(document.getElementById(`grok_claude_${i}`), _claudeModelOptionsFor(r.claude_model, _grokMeta.claude_selectable), (v) => { _grokRows[i].claude_model = v; });
+    setupSelectInput(document.getElementById(`grok_model_${i}`), _grokModelOptionsFor(r.model), (v) => { _grokRows[i].model = v; });
+    setupSelectInput(document.getElementById(`grok_effort_${i}`), _grokEfforts.map((e) => ({ value: e, label: e })), (v) => { _grokRows[i].effort = v; });
+  });
+  body.querySelectorAll('.parity-del').forEach((btn) => {
+    btn.addEventListener('click', () => onDeleteGrokRow(Number(btn.dataset.row)));
+  });
+}
+
+function onDeleteGrokRow(i) {
+  if (_grokRows.length <= 1) { showToast('error', t('settings.parity.last_row'), ''); return; }
+  _grokRows.splice(i, 1);
+  renderGrokRows();
+}
+
+function onAddGrokRow() {
+  const used = new Set(_grokRows.map((r) => _baseId(r.claude_model)));
+  const seed = _grokMeta.defaults.find((d) => !used.has(_baseId(d.claude_model)));
+  const claude = _grokMeta.claude_selectable.find((m) => !used.has(_baseId(m.id)));
+  _grokRows.push(seed ? { ...seed }
+    : { claude_model: claude ? claude.id : '', model: (_grokModels[0] || {}).id || '', effort: _grokEfforts[0] || 'medium' });
+  renderGrokRows();
+}
+
+async function loadGrokModelMap() {
+  let data;
+  try {
+    data = await api('/api/grok/model-map');
+  } catch (e) {
+    return;   // an older daemon without Grok: the section stays hidden
+  }
+  _grokModels = data.selectable_models || [];
+  _grokEfforts = data.reasoning_efforts || [];
+  _grokMeta = { claude_selectable: data.claude_selectable_models || [], defaults: data.defaults || [] };
+  _grokRows = (data.mapping || []).map((r) => ({ claude_model: r.claude_model, model: r.model, effort: r.reasoning_effort }));
+  refreshCodexSelectOptions();
+  renderGrokRows();
+}
+
+async function saveGrokModelMap() {
+  try {
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ grok_model_parity: collectGrokMap() }) });
+    showToast('success', t('toast.parity_saved'), '');
+    await loadGrokModelMap();
+  } catch (e) {
+    showToast('error', t('toast.parity_failed'), e.message);
+  }
+}
+
+async function resetGrokModelMap() {
+  try {
+    // [] means "the default rows" — never "advertise nothing".
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ grok_model_parity: [] }) });
+    showToast('success', t('toast.parity_reset'), '');
+    await loadGrokModelMap();
+  } catch (e) {
+    showToast('error', t('toast.parity_failed'), e.message);
+  }
+}
+
 // Populated from /api/codex/model-map. NEVER hardcode model ids here: the
 // same table was written into index.html once and went stale the first time
 // the lineup changed. A test asserts no model id appears literally in this
@@ -4723,8 +4864,11 @@ setupSelectInput(document.getElementById('f_codex_model'), CODEX_MODEL_OPTIONS()
 setupSelectInput(document.getElementById('f_codex_reasoning'), CODEX_REASONING_OPTIONS(), () => {});
 setupSelectInput(document.getElementById('pd_codex_model'), CODEX_MODEL_OPTIONS(), () => updateCodexModelHelp('pd'));
 setupSelectInput(document.getElementById('pd_codex_reasoning'), CODEX_REASONING_OPTIONS(), () => {});
+setupSelectInput(document.getElementById('pd_grok_model'), GROK_MODEL_OPTIONS(), () => updateCodexModelHelp('pd', 'grok'));
+setupSelectInput(document.getElementById('pd_grok_reasoning'), GROK_REASONING_OPTIONS(), () => {});
 updateCodexModelHelp('f');
 updateCodexModelHelp('pd');
+updateCodexModelHelp('pd', 'grok');
 document.querySelectorAll('.stepper-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetId = btn.dataset.step;
@@ -4852,6 +4996,7 @@ loadLocales().then(() => {
   // Fetch the model catalogue at boot, not only when Settings opens: the
   // profile modals build their dropdowns from it too.
   loadModelParity();
+  loadGrokModelMap();
   const booted = viewFromLocation();
   const bootedState = _viewState[booted];
   if (bootedState) {
