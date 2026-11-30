@@ -560,17 +560,105 @@ def test_a_plan_lookup_runs_once_a_day_while_the_plan_is_unknown(plan_env):
     assert len(lookups) == 2                        # known now: never asked again
 
 
-def test_a_failed_plan_lookup_is_swallowed_and_waits_a_day(plan_env):
+def _plan_activity():
+    import claude_unlimited.activity as activity
+    return [(e.text, e.meta) for e in activity.list_events() if "plan lookup" in e.text]
+
+
+def _tick_after(daemon, clock, seconds):
+    clock["now"] += seconds
+    daemon._usage_probe.note_activity()
+    daemon._run_usage_probe_tick()
+
+
+def test_a_failed_plan_lookup_retries_after_ten_minutes_three_times_then_daily(plan_env):
     daemon, _gw, profile_repo, clock, lookups, account = plan_env
     from claude_unlimited.anthropic_oauth import ProfileLookupError
     p = profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
-    account["fields"] = ProfileLookupError("Anthropic rejected this token (HTTP 500)")
+    account["fields"] = ProfileLookupError("Anthropic rejected this token (HTTP 500)", status=500)
 
     daemon._run_usage_probe_tick()
-    clock["now"] += 600
-    daemon._run_usage_probe_tick()
+    _tick_after(daemon, clock, 599)
+    assert len(lookups) == 1                        # not yet
+    for expected in (2, 3, 4):                      # the first try, then three retries
+        _tick_after(daemon, clock, 600)
+        assert len(lookups) == expected
+    _tick_after(daemon, clock, 3600)
+    assert len(lookups) == 4                        # now daily
+    _tick_after(daemon, clock, 24 * 3600)
+    assert len(lookups) == 5 and _plan(profile_repo, p.id) is None
+    assert _plan_activity()[0] == ("Old — plan lookup failed", "HTTP 500")
 
-    assert len(lookups) == 1 and _plan(profile_repo, p.id) is None
+
+def test_a_retry_that_succeeds_sets_the_plan_and_stops(plan_env):
+    daemon, _gw, profile_repo, clock, lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    p = profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = ProfileLookupError("boom", status=503)
+    daemon._run_usage_probe_tick()
+    account["fields"] = {"has_claude_max": True}
+    _tick_after(daemon, clock, 600)
+    assert _plan(profile_repo, p.id) == "max"
+    _tick_after(daemon, clock, 3600)
+    assert len(lookups) == 2
+
+
+def test_attempts_an_older_build_recorded_never_block_a_lookup(plan_env, tmp_path):
+    daemon, _gw, profile_repo, clock, lookups, account = plan_env
+    p = profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    (tmp_path / "plan_probe_state.json").write_text(json.dumps({"plan_lookups": {p.id: clock["now"] - 60}}))
+    account["fields"] = {"has_claude_pro": True}
+    daemon._run_usage_probe_tick()
+    assert len(lookups) == 1 and _plan(profile_repo, p.id) == "pro"
+
+
+def test_a_rate_limited_plan_lookup_waits_the_full_day(plan_env):
+    daemon, _gw, profile_repo, clock, lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = ProfileLookupError("slow down", status=429)
+    daemon._run_usage_probe_tick()
+    _tick_after(daemon, clock, 3600)
+    assert len(lookups) == 1 and _plan_activity() == [("Old — plan lookup failed", "HTTP 429, rate limited")]
+
+
+@pytest.mark.parametrize("error,reason", [
+    (("scope", dict(scope_limited=True)), "missing user:profile scope"),
+    (("no", dict(status=401)), "HTTP 401, token rejected"),
+    (("no", dict(status=403)), "HTTP 403"),
+    (("Could not reach Anthropic to resolve this account: offline", {}), "Could not reach Anthropic to resolve this account: offline"),
+    (("Anthropic's profile response had no account.uuid; keys: foo, bar{baz}", {}),
+     "Anthropic's profile response had no account.uuid; keys: foo, bar{baz}"),
+    (RuntimeError("secret-token-value"), "RuntimeError before the lookup"),
+])
+def test_every_failed_plan_lookup_logs_its_reason_without_leaking_values(plan_env, error, reason):
+    daemon, _gw, profile_repo, _clock, _lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = error if isinstance(error, Exception) else ProfileLookupError(error[0], **error[1])
+    daemon._run_usage_probe_tick()
+    assert _plan_activity() == [("Old — plan lookup failed", reason)]
+
+
+def test_a_401_on_an_expired_token_says_the_refresh_did_not_work(plan_env, monkeypatch):
+    daemon, gw, profile_repo, _clock, _lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    monkeypatch.setattr(daemon.oauth_credential, "is_expiring_soon", lambda cred: True)   # the refresh left it expired
+    account["fields"] = ProfileLookupError("no", status=401)
+    daemon._run_usage_probe_tick()
+    assert _plan_activity() == [("Old — plan lookup failed", "token expired and the refresh did not succeed (HTTP 401)")]
+
+
+def test_a_lookup_that_yields_no_plan_logs_the_labels_and_key_names(plan_env):
+    daemon, _gw, profile_repo, _clock, _lookups, account = plan_env
+    profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team",
+                         "rate_limit_tier": "default_raven", "keys": "account{uuid}, organization{name}"}
+    daemon._run_usage_probe_tick()
+    assert _plan_activity() == [("Team — plan lookup found no plan", (
+        "org type unrecognised: claude_team; rate_limit_tier: default_raven; subscription: None; "
+        "has_claude_max=False, has_claude_pro=False; keys: account{uuid}, organization{name}"))]
 
 
 def test_a_plan_lookup_is_never_sent_while_idle_or_for_other_accounts(plan_env, monkeypatch):

@@ -258,7 +258,57 @@ def _acct(**kw):
     (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_free"), None),
     (dict(), None),
     (dict(has_claude_max=False), None),
+    # flags absent or false: the organisation labels decide
+    (dict(organization_type="claude_max"), "max"),
+    (dict(organization_type="claude_max", rate_limit_tier="default_claude_max_5x"), "max"),
+    (dict(organization_type="claude_max", rate_limit_tier="default_claude_max_20x"), "ultra"),
+    (dict(organization_type="claude_pro"), "pro"),
+    (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_pro"), "pro"),
+    (dict(rate_limit_tier="default_claude_pro"), "pro"),
+    (dict(subscription_type="max"), "max"),
+    (dict(subscription_type="pro"), "pro"),
+    (dict(organization_type="claude_team"), None),
+    (dict(organization_type="claude_enterprise"), None),
+    (dict(organization_type="claude_prototype"), None),   # "pro" inside a word is not Pro
 ])
 def test_plan_from_account(kw, expected):
     from claude_unlimited.anthropic_oauth import plan_from_account
     assert plan_from_account(_acct(**kw)) == expected
+
+
+def _serve(monkeypatch, payload):
+    monkeypatch.setattr(oauth_module.urllib.request, "urlopen", lambda req, timeout=None: _FakeHTTPResponse(payload))
+
+
+def test_fetch_account_profile_reads_labels_subscription_and_key_names(monkeypatch):
+    _serve(monkeypatch, json.dumps({
+        "account": {"uuid": "a1", "has_claude_max": None},
+        "organization": {"uuid": "o1", "organization_type": "claude_max", "rate_limit_tier": "default_claude_max_5x"},
+        "subscription": {"type": "max"},
+    }).encode())
+    profile = fetch_account_profile("t")
+    assert (profile.organization_type, profile.rate_limit_tier, profile.subscription_type) == (
+        "claude_max", "default_claude_max_5x", "max")
+    assert profile.keys == "account{uuid,has_claude_max}, organization{uuid,organization_type,rate_limit_tier}, subscription{type}"
+
+
+@pytest.mark.parametrize("payload", [b"<html>", b"[1]", b"null"])
+def test_fetch_account_profile_rejects_a_non_object_body_with_a_lookup_error(monkeypatch, payload):
+    _serve(monkeypatch, payload)
+    with pytest.raises(ProfileLookupError):
+        fetch_account_profile("t")
+
+
+def test_the_missing_uuid_error_names_the_keys_and_the_http_error_carries_its_status(monkeypatch):
+    _serve(monkeypatch, json.dumps({"account": {"email": "x@y.z"}, "other": {"k": 1}}).encode())
+    with pytest.raises(ProfileLookupError) as info:
+        fetch_account_profile("t")
+    assert "keys: account{email}, other{k}" in str(info.value) and "x@y.z" not in str(info.value)
+
+    def denied(req, timeout=None):
+        raise urllib.error.HTTPError(oauth_module.PROFILE_URL, 401, "no", hdrs=None, fp=io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(oauth_module.urllib.request, "urlopen", denied)
+    with pytest.raises(ProfileLookupError) as info:
+        fetch_account_profile("t")
+    assert info.value.status == 401

@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import urllib.error
@@ -34,8 +35,9 @@ class CredentialImportError(RuntimeError):
 
 
 class ProfileLookupError(RuntimeError):
-    def __init__(self, message: str, *, scope_limited: bool = False):
+    def __init__(self, message: str, *, scope_limited: bool = False, status: Optional[int] = None):
         super().__init__(message)
+        self.status = status   # the HTTP status, when Anthropic answered at all
         # True when the token is valid but lacks the user:profile scope
         # (a `claude setup-token` token), so the caller can ask for the
         # account UUID instead of failing outright.
@@ -308,6 +310,8 @@ class AccountProfile:
     has_claude_pro: Optional[bool]
     organization_type: Optional[str] = None
     rate_limit_tier: Optional[str] = None
+    subscription_type: Optional[str] = None
+    keys: Optional[str] = None   # key names of the response (never values), for the Activity log
 
 
 # Organisation types that are not a personal subscription: both plan flags
@@ -316,29 +320,46 @@ class AccountProfile:
 _NON_PERSONAL_ORG_TYPES = ("team", "enterprise", "api", "console", "free")
 
 
+def _has_word(hints: str, word: str) -> bool:
+    return re.search(rf"(?<![a-z]){word}(?![a-z])", hints) is not None
+
+
 def plan_from_account(account: AccountProfile) -> Optional[str]:
     """The plan detected from Anthropic's /api/oauth/profile response.
 
-    The response carries only two booleans, account.has_claude_max and
-    account.has_claude_pro; Ultra (formerly "Max 20x") has no documented flag.
-    So: an explicit "ultra"/"20x" in organization_type or rate_limit_tier
-    wins; then Max, then Pro; and when BOTH flags are explicitly false on a
-    personal (non-team/enterprise) organisation, the account is subscribed
-    (it completed a Claude Code login) but neither Max nor Pro, which today
-    means Ultra. A missing flag (None) still means undetermined. Every
-    OAuth-adding path shares this one implementation — see
-    profiles.upsert_oauth_profile()."""
-    hints = " ".join(filter(None, (account.organization_type, account.rate_limit_tier))).lower()
+    Ultra (formerly "Max 20x") has no documented flag, so: an explicit
+    "ultra"/"20x" in organization_type, rate_limit_tier or subscription_type
+    wins; then Max (the account.has_claude_max flag, or a "max" label such as
+    organization_type claude_max / rate_limit_tier default_claude_max_5x), then
+    Pro likewise; and when BOTH flags are explicitly false on a personal
+    (non-team/enterprise) organisation with no label naming a plan, the
+    account is subscribed (it completed a Claude Code login) but neither Max
+    nor Pro, which today means Ultra. A missing flag (None) with no label
+    still means undetermined. Every OAuth-adding path shares this one
+    implementation: see profiles.upsert_oauth_profile()."""
+    hints = " ".join(filter(None, (account.organization_type, account.rate_limit_tier,
+                                   account.subscription_type))).lower()
     if "ultra" in hints or "20x" in hints:
         return "ultra"
-    if account.has_claude_max:
+    if account.has_claude_max or _has_word(hints, "max"):
         return "max"
-    if account.has_claude_pro:
+    if account.has_claude_pro or _has_word(hints, "pro"):
         return "pro"
     if (account.has_claude_max is False and account.has_claude_pro is False
             and not any(t in hints for t in _NON_PERSONAL_ORG_TYPES)):
         return "ultra"
     return None
+
+
+def key_names(data, limit: int = 24) -> str:
+    """Top-level and one-level-deep key NAMES of a response, never a value."""
+    if not isinstance(data, dict):
+        return "none"
+    parts = []
+    for key, value in list(data.items())[:limit]:
+        inner = ",".join(str(k) for k in list(value)[:limit]) if isinstance(value, dict) else ""
+        parts.append(f"{key}{{{inner}}}" if inner else str(key))
+    return ", ".join(parts)[:500] or "none (empty object)"
 
 
 def fetch_account_profile(access_token: str, timeout: float = 15.0) -> AccountProfile:
@@ -370,15 +391,25 @@ def fetch_account_profile(access_token: str, timeout: float = 15.0) -> AccountPr
                 "~/.claude.json), or use \"Import current login\" / `claude-unlimited add-account`.",
                 scope_limited=True,
             ) from exc
-        raise ProfileLookupError(f"Anthropic rejected this token (HTTP {exc.code}): {detail}") from exc
+        raise ProfileLookupError(f"Anthropic rejected this token (HTTP {exc.code}): {detail}",
+                                 status=exc.code) from exc
     except urllib.error.URLError as exc:
         raise ProfileLookupError(f"Could not reach Anthropic to resolve this account: {exc}") from exc
+    except ValueError as exc:
+        raise ProfileLookupError("Anthropic's profile response was not JSON.") from exc
 
-    account = data.get("account") or {}
-    org = data.get("organization") or {}
+    if not isinstance(data, dict):
+        raise ProfileLookupError("Anthropic's profile response was not a JSON object.")
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    org = data.get("organization") if isinstance(data.get("organization"), dict) else {}
     account_uuid = account.get("uuid")
     if not account_uuid:
-        raise ProfileLookupError("Anthropic's profile response had no account.uuid — unexpected response shape.")
+        raise ProfileLookupError("Anthropic's profile response had no account.uuid — unexpected response shape; "
+                                 f"keys: {key_names(data)}")
+    subscription = data.get("subscription")
+    subscription = (subscription.get("type") or subscription.get("name")) if isinstance(subscription, dict) else subscription
+    subscription = (account.get("subscription_type") or org.get("subscription_type")
+                    or data.get("subscription_type") or subscription)
 
     return AccountProfile(
         account_uuid=account_uuid,
@@ -390,4 +421,6 @@ def fetch_account_profile(access_token: str, timeout: float = 15.0) -> AccountPr
         has_claude_pro=account.get("has_claude_pro"),
         organization_type=org.get("organization_type"),
         rate_limit_tier=org.get("rate_limit_tier"),
+        subscription_type=subscription if isinstance(subscription, str) else None,
+        keys=key_names(data),
     )

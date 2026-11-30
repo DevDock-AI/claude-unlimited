@@ -68,7 +68,11 @@ FAILURE_BACKOFF_SECONDS = 300.0
 FAILURE_BACKOFF_CEILING_SECONDS = 3600.0
 FAILURES_BEFORE_LOGGING = 3
 # An oauth Profile with no plan gets one profile lookup a day until one succeeds.
+# A lookup that failed for any reason but rate limiting is tried again after
+# PLAN_RETRY_SECONDS, up to PLAN_RETRIES times, before the daily wait takes over.
 PLAN_LOOKUP_INTERVAL_SECONDS = 24 * 3600.0
+PLAN_RETRY_SECONDS = 600.0
+PLAN_RETRIES = 3
 
 _BACKOFF = {
     "rate_limited": (RATE_LIMIT_BACKOFF_SECONDS, RATE_LIMIT_BACKOFF_CEILING_SECONDS),
@@ -393,21 +397,37 @@ class Scheduler:
 
     def claim_plan_lookup(self, profile_id: str, provider: str) -> bool:
         """Whether a plan lookup for this account may go out now: only while
-        the user is active, never while the provider is paused, and at most
-        once per PLAN_LOOKUP_INTERVAL_SECONDS. A True answer records the
-        attempt first, so a lookup that fails also waits a day."""
+        the user is active, never while the provider is paused, and not before
+        the account's `next` time. A True answer records the attempt as waiting
+        a day; plan_lookup_failed() shortens that for a retryable failure.
+        Kept under its own state key so attempts an older build recorded
+        (which waited a day on every failure) never block a lookup."""
         now = self._clock()
         with self._lock:
             if not self._active(now):
                 return False
             state = self._loaded()
-            last = state["plan_lookups"].get(profile_id)
-            if state["providers"].get(provider, 0) > now or (
-                    isinstance(last, (int, float)) and now - last < PLAN_LOOKUP_INTERVAL_SECONDS):
+            entry = state["plan_lookup"].get(profile_id)
+            entry = entry if isinstance(entry, dict) else {}
+            if state["providers"].get(provider, 0) > now or now < entry.get("next", 0):
                 return False
-            state["plan_lookups"][profile_id] = now
+            state["plan_lookup"][profile_id] = {"next": now + PLAN_LOOKUP_INTERVAL_SECONDS,
+                                                "fails": entry.get("fails", 0)}
             self._save()
             return True
+
+    def plan_lookup_failed(self, profile_id: str) -> None:
+        """The lookup claimed above failed for a reason other than rate
+        limiting: try again in PLAN_RETRY_SECONDS, for the first PLAN_RETRIES
+        failures; after that it stays on the daily wait."""
+        with self._lock:
+            entry = self._loaded()["plan_lookup"].get(profile_id)
+            if not isinstance(entry, dict):
+                return
+            entry["fails"] = entry.get("fails", 0) + 1
+            if entry["fails"] <= PLAN_RETRIES:
+                entry["next"] = self._clock() + PLAN_RETRY_SECONDS
+            self._save()
 
     # -- what happened --
     def record(self, profile_id: str, provider: str, result: ProbeResult) -> Optional[str]:
@@ -459,7 +479,7 @@ class Scheduler:
 
     def _loaded(self) -> dict:
         if self._state is None:
-            state = {"profiles": {}, "providers": {}, "plan_lookups": {}}
+            state = {"profiles": {}, "providers": {}, "plan_lookup": {}}
             try:
                 data = json.loads(self._file().read_text())
                 if isinstance(data, dict):

@@ -45,7 +45,7 @@ from . import __version__
 from . import db
 from . import usage_probe
 from . import activity
-from . import anthropic_oauth
+from . import anthropic_oauth, oauth_credential
 from . import codex_cli
 from . import connection_test
 from . import context_window
@@ -2191,13 +2191,36 @@ def _probe_usage(profile) -> None:
 _account_profile_lookup = anthropic_oauth.fetch_account_profile
 
 
+def _plan_lookup_failure(profile, exc: Exception) -> tuple[str, bool]:
+    """(reason for Activity, whether trying again soon is worth it). Names a
+    status or a label, never a token or any other response value."""
+    if isinstance(exc, anthropic_oauth.ProfileLookupError):
+        if exc.scope_limited:
+            return "missing user:profile scope", False
+        if exc.status == 429:
+            return "HTTP 429, rate limited", False
+        if exc.status == 401:
+            try:
+                expired = oauth_credential.is_expiring_soon(
+                    oauth_credential.decode(profile_repo.secret_store.get_token(profile.id)))
+            except Exception:  # noqa: BLE001 - the reason is a courtesy
+                expired = False
+            return ("token expired and the refresh did not succeed (HTTP 401)" if expired
+                    else "HTTP 401, token rejected"), True
+        if exc.status:
+            return f"HTTP {exc.status}", True
+        return str(exc)[:300], True
+    return f"{type(exc).__name__} before the lookup", True
+
+
 def _backfill_plan(pool, candidates) -> None:
     """Detects the plan of one Claude account that has none, so its card can
     show Pro/Max/Ultra. The plan is otherwise read only when an account is
     added, so an account added before detection existed, pasted with its
     account UUID, restored from an older export, or whose lookup failed kept
     None forever. Same read-only profile lookup the add flows use, at most one
-    per tick and once a day per account (Scheduler.claim_plan_lookup)."""
+    per tick (Scheduler.claim_plan_lookup). Every outcome that leaves the plan
+    unknown is one Activity line saying why."""
     for c in candidates:
         profile = pool.get(c.profile_id)
         # A `claude setup-token` token lacks the user:profile scope; its lookup can only fail.
@@ -2207,11 +2230,21 @@ def _backfill_plan(pool, candidates) -> None:
             continue
         try:
             token = _gateway._maybe_refresh_credential(profile, profile_repo.secret_store.get_token(profile.id))
-            plan = anthropic_oauth.plan_from_account(_account_profile_lookup(token))
+            account = _account_profile_lookup(token)
+            plan = anthropic_oauth.plan_from_account(account)
             if plan:
                 profile_repo.update_profile(profile.id, plan=plan)
-        except Exception:  # noqa: BLE001 - tried again after the daily gate
-            pass
+            else:
+                activity.record("error", f"{profile.name} — plan lookup found no plan", meta=(
+                    f"org type unrecognised: {account.organization_type}; "
+                    f"rate_limit_tier: {account.rate_limit_tier}; subscription: {account.subscription_type}; "
+                    f"has_claude_max={account.has_claude_max}, has_claude_pro={account.has_claude_pro}; "
+                    f"keys: {account.keys}"))
+        except Exception as exc:  # noqa: BLE001 - tried again per the Scheduler's retry rule
+            reason, retry = _plan_lookup_failure(profile, exc)
+            if retry:
+                _usage_probe.plan_lookup_failed(profile.id)
+            activity.record("error", f"{profile.name} — plan lookup failed", meta=reason)
         return
 
 
