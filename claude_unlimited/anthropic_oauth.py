@@ -311,6 +311,7 @@ class AccountProfile:
     organization_type: Optional[str] = None
     rate_limit_tier: Optional[str] = None
     subscription_type: Optional[str] = None
+    seat_tier: Optional[str] = None   # organization.seat_tier, e.g. a Team premium seat
     keys: Optional[str] = None   # key names of the response (never values), for the Activity log
 
 
@@ -329,7 +330,8 @@ def plan_from_account(account: AccountProfile) -> Optional[str]:
 
     Ultra (formerly "Max 20x") has no documented flag, so: an explicit
     "ultra"/"20x" in organization_type, rate_limit_tier or subscription_type
-    wins; then Max (the account.has_claude_max flag, or a "max" label such as
+    wins; a Team organisation is "team" ("team_premium" on a premium seat tier)
+    and an enterprise one "enterprise", checked before the personal rules; then Max (the account.has_claude_max flag, or a "max" label such as
     organization_type claude_max / rate_limit_tier default_claude_max_5x), then
     Pro likewise; and when BOTH flags are explicitly false on a personal
     (non-team/enterprise) organisation with no label naming a plan, the
@@ -339,6 +341,11 @@ def plan_from_account(account: AccountProfile) -> Optional[str]:
     implementation: see profiles.upsert_oauth_profile()."""
     hints = " ".join(filter(None, (account.organization_type, account.rate_limit_tier,
                                    account.subscription_type))).lower()
+    if "team" in (account.organization_type or "").lower():
+        # A Team seat has neither personal flag; its seat tier names premium.
+        return "team_premium" if "premium" in (account.seat_tier or "").lower() else "team"
+    if "enterprise" in (account.organization_type or "").lower():
+        return "enterprise"
     if "ultra" in hints or "20x" in hints:
         return "ultra"
     if account.has_claude_max or _has_word(hints, "max"):
@@ -422,5 +429,6 @@ def fetch_account_profile(access_token: str, timeout: float = 15.0) -> AccountPr
         organization_type=org.get("organization_type"),
         rate_limit_tier=org.get("rate_limit_tier"),
         subscription_type=subscription if isinstance(subscription, str) else None,
+        seat_tier=org.get("seat_tier") if isinstance(org.get("seat_tier"), str) else None,
         keys=key_names(data),
     )

@@ -253,8 +253,8 @@ def _acct(**kw):
     (dict(has_claude_max=False, has_claude_pro=False), "ultra"),
     (dict(has_claude_max=True, rate_limit_tier="default_claude_max_20x"), "ultra"),
     (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_ultra"), "ultra"),
-    (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_team"), None),
-    (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_enterprise"), None),
+    (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_team"), "team"),
+    (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_enterprise"), "enterprise"),
     (dict(has_claude_max=False, has_claude_pro=False, organization_type="claude_free"), None),
     (dict(), None),
     (dict(has_claude_max=False), None),
@@ -267,8 +267,10 @@ def _acct(**kw):
     (dict(rate_limit_tier="default_claude_pro"), "pro"),
     (dict(subscription_type="max"), "max"),
     (dict(subscription_type="pro"), "pro"),
-    (dict(organization_type="claude_team"), None),
-    (dict(organization_type="claude_enterprise"), None),
+    (dict(organization_type="claude_team"), "team"),
+    (dict(organization_type="claude_enterprise"), "enterprise"),
+    (dict(organization_type="claude_team", rate_limit_tier="default_raven", has_claude_max=False, has_claude_pro=False), "team"),
+    (dict(organization_type="claude_team", seat_tier="team_tier_premium"), "team_premium"),
     (dict(organization_type="claude_prototype"), None),   # "pro" inside a word is not Pro
 ])
 def test_plan_from_account(kw, expected):

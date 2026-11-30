@@ -524,7 +524,7 @@ def _plan(profile_repo, profile_id):
     ({"has_claude_max": True, "has_claude_pro": False, "rate_limit_tier": "default_claude_max_5x"}, "max"),
     ({"has_claude_max": True, "rate_limit_tier": "default_claude_max_20x"}, "ultra"),
     ({"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_ultra"}, "ultra"),
-    ({"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team"}, None),
+    ({"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_api"}, None),
 ])
 def test_a_tick_fills_in_a_missing_claude_plan(plan_env, fields, expected):
     daemon, _gw, profile_repo, _clock, lookups, account = plan_env
@@ -540,7 +540,7 @@ def test_a_tick_fills_in_a_missing_claude_plan(plan_env, fields, expected):
 def test_a_plan_lookup_runs_once_a_day_while_the_plan_is_unknown(plan_env):
     daemon, _gw, profile_repo, clock, lookups, account = plan_env
     p = profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
-    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team"}
+    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_api"}
 
     daemon._run_usage_probe_tick()
     clock["now"] += 23 * 3600
@@ -652,13 +652,25 @@ def test_a_401_on_an_expired_token_says_the_refresh_did_not_work(plan_env, monke
 
 def test_a_lookup_that_yields_no_plan_logs_the_labels_and_key_names(plan_env):
     daemon, _gw, profile_repo, _clock, _lookups, account = plan_env
-    profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
-    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team",
-                         "rate_limit_tier": "default_raven", "keys": "account{uuid}, organization{name}"}
+    profile_repo.create_profile(name="Odd", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_api",
+                         "rate_limit_tier": "default_raven", "seat_tier": "standard",
+                         "keys": "account{uuid}, organization{name}"}
     daemon._run_usage_probe_tick()
-    assert _plan_activity() == [("Team — plan lookup found no plan", (
-        "org type unrecognised: claude_team; rate_limit_tier: default_raven; subscription: None; "
-        "has_claude_max=False, has_claude_pro=False; keys: account{uuid}, organization{name}"))]
+    assert _plan_activity() == [("Odd — plan lookup found no plan", (
+        "org type unrecognised: claude_api; rate_limit_tier: default_raven; seat_tier: standard; "
+        "subscription: None; has_claude_max=False, has_claude_pro=False; keys: account{uuid}, organization{name}"))]
+
+
+def test_a_team_seat_is_stored_as_team_and_the_found_line_shows_its_tiers(plan_env):
+    daemon, _gw, profile_repo, _clock, _lookups, account = plan_env
+    p = profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team",
+                         "rate_limit_tier": "default_raven", "seat_tier": "team_standard"}
+    daemon._run_usage_probe_tick()
+    assert _plan(profile_repo, p.id) == "team"
+    assert _plan_activity() == [("Team — plan lookup found team", (
+        "seat_tier: team_standard; rate_limit_tier: default_raven; org type: claude_team"))]
 
 
 def test_a_plan_lookup_is_never_sent_while_idle_or_for_other_accounts(plan_env, monkeypatch):

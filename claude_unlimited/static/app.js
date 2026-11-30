@@ -1345,6 +1345,10 @@ function planBadge(p) {
       <span class="spark"></span><span class="spark"></span><span class="spark"></span>
       ${OAUTH_ICON}<span>${esc(t('profiles.plan_badge_pro'))}</span></span>`;
   }
+  // Team and enterprise seats: neutral badge (no sparkle), own label.
+  if (p.plan === 'team' || p.plan === 'team_premium' || p.plan === 'enterprise') {
+    return `<span class="plan-badge api" title="${esc(t('profiles.kind_oauth_' + p.plan))}">${OAUTH_ICON}<span>${esc(t('profiles.plan_badge_' + p.plan))}</span></span>`;
+  }
   return `<span class="plan-badge api" title="${esc(t('profiles.kind_oauth_unknown'))}">${OAUTH_ICON}<span>${esc(t('profiles.plan_badge_unknown'))}</span></span>`;
 }
 

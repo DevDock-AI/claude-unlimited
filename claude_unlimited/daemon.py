@@ -2234,11 +2234,14 @@ def _backfill_plan(pool, candidates) -> None:
             plan = anthropic_oauth.plan_from_account(account)
             if plan:
                 profile_repo.update_profile(profile.id, plan=plan)
+                activity.record("config", f"{profile.name} — plan lookup found {plan}", meta=(
+                    f"seat_tier: {account.seat_tier}; rate_limit_tier: {account.rate_limit_tier}; "
+                    f"org type: {account.organization_type}"))
             else:
                 activity.record("error", f"{profile.name} — plan lookup found no plan", meta=(
                     f"org type unrecognised: {account.organization_type}; "
-                    f"rate_limit_tier: {account.rate_limit_tier}; subscription: {account.subscription_type}; "
-                    f"has_claude_max={account.has_claude_max}, has_claude_pro={account.has_claude_pro}; "
+                    f"rate_limit_tier: {account.rate_limit_tier}; seat_tier: {account.seat_tier}; "
+                    f"subscription: {account.subscription_type}; has_claude_max={account.has_claude_max}, has_claude_pro={account.has_claude_pro}; "
                     f"keys: {account.keys}"))
         except Exception as exc:  # noqa: BLE001 - tried again per the Scheduler's retry rule
             reason, retry = _plan_lookup_failure(profile, exc)
