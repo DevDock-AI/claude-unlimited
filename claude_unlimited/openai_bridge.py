@@ -300,7 +300,8 @@ def _refresh_if_needed(profile: Profile, cred: openai_credential.StoredOpenAICre
     has no refresh_token or expiry to check. A failure is a silent no-op:
     the request goes out with whatever credential is on hand, and a 401 from
     the request itself is what drives AUTH_INVALID."""
-    if not cred.refresh_token or not openai_credential.is_expiring_soon(cred.access_token):
+    if not cred.refresh_token or not openai_credential.is_expiring_soon(
+            cred.access_token, fallback_expires_at=cred.expires_at):
         return cred
     return refresh_now(profile.id, cred, profile_name=profile.name, kind=profile.kind) or cred
 
@@ -454,6 +455,7 @@ def refresh_now(profile_id: str,
         account_id=cred.account_id,
         id_token=refreshed.id_token or cred.id_token,
         client_id=cred.client_id,
+        expires_at=time.time() + refreshed.expires_in if refreshed.expires_in else None,
     )
     try:
         from . import profiles as profile_repo

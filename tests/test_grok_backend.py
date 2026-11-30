@@ -147,6 +147,38 @@ def test_the_bridge_refreshes_an_expiring_grok_login_and_keeps_its_client_id(mon
     assert (persisted.refresh_token, persisted.client_id, persisted.account_id) == ("refresh-2", CLIENT_ID, USER_ID)
 
 
+@pytest.mark.parametrize("stored,expected", [
+    (1900000000, 1900000000.0),
+    (1900000000000, 1900000000.0),            # milliseconds
+    ("2030-03-17T17:46:40Z", 1900000000.0),
+    (None, None),
+    ("not a date", None),
+])
+def test_read_login_keeps_the_stored_expiry(tmp_path, stored, expected):
+    path = tmp_path / "auth.json"
+    path.write_text(json.dumps({f"https://auth.x.ai::{CLIENT_ID}": auth_entry(expires_at=stored)}))
+    cred = grok_backend.credential_from_login(grok_backend.read_login(path))
+    assert decode(encode(cred)).expires_at == expected
+
+
+def test_an_opaque_token_is_refreshed_early_from_its_stored_expiry(monkeypatch, tmp_path):
+    import time
+    import claude_unlimited.profiles as profile_repo
+    monkeypatch.setattr(profile_repo, "secret_store", FakeSecretStore())
+    profile = _profile()
+    save_pool(Pool(profiles=[profile]))
+    bridge_module._refresh_not_before.clear()
+    monkeypatch.setattr(login_module, "_post_json", lambda *a, **k: (200, {}, json.dumps(
+        {"access_token": "rotated", "expires_in": 3600}).encode()))
+    soon = decode(_cred(access_token="opaque-token", expires_at=time.time() + 60))
+    later = decode(_cred(access_token="opaque-token", expires_at=time.time() + 3600))
+    unknown = decode(_cred(access_token="opaque-token"))
+    assert bridge_module._refresh_if_needed(profile, later).access_token == "opaque-token"
+    assert bridge_module._refresh_if_needed(profile, unknown).access_token == "opaque-token"
+    new = bridge_module._refresh_if_needed(profile, soon)
+    assert new.access_token == "rotated" and new.expires_at > time.time() + 3000
+
+
 # ---- the bridge: Responses round trip with encrypted reasoning ---------------------------
 
 RS = {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc-" + "x" * 40, "summary": []}

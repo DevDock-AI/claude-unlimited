@@ -1819,7 +1819,8 @@ class Gateway:
         # Same asymmetry as the oauth path: an AUTH_INVALID access token has
         # already proved itself dead via a real 401, so it is worth trying the
         # refresh_token regardless of what its stored expiry claims.
-        if not was_auth_invalid and not openai_credential.is_expiring_soon(cred.access_token):
+        if not was_auth_invalid and not openai_credential.is_expiring_soon(
+                cred.access_token, fallback_expires_at=cred.expires_at):
             return None
         try:
             refreshed = openai_bridge.refresh_now(
@@ -1833,7 +1834,7 @@ class Gateway:
             # AUTH_INVALID until the person re-authenticates. A refused grant
             # on an access token already past its expiry is AUTH_INVALID now,
             # exactly as on the oauth path; one with time left keeps serving.
-            expires_at = openai_credential.access_token_expires_at(cred.access_token)
+            expires_at = openai_credential.access_token_expires_at(cred.access_token) or cred.expires_at
             if (not was_auth_invalid and openai_bridge.refresh_was_rejected(p.id)
                     and expires_at is not None and time.time() >= expires_at):
                 return ProfileState.AUTH_INVALID
