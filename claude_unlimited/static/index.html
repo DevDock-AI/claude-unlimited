@@ -1634,6 +1634,8 @@
             <th data-i18n="settings.parity.col_claude_effort">Claude effort</th>
             <th data-i18n="modal.add_profile.codex_mapping_col_openai">OpenAI/Codex model</th>
             <th data-i18n="settings.parity.col_codex_effort">Codex effort</th>
+            <th id="parityGrokModelTh" style="display:none" data-i18n="settings.grok_parity.col_model">Grok model</th>
+            <th id="parityGrokEffortTh" style="display:none" data-i18n="settings.grok_parity.col_effort">Grok effort</th>
             <th aria-hidden="true"></th>
           </tr></thead>
           <tbody id="parityRows"></tbody>
@@ -1642,39 +1644,11 @@
           <div class="btn" id="parityAddBtn" data-i18n="settings.parity.add_row">+ Add model</div>
         </div>
         <div class="field-sub" data-i18n="settings.parity.cost_note">Higher tiers and higher effort cost more of a Codex plan's quota.</div>
+        <div class="field-sub" id="parityGrokNote" style="display:none" data-i18n="settings.grok_parity.cost_note">Higher tiers and higher effort use more of a Grok plan's weekly limit.</div>
         <div class="field-sub" data-i18n="settings.parity.picker_note">Claude Code's picker can relabel at most the four standard tiers (Fable, Opus, Sonnet, Haiku); extra rows are served and usable by id, but may not appear there. Restart your <code>cu code</code> session to refresh the picker.</div>
         <div class="field-row">
           <div class="field-text"></div>
           <div class="btn primary" id="paritySaveBtn" data-i18n="settings.parity.save">Save</div>
-        </div>
-      </div>
-    </div>
-
-    <div data-sgroup="routing" class="section" id="grokParitySection" style="display:none">
-      <div class="section-head with-actions">
-        <div class="section-title" data-i18n="settings.grok_parity.title">Grok model mapping</div>
-        <div class="section-actions">
-          <div class="btn warn" id="grokParityResetBtn" data-i18n="settings.parity.reset">Reset to defaults</div>
-        </div>
-      </div>
-      <div class="section-body">
-        <div class="field-sub" data-i18n="settings.grok_parity.desc">Each row maps a Claude model to the Grok model and reasoning effort that serve it on a Grok account.</div>
-        <table class="model-map-table" id="grokParityTable">
-          <thead><tr>
-            <th data-i18n="settings.parity.col_claude_model">Claude model</th>
-            <th data-i18n="settings.grok_parity.col_model">Grok model</th>
-            <th data-i18n="settings.grok_parity.col_effort">Grok effort</th>
-            <th aria-hidden="true"></th>
-          </tr></thead>
-          <tbody id="grokParityRows"></tbody>
-        </table>
-        <div class="field-row">
-          <div class="btn" id="grokParityAddBtn" data-i18n="settings.parity.add_row">+ Add model</div>
-        </div>
-        <div class="field-sub" data-i18n="settings.grok_parity.cost_note">Higher tiers and higher effort use more of a Grok plan's weekly limit.</div>
-        <div class="field-row">
-          <div class="field-text"></div>
-          <div class="btn primary" id="grokParitySaveBtn" data-i18n="settings.parity.save">Save</div>
         </div>
       </div>
     </div>
