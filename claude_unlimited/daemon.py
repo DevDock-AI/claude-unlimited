@@ -321,6 +321,18 @@ LONG_LIVED_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
+def _shown_model_windows(p, runtime) -> tuple:
+    """A codex account's windows are availability flags for every model OpenAI
+    lists, including ones no mapping sends traffic to. Show only the models this
+    account is actually mapped to, so an unused model reading "unavailable"
+    does not look like a fault."""
+    windows = runtime.model_usage if runtime is not None else ()
+    if p.kind != "codex":
+        return windows
+    mapped = set(openai_models.codex_profile_windows(p, load_pool().settings.model_parity)["models"])
+    return tuple(w for w in windows if w.name in mapped)
+
+
 def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> dict:
     """The wire shape sent to the browser. Explicit allowlist, not asdict(),
     so a future field added to Profile can't accidentally leak by default.
@@ -391,7 +403,7 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> di
             {"name": w.name, "percent": w.percent,
              "resets_at": w.resets_at.isoformat() if w.resets_at else None,
              "active": w.active}
-            for w in (runtime.model_usage if runtime is not None else ())
+            for w in _shown_model_windows(p, runtime)
         ],
         # Prepaid Codex credits (issue #6). `credits_has` is None until a
         # response has said anything about them — which is every oauth and api

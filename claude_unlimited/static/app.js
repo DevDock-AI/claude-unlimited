@@ -1498,7 +1498,7 @@ function renderUsageBar(label, pct, has, threshold, color, resetsAt) {
 // does not switch accounts on them yet, which the detail modal says.
 function modelUsageBars(p) {
   return (p.model_usage || []).map((w) => p.kind === 'codex'
-    ? `<div class="bar-group"><div class="bar-label-row"><span style="color:${weeklyBarColor(p.status_word, w.percent)}">${esc(modelWindowText(p, w))}</span>${w.percent >= 100 ? resetsInLabel(w.resets_at) : ''}</div></div>`
+    ? `<div class="bar-group"><div class="bar-label-row"><span ${w.percent >= 100 ? `style="color:${weeklyBarColor(p.status_word, w.percent)}"` : ''}>${esc(modelWindowText(p, w))}</span>${w.percent >= 100 ? resetsInLabel(w.resets_at) : ''}</div></div>`
     : renderUsageBar(t('profile.model_window').replace('{model}', w.name), w.percent, true, null,
       weeklyBarColor(p.status_word, w.percent), w.resets_at)).join('');
 }
@@ -1551,7 +1551,7 @@ function formatCredits(balance) {
 // under the account name.
 function modelUsageChips(p) {
   const chips = (p.model_usage || []).map((w) =>
-    `<span class="model-usage-chip" title="${esc(modelWindowNote(p))}" style="color:${weeklyBarColor(p.status_word, w.percent)}">${esc(modelWindowText(p, w))}</span>`).join('');
+    `<span class="model-usage-chip" title="${esc(modelWindowNote(p))}" ${p.kind === 'codex' && w.percent < 100 ? '' : `style="color:${weeklyBarColor(p.status_word, w.percent)}"`}>${esc(modelWindowText(p, w))}</span>`).join('');
   return chips ? `<div class="model-usage-line">${chips}</div>` : '';
 }
 

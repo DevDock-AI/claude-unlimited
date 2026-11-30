@@ -10,7 +10,7 @@ import pytest
 import claude_unlimited.daemon as daemon
 import claude_unlimited.gateway as gateway_module
 import claude_unlimited.usage_probe as usage_probe
-from claude_unlimited.config import Pool, Profile, save_pool
+from claude_unlimited.config import Pool, Profile, Settings, save_pool
 from claude_unlimited.gateway import Gateway
 from claude_unlimited.observation import ModelWindow, UsageSnapshot
 from claude_unlimited.router import PoolSnapshot, ProfileRuntime, observe
@@ -132,6 +132,18 @@ def test_public_dict_exposes_model_usage_for_every_kind():
                      "active": True}] if kind == "oauth" else []
         assert out["model_usage"] == expected
     assert daemon._profile_to_public_dict(Profile(id="a", name="A", kind="oauth"))["model_usage"] == []
+
+
+def test_codex_profile_shows_only_the_models_its_mapping_sends_traffic_to(pool_env):
+    save_pool(Pool(profiles=[], settings=Settings(model_parity=[
+        {"claude_model": "claude-opus-5-5", "model": "gpt-6.2-sol", "effort": "medium"}])))
+    windows = (ModelWindow("gpt-6.2-sol", 0.0, None, False), ModelWindow("gpt-6-astra", 100.0, None, True))
+    out = daemon._profile_to_public_dict(Profile(id="a", name="A", kind="codex"), _rt(model_usage=windows))
+    assert [w["name"] for w in out["model_usage"]] == ["gpt-6.2-sol"]
+    # A per-account override to Astra makes Astra relevant again.
+    out = daemon._profile_to_public_dict(Profile(id="a", name="A", kind="codex", codex_model="gpt-6-astra"),
+                                         _rt(model_usage=windows))
+    assert "gpt-6-astra" in [w["name"] for w in out["model_usage"]]
 
 
 def test_the_per_tick_runtime_rebuild_keeps_the_windows(pool_env):
