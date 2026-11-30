@@ -7,6 +7,7 @@ from claude_unlimited.plan_capacity import capacity
 
 @pytest.mark.parametrize("kind,plan,expected", [
     ("oauth", "pro", 1), ("oauth", "max", 5), ("oauth", "ultra", 20),
+    ("oauth", "team", 1.5), ("oauth", "team_premium", 6),
     (None, "pro", 1),                       # kind None reads as oauth
     ("codex", "free", 0.25), ("codex", "go", 0.5), ("codex", "plus", 1),
     ("codex", "prolite", 5), ("codex", "pro", 10),
@@ -38,7 +39,7 @@ def test_the_longer_tier_is_never_mistaken_for_its_prefix():
 
 
 @pytest.mark.parametrize("kind,plan", [
-    ("oauth", None), ("oauth", ""), ("oauth", "team"), ("oauth", "enterprise"),
+    ("oauth", None), ("oauth", ""), ("oauth", "enterprise"),
     ("codex", "enterprise"), ("codex", "edu"), ("codex", "mystery-tier"),
     ("grok", "mystery"), ("api", "pro"), ("somethingnew", "pro"),
     ("oauth", 5),

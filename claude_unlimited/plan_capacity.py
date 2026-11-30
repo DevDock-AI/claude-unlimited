@@ -13,7 +13,9 @@ measured quotas. Providers rename and resize plans: adjust the numbers here
 (and nowhere else) when they do.
 
   * Claude: Max 5x is 5; "ultra" is how anthropic_oauth.plan_from_account
-    records the 20x tier, so it is 20. Team and enterprise are left out.
+    records the 20x tier, so it is 20. A Team standard seat is
+    a bit above Pro (1.5) and a Team premium seat above Max 5x (6): approximations,
+    since Anthropic publishes no seat quota. Enterprise is left out (neutral).
   * ChatGPT/Codex: "pro" is 10, the midpoint of the 5x and 20x Pro tiers.
     "prolite" is the 5x tier. Enterprise and edu are left out.
   * Grok: anchored to the $8 Plus tier = 1, from xAI's published multiples
@@ -31,7 +33,8 @@ from typing import Optional
 # kind -> {plan key: capacity}. A plan string is lowercased and stripped to
 # letters and digits before the lookup, so each key is written that way.
 _CAPACITY: dict[str, dict[str, float]] = {
-    "oauth": {"pro": 1, "max": 5, "max5x": 5, "max20x": 20, "ultra": 20},
+    "oauth": {"pro": 1, "max": 5, "max5x": 5, "max20x": 20, "ultra": 20,
+              "team": 1.5, "teampremium": 6},
     "codex": {"free": 0.25, "go": 0.5, "plus": 1, "prolite": 5, "pro": 10,
               "team": 1.5, "business": 1.5},
     "grok": {"plus": 1, "premiumplus": 1, "xpremiumplus": 1,
