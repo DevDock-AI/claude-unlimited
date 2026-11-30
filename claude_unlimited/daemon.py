@@ -51,6 +51,7 @@ from . import connection_test
 from . import context_window
 from . import daemon_installer
 from . import export_import
+from . import grok_models
 from . import hud
 from . import i18n
 from . import model_catalogue
@@ -789,6 +790,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # not offer — the "a new model shipped, decide what it costs
                 # you" signal the Dashboard raises a banner for.
                 "unmapped": openai_models.unmapped_claude_models(load_pool().settings.model_parity),
+            })
+            return
+
+        if path == "/api/grok/model-map":
+            # The Grok counterpart of /api/codex/model-map: the saved rows (the
+            # defaults when unset), what a Reset would restore, and the
+            # dropdown contents, so the page never carries its own copy.
+            self._send_json(200, {
+                "mapping": grok_models.automatic_mapping(load_pool().settings.grok_model_parity),
+                "selectable_models": grok_models.selectable_models(),
+                "claude_selectable_models": openai_models.selectable_claude_models(),
+                "reasoning_efforts": list(grok_models.EFFORTS),
+                "defaults": grok_models.default_parity_rows(),
             })
             return
 
