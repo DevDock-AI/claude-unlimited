@@ -609,10 +609,10 @@ def _request_guard(body: bytes, parsed: Optional[dict], pool: Pool) -> Optional[
     Never raises, and never puts an oauth/api Profile in the set: Claude Code
     sizes those windows itself. Any failure here degrades to "not sized" —
     today's behaviour — rather than blocking Anthropic traffic."""
-    if len(body) < gpt_windows.CERTAINLY_FITS_BYTES:
-        return None
     codex = [p for p in pool.profiles if p.enabled and responses_backend.for_profile(p) is not None]
     if not codex:
+        return None
+    if len(body) < min(responses_backend.for_profile(p).certainly_fits_bytes for p in codex):
         return None
     try:
         if parsed is None:
@@ -1326,7 +1326,10 @@ class Gateway:
             # else falls through and relays upstream exactly as before, so
             # a Claude Profile keeps serving Anthropic's own live list.
             if method == "GET" and path.startswith("/v1/models"):
-                listing = connectors.models_listing(profile.kind, pool.settings.model_parity)
+                backend = responses_backend.for_profile(profile)
+                listing = connectors.models_listing(
+                    profile.kind, responses_backend.parity_for(backend, pool.settings) if backend
+                    else pool.settings.model_parity)
                 if listing is not None:
                     return self._models_listing_response(profile, path, listing)
 

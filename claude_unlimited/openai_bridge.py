@@ -452,6 +452,7 @@ def refresh_now(profile_id: str,
         refresh_token=refreshed.refresh_token or cred.refresh_token,
         account_id=cred.account_id,
         id_token=refreshed.id_token or cred.id_token,
+        client_id=cred.client_id,
     )
     try:
         from . import profiles as profile_repo

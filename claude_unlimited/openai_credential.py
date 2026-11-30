@@ -24,6 +24,7 @@ class StoredOpenAICredential:
     refresh_token: Optional[str]
     account_id: Optional[str]  # ChatGPT-Account-ID header value
     id_token: Optional[str] = None  # kept for email/plan re-resolution on reauth, not sent on every request
+    client_id: Optional[str] = None  # Grok only: the OIDC client the refresh_token was issued to (it is per login, not a constant)
 
 
 def decode_jwt_claims(token: str) -> dict:
@@ -86,12 +87,15 @@ def chatgpt_email(id_token: str) -> Optional[str]:
 
 
 def encode(cred: StoredOpenAICredential) -> str:
-    return json.dumps({
+    blob = {
         "access_token": cred.access_token,
         "refresh_token": cred.refresh_token,
         "account_id": cred.account_id,
         "id_token": cred.id_token,
-    })
+    }
+    if cred.client_id is not None:   # absent for Codex, so its stored bytes never change
+        blob["client_id"] = cred.client_id
+    return json.dumps(blob)
 
 
 def decode(raw: str) -> StoredOpenAICredential:
@@ -117,4 +121,5 @@ def decode(raw: str) -> StoredOpenAICredential:
         refresh_token=data.get("refresh_token"),
         account_id=data.get("account_id"),
         id_token=data.get("id_token"),
+        client_id=data.get("client_id"),
     )

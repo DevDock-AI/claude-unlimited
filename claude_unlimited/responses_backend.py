@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from . import gpt_windows, openai_login, openai_models
+from . import gpt_windows, grok_backend, grok_models, openai_login, openai_models
 
 RESPONSES_MAX_REQUEST_BYTES = 50 * 1024 * 1024  # OpenAI's image-input limit; xAI's is unverified, so the same one
 
@@ -51,6 +51,9 @@ class ResponsesBackend:
     window_for: Callable
     # (profile, parity) -> the capacity guard's tightest window for the profile
     profile_windows: Callable
+    # gateway._request_guard's stage-1 cutoff: a body smaller than this cannot
+    # exceed this backend's smallest window, so it is never parsed or sized.
+    certainly_fits_bytes: int
     max_request_bytes: int = RESPONSES_MAX_REQUEST_BYTES
 
 
@@ -83,6 +86,25 @@ BACKENDS: dict[str, ResponsesBackend] = {
         fallback_models=openai_models.fallback_models,
         window_for=gpt_windows.window_for,
         profile_windows=openai_models.codex_profile_windows,
+        certainly_fits_bytes=gpt_windows.CERTAINLY_FITS_BYTES,
+    ),
+    "grok": ResponsesBackend(
+        kind="grok",
+        provider="xAI",
+        login_command="add-grok-account",
+        subscription_auth_mode="grok_subscription",
+        subscription_url=grok_backend.RESPONSES_URL,
+        api_base_url=grok_backend.API_BASE_URL,
+        usage_provider="xai",
+        parity_setting="grok_model_parity",
+        build_headers=grok_backend.build_headers,
+        refresh=grok_backend.refresh,
+        map_model=grok_models.map_model,
+        normalize_parity=grok_models.normalize_parity,
+        fallback_models=grok_models.fallback_models,
+        window_for=grok_models.window_for,
+        profile_windows=grok_models.profile_windows,
+        certainly_fits_bytes=grok_models.estimated_floor_bytes(),
     ),
 }
 

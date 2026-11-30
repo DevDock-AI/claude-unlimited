@@ -152,11 +152,13 @@ def list_profiles() -> list[Profile]:
     return load_pool().profiles
 
 
-def find_by_account_uuid(account_uuid: str) -> Optional[Profile]:
+def find_by_account_uuid(account_uuid: str, kind: Optional[str] = None) -> Optional[Profile]:
     """Dedup key for OAuth Profiles: re-importing or re-running
     `add-account` for an already-added account must update its credential
-    rather than create a duplicate row."""
-    return next((p for p in load_pool().profiles if p.account_uuid == account_uuid), None)
+    rather than create a duplicate row. `kind` scopes the match to one
+    connector, for an identity namespace that is not shared with the others."""
+    return next((p for p in load_pool().profiles
+                 if p.account_uuid == account_uuid and (kind is None or p.kind == kind)), None)
 
 
 def update_credential(profile_id: str, credential: str, *, refresh_token: Optional[str] = None,
@@ -392,6 +394,24 @@ def upsert_codex_profile(*, name: str, account_id: str, encoded_credential: str,
     profile = create_profile(name=name, kind="codex", credential=encoded_credential,
                               auth_mode="chatgpt_subscription", account_uuid=account_id,
                               plan=plan, codex_home=codex_home, credential_already_encoded=True)
+    return profile, False
+
+
+def upsert_grok_profile(*, name: str, user_id: str, encoded_credential: str,
+                        plan: Optional[str] = None) -> tuple[Profile, bool]:
+    """The grok-kind analogue of upsert_codex_profile(), deduped on the xAI
+    user id. Unlike the other two it matches only Profiles of kind grok, so
+    an identifier that happens to equal a Claude or ChatGPT account id can
+    never make a re-login overwrite that account's credential."""
+    existing = find_by_account_uuid(user_id, kind="grok")
+    if existing is not None:
+        update_credential_raw(existing.id, encoded_credential)
+        if plan is not None and plan != existing.plan:
+            return update_profile(existing.id, plan=plan), True
+        return existing, True
+    profile = create_profile(name=name, kind="grok", credential=encoded_credential,
+                             auth_mode="grok_subscription", account_uuid=user_id,
+                             plan=plan, credential_already_encoded=True)
     return profile, False
 
 

@@ -27,6 +27,12 @@ def _codex_models(parity: Optional[dict] = None) -> list[tuple[str, str]]:
     return openai_models.advertised_models(parity)
 
 
+def _grok_models(parity: Optional[list] = None) -> list[tuple[str, str]]:
+    from . import grok_models
+
+    return grok_models.advertised_models(parity)
+
+
 @dataclass(frozen=True)
 class ConnectorSpec:
     kind: str
@@ -69,6 +75,18 @@ CONNECTORS: dict[str, ConnectorSpec] = {
         profile_fields=("codex_home", "codex_model", "codex_reasoning_effort"),
         quota_style="percent",
         models_provider=_codex_models,
+        responses_backend=True,
+    ),
+    "grok": ConnectorSpec(
+        kind="grok",
+        display_name="Grok (xAI)",
+        auth_modes=("api_key", "grok_subscription"),
+        # Shares the Responses-API fields with codex: the Profile model keeps
+        # their historical `codex_*` names (docs/adr/0011), they mean "this
+        # Profile's own backend model / effort override".
+        profile_fields=("codex_model", "codex_reasoning_effort"),
+        quota_style="percent",
+        models_provider=_grok_models,
         responses_backend=True,
     ),
 }
