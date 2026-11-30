@@ -65,9 +65,9 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
       { claude_model: 'claude-haiku-5-5', claude_label: 'Haiku 5.5', model: 'grok-y', reasoning_effort: 'low' }],
     selectable_models: [{ id: 'grok-x', label: 'Grok X' }, { id: 'grok-y', label: 'Grok Y' }],
     claude_selectable_models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
-                               { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }],
+                               { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }, { id: 'claude-fable-5-5', label: 'Fable 5.5' }],
     reasoning_efforts: ['low', 'medium', 'high', 'xhigh'],
-    defaults: [{ claude_model: 'claude-sonnet-5-5', model: 'grok-y', effort: 'medium' }],
+    defaults: [{ claude_model: 'claude-fable-5-5', model: 'grok-y', effort: 'medium' }],
   };
   responses = { '/api/grok/model-map': modelMap, '/api/settings': { settings: {} } };
 
@@ -107,18 +107,39 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
     grok_fields: els.pd_grok_fields.style.display, codex_fields: els.pd_codex_fields.style.display,
   };
 
-  await run(`loadGrokModelMap()`);
-  out.map_rows = [...els.grokParityRows.innerHTML.matchAll(/id="(grok_\w+)" data-value="([^"]*)"/g)].map((m) => `${m[1]}=${m[2]}`);
+  // One table: the Codex list and the Grok list merge by claude_model.
+  responses['/api/codex/model-map'] = {
+    mapping: [
+      { claude_model: 'claude-opus-5-5', openai_model: 'gpt-x', reasoning_effort: 'high', claude_effort: null },
+      { claude_model: 'claude-sonnet-5-5', openai_model: 'gpt-y', reasoning_effort: 'low', claude_effort: null }],
+    selectable_models: ['gpt-x', 'gpt-y'], reasoning_efforts: ['low', 'high'],
+    claude_selectable_models: modelMap.claude_selectable_models, claude_efforts: [],
+    defaults: [{ claude_model: 'claude-fable-5-5', model: 'gpt-y', effort: 'low' }], unmapped: [],
+  };
+  const grokCols = () => [...els.parityRows.innerHTML.matchAll(/id="parity_(gmodel|geffort)_(\d+)" data-value="([^"]*)"/g)].map((m) => `${m[1]}_${m[2]}=${m[3]}`);
+  await run(`loadModelParity()`);
+  out.map_rows = grokCols();
+  out.map_headers = { model: els.parityGrokModelTh.style.display, effort: els.parityGrokEffortTh.style.display };
+  out.map_codex_only_row = run(`collectParity()`).map((r) => r.claude_model);
   out.map_collected = run(`collectGrokMap()`);
-  run(`onAddGrokRow()`);
+  run(`onAddParityRow()`);
   out.map_after_add = run(`collectGrokMap()`);
-  run(`_grokRows = _grokRows.slice(0, 1); onAddGrokRow()`);
+  run(`_parityRows = _parityRows.slice(0, 2); _parityRows[1].grok_model = ''`);
   calls.length = 0;
-  await run(`saveGrokModelMap()`);
+  await run(`saveModelParity()`);
   out.map_save = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body));
   calls.length = 0;
-  await run(`resetGrokModelMap()`);
+  await run(`resetModelParity()`);
   out.map_reset = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body));
+
+  run(`_lastProfiles = ${JSON.stringify([codex])}`);
+  run(`renderParityRows()`);
+  out.map_rows_without_grok = grokCols();
+  out.map_headers_without_grok = els.parityGrokModelTh.style.display;
+  calls.length = 0;
+  await run(`saveModelParity()`);
+  out.map_save_without_grok = calls.filter((c) => c.method === 'PATCH').map((c) => Object.keys(JSON.parse(c.body)));
+  run(`_lastProfiles = ${JSON.stringify([grok, codex])}`);
 
   responses['/api/settings'] = { settings: {} };
   calls.length = 0;
@@ -129,10 +150,10 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
 
   run(`_lastProfiles = ${JSON.stringify([grok])}`);
   await run(`refreshCodexCreditsVisibility()`);
-  out.visible_with_grok = { cli: els.grokCliSection.style.display, map: els.grokParitySection.style.display };
+  out.visible_with_grok = { cli: els.grokCliSection.style.display };
   run(`_lastProfiles = ${JSON.stringify([codex])}`);
   await run(`refreshCodexCreditsVisibility()`);
-  out.visible_without_grok = { cli: els.grokCliSection.style.display, map: els.grokParitySection.style.display };
+  out.visible_without_grok = { cli: els.grokCliSection.style.display };
 
   console.log(JSON.stringify(out, null, 2));
 })().catch((e) => { console.error(e); process.exit(1); });

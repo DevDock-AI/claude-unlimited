@@ -44,18 +44,33 @@ def test_the_grok_detail_modal_shows_overrides_and_saves_them_in_the_shared_fiel
     assert rendered["codex_detail"]["grok_fields"] == "none"  # codex profiles never see them
 
 
-def test_the_grok_map_editor_adds_saves_and_resets_through_the_settings_endpoint(rendered):
-    assert rendered["map_rows"][:3] == ["grok_claude_0=claude-opus-5-5", "grok_model_0=grok-x", "grok_effort_0=high"]
-    assert rendered["map_after_add"][-1] == {"claude_model": "claude-sonnet-5-5", "model": "grok-y", "effort": "medium"}
+def test_the_model_table_merges_the_grok_list_by_claude_model_and_keeps_rows_only_in_one(rendered):
+    # codex list: opus, sonnet; grok list: opus, haiku -> opus shares a row, sonnet has no Grok pair, haiku is Grok-only
+    assert rendered["map_rows"] == ["gmodel_0=grok-x", "geffort_0=high", "gmodel_1=", "geffort_1=",
+                                    "gmodel_2=grok-y", "geffort_2=low"]
+    assert rendered["map_headers"] == {"model": "", "effort": ""}
+    assert rendered["map_codex_only_row"] == ["claude-opus-5-5", "claude-sonnet-5-5"]   # Grok-only rows stay out of the Codex list
+    assert rendered["map_collected"] == [{"claude_model": "claude-opus-5-5", "model": "grok-x", "effort": "high"},
+                                         {"claude_model": "claude-haiku-5-5", "model": "grok-y", "effort": "low"}]
+
+
+def test_adding_a_row_seeds_its_grok_pair_and_save_and_reset_write_both_settings(rendered):
+    assert rendered["map_after_add"][-1] == {"claude_model": "claude-fable-5-5", "model": "grok-y", "effort": "medium"}
     [saved] = rendered["map_save"]
-    assert [r["claude_model"] for r in saved["grok_model_parity"]] == ["claude-opus-5-5", "claude-sonnet-5-5"]
-    assert rendered["map_reset"] == [{"grok_model_parity": []}]
+    assert [r["claude_model"] for r in saved["model_parity"]] == ["claude-opus-5-5", "claude-sonnet-5-5"]
+    assert [r["claude_model"] for r in saved["grok_model_parity"]] == ["claude-opus-5-5"]   # blank Grok cell = not in the Grok list
+    assert rendered["map_reset"] == [{"model_parity": [], "grok_model_parity": []}]
+
+
+def test_without_a_grok_profile_the_columns_are_gone_and_the_grok_setting_is_left_alone(rendered):
+    assert rendered["map_rows_without_grok"] == [] and rendered["map_headers_without_grok"] == "none"
+    assert rendered["map_save_without_grok"] == [["model_parity"]]
 
 
 def test_the_grok_cli_toggle_patches_the_setting_and_the_sections_need_a_grok_profile(rendered):
     assert rendered["cli_toggle"] == [{"grok_cli_serving": True}] and rendered["cli_toggle_off_class"] is False
-    assert rendered["visible_with_grok"] == {"cli": "", "map": ""}
-    assert rendered["visible_without_grok"] == {"cli": "none", "map": "none"}
+    assert rendered["visible_with_grok"] == {"cli": ""}
+    assert rendered["visible_without_grok"] == {"cli": "none"}
 
 
 def test_every_grok_string_the_page_asks_for_exists_in_english():
