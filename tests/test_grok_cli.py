@@ -252,6 +252,15 @@ def test_a_non_string_prompt_cache_key_does_not_break_the_relay(env, monkeypatch
     assert Gateway().handle_grok_cli(method, path, query, headers, body).status == 200
 
 
+@pytest.mark.parametrize("status,body", [(503, b'{"error":"overloaded"}'), (403, b'{"error":"forbidden region"}')])
+def test_when_every_account_fails_upstream_the_last_upstream_error_is_returned(env, monkeypatch, status, body):
+    _pool()
+    sent = _upstream(monkeypatch, [(status, {"Content-Type": "application/json"}, body)])
+    result = Gateway().handle_grok_cli(*_request())
+    assert len(sent) == 2
+    assert (result.status, _drain(result)) == (status, body)
+
+
 def test_a_momentary_limit_cools_the_account_without_exhausting_it(env, monkeypatch):
     _pool()
     busy = json.dumps({"error": {"code": "concurrency_limit"}}).encode()
