@@ -195,6 +195,18 @@ def test_responses_are_relayed_byte_for_byte_with_the_real_credential(env, monke
     assert "cf-ray" not in result.headers
 
 
+def test_the_first_real_reply_from_a_never_read_account_asks_for_a_billing_read(env, monkeypatch):
+    _pool()
+    _upstream(monkeypatch, [(200, OK_HEADERS, COMPLETED)])
+    gw = Gateway()
+    gw.handle_grok_cli(*_request())
+    assert gw.take_usage_recheck_requests() == {"a"} and gw.usage_recheck_wakeup.is_set()
+    gw._usage_observed_at["a"] = 1.0                      # once read, a reply asks for nothing more
+    gw._usage_recheck_requested.clear()
+    gw.handle_grok_cli(*_request())
+    assert gw.take_usage_recheck_requests() == set()
+
+
 def test_a_spent_account_rotates_before_the_first_byte_and_the_conversation_stays_on_the_next(env, monkeypatch):
     _pool()
     sent = _upstream(monkeypatch, [(429, {"Content-Type": "application/json"}, USAGE_LIMIT),

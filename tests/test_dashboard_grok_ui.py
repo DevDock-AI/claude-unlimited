@@ -30,6 +30,10 @@ def test_a_grok_card_names_its_tier_and_weekly_window_like_a_codex_one(rendered)
     assert "Plus" in rendered["codex_card"] and "7d weekly" in rendered["codex_card"]
 
 
+def test_a_grok_card_with_no_tier_yet_says_grok(rendered):
+    assert rendered["grok_badge_no_plan"] == "Grok"
+
+
 def test_the_grok_detail_modal_shows_overrides_and_saves_them_in_the_shared_fields(rendered):
     d = rendered["grok_detail"]
     assert (d["grok_fields"], d["codex_fields"]) == ("", "none")

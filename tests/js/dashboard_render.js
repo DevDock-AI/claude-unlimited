@@ -82,6 +82,7 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   const out = {};
   out.grok_card = text(run(`renderProfileCard(${JSON.stringify(grok)})`));
   out.codex_card = text(run(`renderProfileCard(${JSON.stringify(codex)})`));
+  out.grok_badge_no_plan = text(run(`planBadge(${JSON.stringify({ ...grok, plan: null })})`));
 
   run(`openProfileDetailModal('g1')`);
   out.grok_detail = {
