@@ -1,0 +1,137 @@
+// Runs the real static/app.js against a stub DOM and prints what a grok and a
+// codex profile render as. No build, no network: `node tests/js/dashboard_render.js`.
+// Prints one JSON object; tests/test_dashboard_grok_ui.py asserts on it.
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..', '..', 'claude_unlimited');
+const en = JSON.parse(fs.readFileSync(path.join(root, 'locales', 'en.json'), 'utf8'));
+const src = fs.readFileSync(path.join(root, 'static', 'app.js'), 'utf8');
+
+const els = {};
+function makeEl(id) {
+  const classes = new Set();
+  const base = {
+    id, dataset: {}, style: { setProperty() {} }, textContent: '', innerHTML: '', value: '',
+    firstChild: { textContent: '' }, children: [],
+    classList: {
+      add: (c) => classes.add(c), remove: (c) => classes.delete(c),
+      toggle: (c, on) => { (on === undefined ? !classes.has(c) : on) ? classes.add(c) : classes.delete(c); },
+      contains: (c) => classes.has(c),
+    },
+    addEventListener() {}, setAttribute() {}, getAttribute() { return null; }, removeAttribute() {},
+    querySelector: () => makeEl('q'), querySelectorAll: () => [], appendChild() {}, remove() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    replaceChildren() {}, closest: () => null, focus() {}, click() {},
+  };
+  return base;
+}
+const document = {
+  getElementById: (id) => (els[id] = els[id] || makeEl(id)),
+  querySelector: () => ({ content: 'csrf', getAttribute: () => '', addEventListener() {} }),
+  querySelectorAll: () => [],
+  createElement: () => makeEl('created'),
+  addEventListener() {}, documentElement: makeEl('html'), body: makeEl('body'),
+};
+const calls = [];
+let responses = {};
+const sandbox = {
+  document, console,
+  window: { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+            innerWidth: 1200, location: { pathname: '/', search: '', href: '' }, history: { pushState() {}, replaceState() {} } },
+  navigator: { language: 'en', clipboard: {} }, localStorage: { getItem: () => null, setItem() {} },
+  history: { pushState() {}, replaceState() {} }, location: { pathname: '/', search: '', href: '' },
+  setInterval() { return 0; }, setTimeout() { return 0; }, clearTimeout() {}, clearInterval() {},
+  MutationObserver: class { observe() {} disconnect() {} }, requestAnimationFrame() {}, AbortController, URLSearchParams, Intl, Date, Math, JSON,
+  fetch: async (url, opts = {}) => {
+    calls.push({ url, method: opts.method || 'GET', body: opts.body || null });
+    const hit = responses[url];
+    return { ok: !!hit, status: hit ? 200 : 404, json: async () => hit || { error: 'offline' } };
+  },
+};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+process.on('unhandledRejection', () => {});
+vm.runInContext(src, sandbox, { filename: 'app.js' });
+const run = (code) => vm.runInContext(code, sandbox);
+const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+(async () => {
+  run(`_strings = ${JSON.stringify(en)}`);
+  const modelMap = {
+    mapping: [
+      { claude_model: 'claude-opus-5-5', claude_label: 'Opus 5.5', model: 'grok-x', reasoning_effort: 'high' },
+      { claude_model: 'claude-haiku-5-5', claude_label: 'Haiku 5.5', model: 'grok-y', reasoning_effort: 'low' }],
+    selectable_models: [{ id: 'grok-x', label: 'Grok X' }, { id: 'grok-y', label: 'Grok Y' }],
+    claude_selectable_models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+                               { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }],
+    reasoning_efforts: ['low', 'medium', 'high', 'xhigh'],
+    defaults: [{ claude_model: 'claude-sonnet-5-5', model: 'grok-y', effort: 'medium' }],
+  };
+  responses = { '/api/grok/model-map': modelMap, '/api/settings': { settings: {} } };
+
+  const grok = { id: 'g1', name: 'Grok A', kind: 'grok', auth_mode: 'grok_subscription', plan: 'SuperGrok Lite',
+    enabled: true, status_word: 'exhausted', state: 'exhausted', priority: 1, switch_threshold: 98, automatic: true,
+    usage_5h_percent: 100, usage_5h_resets_at: null, usage_window_label: 'weekly', usage_7d_percent: null,
+    codex_model: 'grok-x', codex_reasoning_effort: 'high', live_agents: 0 };
+  const codex = { ...grok, id: 'c1', name: 'Codex A', kind: 'codex', auth_mode: 'chatgpt_subscription', plan: 'plus',
+    codex_model: null, codex_reasoning_effort: null };
+  run(`_lastProfiles = ${JSON.stringify([grok, codex])}`);
+
+  const out = {};
+  out.grok_card = text(run(`renderProfileCard(${JSON.stringify(grok)})`));
+  out.codex_card = text(run(`renderProfileCard(${JSON.stringify(codex)})`));
+
+  run(`openProfileDetailModal('g1')`);
+  out.grok_detail = {
+    sub: els.pd_sub.textContent, status: els.pd_status_tag.textContent, bars: text(els.pd_bars.innerHTML),
+    grok_fields: els.pd_grok_fields.style.display, codex_fields: els.pd_codex_fields.style.display,
+    model: els.pd_grok_model.dataset.value, effort: els.pd_grok_reasoning.dataset.value,
+    model_help: text(els.pd_grok_model_help.innerHTML),
+  };
+  els.pd_grok_model.dataset.value = 'grok-y';
+  els.pd_grok_reasoning.dataset.value = '';
+  els.pd_name_input.value = 'Grok A';
+  els.pd_priority_val.textContent = '1';
+  els.pd_threshold_val.textContent = '98';
+  responses['/api/profiles/g1'] = { profile: grok };
+  calls.length = 0;
+  await run(`saveProfileDetail()`);
+  out.grok_detail_save = JSON.parse((calls.find((c) => c.method === 'PATCH') || {}).body || 'null');
+
+  run(`openProfileDetailModal('c1')`);
+  out.codex_detail = {
+    sub: els.pd_sub.textContent, bars: text(els.pd_bars.innerHTML),
+    grok_fields: els.pd_grok_fields.style.display, codex_fields: els.pd_codex_fields.style.display,
+  };
+
+  await run(`loadGrokModelMap()`);
+  out.map_rows = [...els.grokParityRows.innerHTML.matchAll(/id="(grok_\w+)" data-value="([^"]*)"/g)].map((m) => `${m[1]}=${m[2]}`);
+  out.map_collected = run(`collectGrokMap()`);
+  run(`onAddGrokRow()`);
+  out.map_after_add = run(`collectGrokMap()`);
+  run(`_grokRows = _grokRows.slice(0, 1); onAddGrokRow()`);
+  calls.length = 0;
+  await run(`saveGrokModelMap()`);
+  out.map_save = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body));
+  calls.length = 0;
+  await run(`resetGrokModelMap()`);
+  out.map_reset = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body));
+
+  responses['/api/settings'] = { settings: {} };
+  calls.length = 0;
+  els.grokCliToggle.classList.add('off');
+  await run(`toggleGrokCli()`);
+  out.cli_toggle = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body));
+  out.cli_toggle_off_class = els.grokCliToggle.classList.contains('off');
+
+  run(`_lastProfiles = ${JSON.stringify([grok])}`);
+  await run(`refreshCodexCreditsVisibility()`);
+  out.visible_with_grok = { cli: els.grokCliSection.style.display, map: els.grokParitySection.style.display };
+  run(`_lastProfiles = ${JSON.stringify([codex])}`);
+  await run(`refreshCodexCreditsVisibility()`);
+  out.visible_without_grok = { cli: els.grokCliSection.style.display, map: els.grokParitySection.style.display };
+
+  console.log(JSON.stringify(out, null, 2));
+})().catch((e) => { console.error(e); process.exit(1); });
