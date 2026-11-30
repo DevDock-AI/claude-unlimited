@@ -2232,7 +2232,7 @@ def _prime_via_daemon(profile_id: str, port: int = DEFAULT_PORT, timeout: float 
         if not token:
             return
         req = urllib.request.Request(
-            f"http://{LOOPBACK_HOST}:{port}/api/profiles/{profile_id}/test",
+            f"http://{LOOPBACK_HOST}:{port}/api/profiles/{profile_id}/refresh",
             data=b"{}", method="POST",
             headers={"Content-Type": "application/json", "X-CSRF-Token": token},
         )

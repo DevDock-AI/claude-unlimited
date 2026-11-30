@@ -2528,6 +2528,10 @@ class Gateway:
             with self._lock:
                 self._observe(profile.id, observation, now)
             self._maybe_request_usage_recheck(profile.id, observation)
+            if status < 400 and profile.id not in self.usage_observed_at() and self._request_usage_recheck(profile.id):
+                # A Grok reply carries no usage, so a never-read account would
+                # stay "not yet observed" while serving: read its billing now.
+                self.usage_recheck_wakeup.set()
             self._persist()
             if isinstance(observation, AuthInvalid) and old_state != ProfileState.AUTH_INVALID:
                 activity.record("error", f"{profile.name} needs re-authentication", meta="credential rejected")

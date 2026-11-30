@@ -1413,9 +1413,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # Synchronous, unlike the one on profile creation: this one was
                 # asked for, so the caller waits and gets the refreshed Profile
                 # back rather than having to guess when it landed.
-                result = connection_test.test_connection(
-                    profile_id, credential=_resolved_credential(profile))
-                _record_ping(profile, result)
+                if _reads_usage_instead_of_pinging(profile):
+                    connection_test.throttle(profile_id)
+                    probe = _probe_usage(profile)
+                    if probe.status is None:
+                        raise connection_test.ConnectionTestError("Could not reach xAI — network error.")
+                    result = {"ok": probe.status == 200 and bool(probe.headers), "status": probe.status}
+                else:
+                    result = connection_test.test_connection(
+                        profile_id, credential=_resolved_credential(profile))
+                    _record_ping(profile, result)
                 # Report what actually happened. Announcing "fetched" after a
                 # 401 told people the account was fine while the Dashboard
                 # showed nothing new — the two together read as a broken
@@ -2023,6 +2030,8 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
             from dataclasses import replace as _replace_snapshot
             observation = _replace_snapshot(observation, model_windows=tuple(model_windows))
 
+        if profile.id not in _gateway._runtime:
+            _gateway.runtime_snapshot()   # a Profile added since the last sync: observe() would drop the reading
         with _gateway._lock:
             _gateway._observe(profile.id, observation, now)
         _gateway._persist()
@@ -2046,12 +2055,21 @@ def _prime_profile(profile_id: str) -> None:
         profile = next((p for p in profile_repo.list_profiles() if p.id == profile_id), None)
         if profile is None or not profile.enabled:
             return
+        if _reads_usage_instead_of_pinging(profile):
+            _probe_usage(profile)
+            return
         result = connection_test.test_connection(
             profile_id, credential=_resolved_credential(profile))
     except Exception:  # noqa: BLE001 - priming is best-effort by design
         return
 
     _record_ping(profile, result)
+
+
+def _reads_usage_instead_of_pinging(profile) -> bool:
+    """A Grok subscription's /responses reply carries no usage and no tier, so
+    a ping tells the Dashboard nothing; its read-only billing read carries both."""
+    return usage_probe.provider_for(profile) == usage_probe.PROVIDER_XAI
 
 
 def _prime_profile_async(profile_id: str) -> None:
@@ -2215,7 +2233,7 @@ def _usage_probe_candidates(pool) -> list:
     return candidates
 
 
-def _probe_usage(profile) -> None:
+def _probe_usage(profile) -> "usage_probe.ProbeResult":
     provider = usage_probe.provider_for(profile)
     try:
         stored = profile_repo.secret_store.get_token(profile.id)
@@ -2237,8 +2255,13 @@ def _probe_usage(profile) -> None:
     if result.status == 200 and result.headers:
         _record_ping(profile, {"status": 200, "headers": result.headers},
                      model_windows=result.model_windows)
+        # A read that only carried the tier is still a read: without this the
+        # next tick, 30s on, would read again (only a percent marks it otherwise).
+        with _gateway._lock:
+            _gateway._usage_observed_at[profile.id] = time.time()
     if message:
         activity.record("error", f"{profile.name} — usage check paused", meta=message)
+    return result
 
 
 def _run_usage_probe_tick() -> None:
