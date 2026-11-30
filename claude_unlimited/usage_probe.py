@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import config, responses_backend
+from . import config, grok_backend, grok_observation, responses_backend
 
 ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20"
@@ -52,6 +52,7 @@ CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 
 PROVIDER_ANTHROPIC = "anthropic"
 PROVIDER_OPENAI = "openai"
+PROVIDER_XAI = "xai"
 
 BASE_INTERVAL_SECONDS = 300.0
 JITTER_SECONDS = 300.0              # so each account is read every 5-10 minutes
@@ -166,6 +167,22 @@ def fetch_codex_usage(credential) -> ProbeResult:
         return ProbeResult(status=status, retry_after=retry_after)
     return ProbeResult(status=200, headers=codex_usage_headers(body),
                        model_windows=codex_model_windows(body))
+
+
+def fetch_grok_usage(credential) -> ProbeResult:
+    """GET <grok base>/billing?format=credits, the read-only call the `grok`
+    CLI makes for its own usage display. Goes through the same `_get` seam as
+    the other providers, so a test injects a fake and nothing here touches the
+    network. A 200 whose body is unreadable is reported as readable-but-empty
+    (headers None), which the Scheduler counts as a failed read."""
+    status, retry_after, body = _get(f"{grok_backend.BASE_URL}/billing?format=credits", {
+        "Authorization": f"Bearer {credential.access_token}",
+        "User-Agent": grok_backend.user_agent(),
+        "Accept": "application/json",
+    })
+    if status != 200:
+        return ProbeResult(status=status, retry_after=retry_after)
+    return ProbeResult(status=200, headers=grok_observation.usage_headers(body))
 
 
 # ---- response -> the headers the existing classifiers read ------------------

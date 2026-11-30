@@ -1899,7 +1899,10 @@ class Gateway:
             raise
 
         codex_headers = _filter_openai_headers(result.headers)
-        observation = openai_observation.classify(result.status, codex_headers, now)
+        known_rt = self._runtime.get(profile.id)
+        observation = responses_backend.for_profile(profile).classify(
+            result.status, codex_headers, now, error_text=result.error_text,
+            period_end=known_rt.resets_at if known_rt is not None else None)
         # Credits ride along on both 200s and 429s and never decide a state on
         # their own, so they are recorded before the observation is folded in:
         # the QuotaExhausted branch in router._apply reads credits_has to

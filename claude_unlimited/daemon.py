@@ -2177,7 +2177,8 @@ def _probe_usage(profile) -> None:
             result = usage_probe.fetch_anthropic_usage(_gateway._maybe_refresh_credential(profile, stored))
         else:
             from . import openai_bridge, openai_credential
-            fetch = {usage_probe.PROVIDER_OPENAI: usage_probe.fetch_codex_usage}.get(provider)
+            fetch = {usage_probe.PROVIDER_OPENAI: usage_probe.fetch_codex_usage,
+                     usage_probe.PROVIDER_XAI: usage_probe.fetch_grok_usage}.get(provider)
             if fetch is None:
                 raise RuntimeError(f"no usage reader for provider {provider!r}")   # counted as a failed read
             credential = openai_bridge._refresh_if_needed(profile, openai_credential.decode(stored))
