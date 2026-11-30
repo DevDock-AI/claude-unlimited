@@ -303,6 +303,26 @@ to and from OpenAI's transparently, streaming included.
 Also isolated: your existing `codex` login is left alone. The same accounts can also serve
 OpenAI's own `codex` CLI — see [Using the codex CLI](#using-the-codex-cli).
 
+---
+
+## Add a Grok (SuperGrok) subscription
+
+```bash
+claude-unlimited add-grok-account        # --device-auth for a code instead of a browser
+```
+
+Needs the `grok` CLI (Grok Build) on `PATH`. It signs in under a throwaway `GROK_HOME`, moves
+the credential into your OS keystore and deletes the plaintext file, so your own `~/.grok`
+login is never touched. The account joins the same rotation as a weekly-quota account: Claude
+Code keeps speaking the Anthropic API and Grok requests are translated, with Claude models
+mapped to Grok ones (editable in Settings, per-profile override available). A spent weekly
+allowance takes the account out of rotation until it renews.
+
+`claude-unlimited grok` runs the real `grok` CLI on the pool's Grok accounts (turn on
+`grok_cli_serving` first; off by default). It uses an app-owned `GROK_HOME` and per-run
+environment only. Pooling and serving a subscription this way is your own responsibility with
+xAI's terms; see `docs/adr/0011-grok-subscription-backend.md` for what is verified and what is not.
+
 ### Purchased credits
 
 A ChatGPT account can hold purchased credits on top of its plan. Claude Unlimited reads the
