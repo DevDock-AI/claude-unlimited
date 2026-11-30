@@ -576,7 +576,11 @@ to its unused weekly quota per hour left before its week resets (capped at three
 pool's median, so one account never takes everything), scaled down as its 5-hour window
 fills. API keys and accounts without a weekly window take only a small share. Two accounts at 50% weekly: the one resetting tomorrow takes about three new
 agents for every one the account resetting in three days takes, and an account nearly out
-for the week takes few. Agents are counted across all your sessions, so the shares hold
+for the week takes few. A percentage is the same on a small plan and a big one, so each
+share is also scaled by plan size relative to the other accounts in the pool: a Max at 50%
+takes several new agents for every one a Claude Pro at 50% takes, and a pool of one plan
+size is unaffected. The plan sizes are rough approximations (`claude_unlimited/plan_capacity.py`),
+and an account whose plan isn't detected counts as average. Agents are counted across all your sessions, so the shares hold
 pool-wide; with no usage data yet it is plain round-robin, and your priority order only
 breaks ties. Each agent then *stays* put, so it keeps its own prompt cache warm instead of
 paying a cache miss on every rotation.

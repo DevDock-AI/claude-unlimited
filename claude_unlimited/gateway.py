@@ -981,7 +981,7 @@ class Gateway:
                 restored_state = restored.pop("state", state)
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
-                    automatic=p.automatic, kind=p.kind,
+                    automatic=p.automatic, kind=p.kind, plan=p.plan,
                     state=restored_state,
                     credential_seen=p.credential_updated_at,
                     may_spend_credits=_may_spend_credits(p, pool.settings),
@@ -1076,6 +1076,10 @@ class Gateway:
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, state=new_state,
+                    # Configuration, re-read every tick: a plan found or changed
+                    # by a later profile read must reach the router, and a
+                    # rebuild that forgot it would drop it a second later.
+                    plan=p.plan,
                     last_usage_percent=rt.last_usage_percent, cooldown_until=rt.cooldown_until,
                     resets_at=rt.resets_at,
                     last_usage_percent_7d=rt.last_usage_percent_7d, resets_at_7d=rt.resets_at_7d,
@@ -3528,7 +3532,7 @@ class Gateway:
                 # unconditional recovery one.
                 rt = ProfileRuntime(profile_id=p.id, priority=p.priority,
                                     switch_threshold=p.switch_threshold, automatic=p.automatic,
-                                    kind=p.kind, state=ProfileState.ELIGIBLE)
+                                    kind=p.kind, plan=p.plan, state=ProfileState.ELIGIBLE)
             if rt.state == ProfileState.DISABLED or not p.enabled:
                 continue
             recovered = None
