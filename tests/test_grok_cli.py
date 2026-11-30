@@ -143,6 +143,8 @@ def test_the_conversation_is_keyed_by_the_clis_conv_id():
     assert grok_cli.thread_key({"prompt_cache_key": "k"}, {}) == "k"
     assert grok_cli.thread_key({}, {"x-grok-session-id": "s"}) == "s"
     assert grok_cli.thread_key({}, {}) is None
+    assert grok_cli.thread_key({"prompt_cache_key": {"x": 1}}, {"x-grok-session-id": "s"}) == "s"
+    assert grok_cli.thread_key({"prompt_cache_key": 7}, {}) is None
 
 
 def test_the_launch_env_is_app_owned_and_points_at_the_daemon(tmp_path):
@@ -239,6 +241,15 @@ def test_every_account_spent_is_a_usage_limit_error_with_a_reset_never_a_5xx(env
     body = json.loads(_drain(result))
     assert result.status == 429 and body["error"]["type"] == "usage_limit_reached"
     assert int(result.headers["retry-after"]) > 0 and body["error"]["resets_at"] > datetime.now(timezone.utc).timestamp()
+
+
+def test_a_non_string_prompt_cache_key_does_not_break_the_relay(env, monkeypatch):
+    _pool()
+    _upstream(monkeypatch, [(200, OK_HEADERS, COMPLETED)])
+    method, path, query, headers, body = _request()
+    del headers["x-grok-conv-id"]
+    body = json.dumps({**json.loads(body), "prompt_cache_key": ["not", "a", "string"]}).encode()
+    assert Gateway().handle_grok_cli(method, path, query, headers, body).status == 200
 
 
 def test_a_momentary_limit_cools_the_account_without_exhausting_it(env, monkeypatch):
