@@ -97,6 +97,9 @@ class ProbeResult:
     # Per-model windows. Headers cannot express these, so they ride beside
     # them. None when the source has none.
     model_windows: Optional[tuple] = None
+    # Why a read gave nothing, as one line for Activity and Fetch info. Names
+    # only: an HTTP status and key names, never a value from the response.
+    note: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -177,12 +180,16 @@ def fetch_grok_usage(credential) -> ProbeResult:
     (headers None), which the Scheduler counts as a failed read."""
     status, retry_after, body = _get(f"{grok_backend.BASE_URL}/billing?format=credits", {
         "Authorization": f"Bearer {credential.access_token}",
+        "x-grok-client-version": grok_backend.GROK_CLI_VERSION,
         "User-Agent": grok_backend.user_agent(),
         "Accept": "application/json",
     })
     if status != 200:
-        return ProbeResult(status=status, retry_after=retry_after)
-    return ProbeResult(status=200, headers=grok_observation.usage_headers(body))
+        return ProbeResult(status=status, retry_after=retry_after,
+                           note=f"billing read: HTTP {status}" if status else "billing read: no response from xAI")
+    headers = grok_observation.usage_headers(body)
+    problem = None if headers else grok_observation.billing_problem(body)
+    return ProbeResult(status=200, headers=headers, note=f"billing read: HTTP 200, {problem}" if problem else None)
 
 
 # ---- response -> the headers the existing classifiers read ------------------

@@ -1418,7 +1418,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     probe = _probe_usage(profile)
                     if probe.status is None:
                         raise connection_test.ConnectionTestError("Could not reach xAI — network error.")
-                    result = {"ok": probe.status == 200 and bool(probe.headers), "status": probe.status}
+                    result = {"ok": probe.status == 200 and bool(probe.headers), "status": probe.status,
+                              "message": probe.note}
                 else:
                     result = connection_test.test_connection(
                         profile_id, credential=_resolved_credential(profile))
@@ -1432,7 +1433,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                                      meta=f"status={result.get('status')}")
                 else:
                     activity.record("error", f"Couldn't fetch info for {profile.name}",
-                                     meta=f"status={result.get('status')}")
+                                     meta=result.get("message") or f"status={result.get('status')}")
             except connection_test.ConnectionTestThrottled as exc:
                 self._send_json(429, {"error": "throttled", "message": str(exc),
                                        "retry_after_seconds": exc.retry_after_seconds})
@@ -2249,9 +2250,11 @@ def _probe_usage(profile) -> "usage_probe.ProbeResult":
                 raise RuntimeError(f"no usage reader for provider {provider!r}")   # counted as a failed read
             credential = openai_bridge._refresh_if_needed(profile, openai_credential.decode(stored))
             result = fetch(credential)
-    except Exception:  # noqa: BLE001 - counted as a failure, with backoff
-        result = usage_probe.ProbeResult(status=None)
+    except Exception as exc:  # noqa: BLE001 - counted as a failure, with backoff
+        result = usage_probe.ProbeResult(status=None, note=f"usage read failed before any request: {type(exc).__name__}")
     message = _usage_probe.record(profile.id, provider, result)
+    if result.note and not result.headers:
+        activity.record("error", f"{profile.name} — usage read returned nothing", meta=result.note)
     if result.status == 200 and result.headers:
         _record_ping(profile, {"status": 200, "headers": result.headers},
                      model_windows=result.model_windows)
