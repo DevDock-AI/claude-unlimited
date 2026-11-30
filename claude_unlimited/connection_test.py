@@ -76,9 +76,10 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
     except Exception as exc:  # noqa: BLE001 - surface any backend failure uniformly
         raise ConnectionTestError("Could not read the stored credential from Keychain.", str(exc)) from exc
 
-    if responses_backend.for_profile(profile) is not None:
+    backend = responses_backend.for_profile(profile)
+    if backend is not None:
         # openai_bridge.run() decodes and refreshes its own credential shape.
-        return _test_responses_connection(profile, stored)
+        return _test_responses_connection(profile, stored, backend, pool.settings)
 
     if credential is None:
         # An oauth Profile with a refresh_token stores a JSON blob, not a bare
@@ -147,7 +148,7 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
             "headers": dict(resp.headers)}
 
 
-def _test_responses_connection(profile, credential: str) -> dict:
+def _test_responses_connection(profile, credential: str, backend, settings) -> dict:
     """A Responses-API Profile (codex, grok) has no Anthropic-compatible upstream to build a
     proxy.UpstreamRequest for. openai_bridge.run() owns its own HTTP call
     and response translation, so this bypasses proxy.py and upstream.py."""
@@ -161,10 +162,11 @@ def _test_responses_connection(profile, credential: str) -> dict:
 
     started = time.monotonic()
     try:
-        result = openai_bridge.run(profile, credential, body, timeout=TEST_TIMEOUT_SECONDS)
+        result = openai_bridge.run(profile, credential, body, timeout=TEST_TIMEOUT_SECONDS,
+                                   parity=responses_backend.parity_for(backend, settings))
         raw = b"".join(result.body_chunks)
     except openai_bridge.OpenAIBridgeError as exc:
-        raise ConnectionTestError(f"Could not reach {responses_backend.for_profile(profile).provider} — network error.",
+        raise ConnectionTestError(f"Could not reach {backend.provider} — network error.",
                                   str(exc)) from exc
     elapsed_ms = round((time.monotonic() - started) * 1000)
 
