@@ -12,6 +12,8 @@ import re
 import urllib.parse
 from typing import Optional
 
+from . import responses_backend
+
 # --- 1M context through the gateway ----------------------------------------
 #
 # Claude Code decides a native-1M model's window with (2.1.278, read out of the
@@ -117,24 +119,25 @@ def _one_million_decision(mode: str, profiles, forced_profile, env,
         return False, "no_profiles"
     codex_in_route = False
     for profile in route:
-        if profile.kind == "codex":
+        if responses_backend.for_profile(profile) is not None:
             codex_in_route = True   # guarded per request; does not cap the window
             continue
         if profile.kind == "api" and not _is_anthropic_base_url(profile.base_url):
             # Some other Anthropic-compatible endpoint. It may well serve 1M;
             # we have no way to know, and guessing wrong is an overflow.
             return False, "custom_gateway_unknown"
-    if all(p.kind == "codex" for p in route):
+    if all(responses_backend.for_profile(p) is not None for p in route):
         return False, "codex_only_route"
     return True, "enabled_1m_guarded" if codex_in_route else "enabled_1m_verified"
 
 
 def codex_profiles_in_route(profiles, forced_profile) -> list:
-    """The codex Profiles the capacity guard would be sizing for a session
-    launched over this route — the ones the preview and the launch note name
-    with their windows. Same route rule as _one_million_decision()."""
+    """The Responses-API Profiles (Codex, Grok: the name predates the second)
+    the capacity guard would be sizing for a session launched over this
+    route — the ones the preview and the launch note name with their
+    windows. Same route rule as _one_million_decision()."""
     route = [forced_profile] if forced_profile is not None else [p for p in profiles if _reachable_by_rotation(p)]
-    return [p for p in route if getattr(p, "kind", None) == "codex"]
+    return [p for p in route if responses_backend.for_profile(p) is not None]
 
 
 def _reachable_by_rotation(profile) -> bool:

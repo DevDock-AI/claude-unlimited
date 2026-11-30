@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import config
+from . import config, responses_backend
 
 ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20"
@@ -82,8 +82,9 @@ def provider_for(profile) -> Optional[str]:
     without spending quota: API-key Profiles have no subscription windows."""
     if profile.kind == "oauth":
         return PROVIDER_ANTHROPIC
-    if profile.kind == "codex" and profile.auth_mode != "api_key":
-        return PROVIDER_OPENAI
+    backend = responses_backend.for_profile(profile)
+    if backend is not None and profile.auth_mode != "api_key":
+        return backend.usage_provider
     return None
 
 

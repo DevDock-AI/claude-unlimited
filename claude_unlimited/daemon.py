@@ -58,6 +58,7 @@ from . import notifications
 from . import openai_models
 from . import openai_observation
 from . import placeholder_token
+from . import responses_backend
 from . import pricing
 from . import profiles as profile_repo
 from . import project_attribution
@@ -257,7 +258,7 @@ def _window_label_for_display(p, runtime, label_attr: str, resets_attr: str):
     if runtime is None:
         return None
     recorded = getattr(runtime, label_attr, None)
-    if recorded or p.kind != "codex":
+    if recorded or responses_backend.for_profile(p) is None:
         return recorded
     return openai_observation.label_from_reset_distance(
         getattr(runtime, resets_attr, None), datetime.now(timezone.utc))
@@ -309,7 +310,8 @@ def _context_1m_preview(pool) -> dict:
     if codex:
         entries = []
         for p in codex:
-            summary = openai_models.codex_profile_windows(p, pool.settings.model_parity)
+            backend = responses_backend.for_profile(p)
+            summary = backend.profile_windows(p, responses_backend.parity_for(backend, pool.settings))
             entries.append({"id": p.id, "name": p.name, **summary})
         preview["guard"] = {"profiles": entries, "assumed": any(e["assumed"] for e in entries)}
     return preview
@@ -1939,7 +1941,7 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
 
     now = datetime.now(timezone.utc)
     try:
-        if profile.kind == "codex":
+        if responses_backend.for_profile(profile) is not None:
             observation = openai_observation.classify(status, _filter_openai_headers(headers), now)
             # The plan a codex credential's JWT claims can disagree with what
             # the backend reports; the header is the authority.

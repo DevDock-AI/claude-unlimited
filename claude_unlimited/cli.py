@@ -36,6 +36,7 @@ from . import hud as hud_installer
 from . import i18n
 from . import updater
 from . import profiles as profile_repo
+from . import responses_backend
 from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
@@ -1062,11 +1063,11 @@ def _codex_guard_lines(pool, enabled_profiles, forced_profile) -> list:
     codex = codex_profiles_in_route(enabled_profiles, forced_profile)
     if not codex:
         return []
-    from . import openai_models
-    parity = getattr(getattr(pool, "settings", None), "model_parity", None)
+    settings = getattr(pool, "settings", None)
     lines = []
     for p in codex:
-        summary = openai_models.codex_profile_windows(p, parity)
+        backend = responses_backend.for_profile(p)
+        summary = backend.profile_windows(p, responses_backend.parity_for(backend, settings))
         assumed = " (window assumed — not in gpt_windows.py)" if summary["assumed"] else ""
         lines.append(f"  {p.name}: up to ~{summary['budget'] // 1000}K estimated tokens per turn on "
                      f"{'/'.join(summary['models'])}{assumed}; longer turns go to a Claude account, "
