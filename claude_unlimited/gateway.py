@@ -49,6 +49,7 @@ from .router import (
     observe,
     record_credits,
     recover_expired_cooldowns,
+    week_blocked,
 )
 from .upstream import UpstreamResponse
 from .upstream import send as real_send
@@ -990,6 +991,11 @@ class Gateway:
                     leave_on_fable_limit=_leave_on_fable_limit(p, pool.settings),
                     **restored,
                 )
+                # A restored spent week is still spent: without this the card
+                # read "healthy" and rotation retried it into another 429.
+                if restored_state == ProfileState.ELIGIBLE and week_blocked(self._runtime[p.id], now_utc):
+                    restored_state = ProfileState.EXHAUSTED
+                    self._runtime[p.id] = _replace_runtime(self._runtime[p.id], state=restored_state)
                 state = restored_state
                 # A Profile this Gateway has just seen for the first time may
                 # already be near its real expiry (e.g. right after a restart).

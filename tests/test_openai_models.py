@@ -244,3 +244,10 @@ def test_a_saved_row_keeps_its_target_when_the_defaults_move():
 def default_parity_rows_no_cat():
     from claude_unlimited import openai_models
     return openai_models.default_parity_rows(None)
+
+
+def test_a_saved_older_fable_row_serves_a_newer_fable_request():
+    # A row saved before Fable 5.2 shipped must still govern 5.2 requests
+    # through the family fallback, not drop to the built-in default.
+    parity = [{"claude_model": "claude-fable-5-1", "model": "gpt-6-luna", "effort": "high"}]
+    assert map_model("claude-fable-5-2", parity=parity) == OpenAIModelTarget("gpt-6-luna", "high")

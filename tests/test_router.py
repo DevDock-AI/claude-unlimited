@@ -460,3 +460,48 @@ def test_rotation_ignores_weekly_pressure_within_a_priority_band():
            resets_at=NOW + timedelta(hours=1)),
     ], current_profile_id="spent")
     assert choose(pool, NOW).profile_id == "sooner_5h"
+
+
+def test_weekly_spent_snapshot_marks_exhausted_even_with_5h_room():
+    # A fresh 5h window used to flip a weekly-spent account back to ELIGIBLE,
+    # so rotation kept landing on an account the provider rejects.
+    week_reset = NOW + timedelta(days=2)
+    pool = PoolSnapshot(profiles=[rt("a"), rt("b", priority=2)], current_profile_id="a")
+    pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=NOW + timedelta(hours=4), confidence="measured",
+                                            percent_7d=100.0, resets_at_7d=week_reset), NOW)
+    assert pool.profiles[0].state == ProfileState.EXHAUSTED
+    assert choose(pool, NOW).profile_id == "b"
+    assert choose_for_new_branch(pool, NOW).profile_id == "b"
+
+    # The 5h reset passing does not revive it; the weekly reset does.
+    later = NOW + timedelta(hours=5)
+    assert recover_expired_cooldowns(pool, later).profiles[0].state == ProfileState.EXHAUSTED
+    after_week = week_reset + timedelta(minutes=1)
+    assert recover_expired_cooldowns(pool, after_week).profiles[0].state == ProfileState.ELIGIBLE
+
+
+def test_weekly_room_or_stale_week_keeps_account_eligible():
+    pool = PoolSnapshot(profiles=[rt("a")], current_profile_id="a")
+    nearly = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
+                                              percent_7d=99.0, resets_at_7d=NOW + timedelta(days=1)), NOW)
+    stale = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
+                                             percent_7d=100.0, resets_at_7d=NOW - timedelta(minutes=1)), NOW)
+    assert nearly.profiles[0].state == ProfileState.ELIGIBLE
+    assert stale.profiles[0].state == ProfileState.ELIGIBLE
+
+
+def test_weekly_spent_account_on_credits_keeps_serving():
+    pool = PoolSnapshot(profiles=[rt("a", may_spend_credits=True, credits_has=True)], current_profile_id="a")
+    pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
+                                            percent_7d=100.0, resets_at_7d=NOW + timedelta(days=1)), NOW)
+    assert pool.profiles[0].state == ProfileState.ELIGIBLE
+
+
+def test_weekly_spent_account_with_no_5h_reset_recovers_at_the_weekly_reset():
+    week_reset = NOW + timedelta(days=2)
+    pool = PoolSnapshot(profiles=[rt("a")], current_profile_id="a")
+    pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
+                                            percent_7d=100.0, resets_at_7d=week_reset), NOW)
+    assert pool.profiles[0].state == ProfileState.EXHAUSTED
+    assert recover_expired_cooldowns(pool, NOW + timedelta(days=1)).profiles[0].state == ProfileState.EXHAUSTED
+    assert recover_expired_cooldowns(pool, week_reset).profiles[0].state == ProfileState.ELIGIBLE

@@ -1374,6 +1374,13 @@ function statusLabel(statusWord) {
   return key ? t(key) : statusWord;
 }
 
+// An account out for the week says so: "exhausted" alone read like the 5h
+// window, which its bar shows as nearly empty.
+function profileStatusLabel(p) {
+  if (p.status_word === 'exhausted' && p.usage_7d_percent >= 100) return t('status.weekly_exhausted');
+  return statusLabel(p.status_word);
+}
+
 // A Profile added from a `claude setup-token` token cannot be refreshed, so
 // its card says when it runs out: amber in the last 30 days, red after.
 function tokenExpiryTag(p) {
@@ -1490,9 +1497,21 @@ function renderUsageBar(label, pct, has, threshold, color, resetsAt) {
 // the same numbers Claude Code's /usage prints. Information only: rotation
 // does not switch accounts on them yet, which the detail modal says.
 function modelUsageBars(p) {
-  return (p.model_usage || []).map((w) =>
-    renderUsageBar(t('profile.model_window').replace('{model}', w.name), w.percent, true, null,
+  return (p.model_usage || []).map((w) => p.kind === 'codex'
+    ? `<div class="bar-group"><div class="bar-label-row"><span style="color:${weeklyBarColor(p.status_word, w.percent)}">${esc(modelWindowText(p, w))}</span>${w.percent >= 100 ? resetsInLabel(w.resets_at) : ''}</div></div>`
+    : renderUsageBar(t('profile.model_window').replace('{model}', w.name), w.percent, true, null,
       weeklyBarColor(p.status_word, w.percent), w.resets_at)).join('');
+}
+
+// A codex window is binary (usage_probe.codex_model_windows: 0 = available,
+// 100 = not), so it reads as availability, never as a weekly percentage.
+function modelWindowText(p, w) {
+  if (p.kind === 'codex') return t(w.percent >= 100 ? 'profile.model_unavailable' : 'profile.model_available').replace('{model}', w.name);
+  return `${t('profile.model_window').replace('{model}', w.name)} ${w.percent}%`;
+}
+
+function modelWindowNote(p) {
+  return t(p.kind === 'codex' ? 'profile.model_availability_note' : 'profile.model_window_note');
 }
 
 // Shown only while requests are actually being charged to prepaid credits
@@ -1532,7 +1551,7 @@ function formatCredits(balance) {
 // under the account name.
 function modelUsageChips(p) {
   const chips = (p.model_usage || []).map((w) =>
-    `<span class="model-usage-chip" title="${esc(t('profile.model_window_note'))}" style="color:${weeklyBarColor(p.status_word, w.percent)}">${esc(t('profile.model_window').replace('{model}', w.name))} ${w.percent}%</span>`).join('');
+    `<span class="model-usage-chip" title="${esc(modelWindowNote(p))}" style="color:${weeklyBarColor(p.status_word, w.percent)}">${esc(modelWindowText(p, w))}</span>`).join('');
   return chips ? `<div class="model-usage-line">${chips}</div>` : '';
 }
 
@@ -1647,7 +1666,7 @@ function renderProfileCard(p) {
           <span class="mono-num">${p.priority}</span>
         </span>
         ${p.enabled
-          ? paymentRequiredBadge(p) || `<span class="p-status-word" style="color:${statusColors.color};background:${statusColors.bg}">${esc(statusLabel(p.status_word))}</span>`
+          ? paymentRequiredBadge(p) || `<span class="p-status-word" style="color:${statusColors.color};background:${statusColors.bg}">${esc(profileStatusLabel(p))}</span>`
           : `<span class="p-disabled-badge">${esc(t('profile.disabled'))}</span>`}
       </div>
       <div class="p-bars">${usageBlock}</div>
@@ -2153,7 +2172,7 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_name_input').value = p.name;
   const statusTag = document.getElementById('pd_status_tag');
   if (p.enabled && (p.budget_unavailable || p.status_word !== 'healthy')) {
-    statusTag.textContent = p.budget_unavailable ? t('status.payment_required') : statusLabel(p.status_word);
+    statusTag.textContent = p.budget_unavailable ? t('status.payment_required') : profileStatusLabel(p);
     statusTag.title = p.budget_unavailable ? t('status.payment_required_note') : '';
     statusTag.style.display = '';
   } else {
@@ -2234,7 +2253,7 @@ function openProfileDetailModal(profileId) {
       (has7d ? barGroup(usageWindowLabel(p.usage_window_label_7d, secondaryWindowFallbackKey(p)), p.usage_7d_percent, has7d, false, p.usage_7d_resets_at) : '') +
       modelUsageBars(p) +
       (anyReset ? '' : `<div class="field-sub">${esc(t('profiles.no_reset_data'))}</div>`) +
-      ((p.model_usage || []).length ? `<div class="field-sub">${esc(t('profile.model_window_note'))}</div>` : '') +
+      ((p.model_usage || []).length ? `<div class="field-sub">${esc(modelWindowNote(p))}</div>` : '') +
       creditsDetailLine(p);
     document.getElementById('pd_threshold_val').textContent = String(p.switch_threshold);
   }

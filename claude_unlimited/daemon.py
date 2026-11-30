@@ -382,7 +382,9 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> di
         "usage_window_label_7d": _window_label_for_display(p, runtime, "window_label_7d", "resets_at_7d"),
         "tokens_total": usage.get("tokens", 0),
         "cost_usd_total": usage.get("cost_usd"),
-        "in_use_now": in_use_now,
+        # A rejected attempt also refreshes the 15-minute grace, so an account
+        # rotation has left would otherwise keep reading "Used now".
+        "in_use_now": in_use_now and state_value in ("eligible", "draining"),
         # Per-model weekly windows (e.g. Fable), from usage reads. Empty until
         # one has run. The Fable one drives "leave when Fable is spent".
         "model_usage": [
@@ -1151,7 +1153,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     body["account_uuid"] = account.account_uuid
                     body["plan"] = body.get("plan") or anthropic_oauth.plan_from_account(account)
 
-                existing = profile_repo.find_by_account_uuid(body["account_uuid"]) if body.get("kind") == "oauth" and body.get("account_uuid") else None
+                existing = profile_repo.find_by_account_uuid(body["account_uuid"], kind="oauth") if body.get("kind") == "oauth" and body.get("account_uuid") else None
                 if existing is not None:
                     profile_repo.update_credential(existing.id, credential, expires_at=long_lived_expires_at)
                     changes = {"plan": body["plan"]} if "plan" in body else {}

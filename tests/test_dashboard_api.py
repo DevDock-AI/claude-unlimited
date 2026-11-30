@@ -321,3 +321,22 @@ def test_status_idle_signal_ignores_a_leaked_in_flight_slot(running_server):
     status, body = _request(f"{base}/api/status")
     assert body["serving_now"] == []
     assert body["idle_seconds"] >= 29.0
+
+
+def test_an_account_out_of_rotation_is_never_reported_as_used_now():
+    # A rejected attempt refreshes the "Used now" grace, so an exhausted
+    # account read "Used now" for 15 minutes after rotation left it.
+    from claude_unlimited.config import Profile
+    from claude_unlimited.router import ProfileRuntime, ProfileState
+
+    p = Profile(id="a", name="A", kind="codex", priority=1, automatic=True, enabled=True)
+
+    def row(state):
+        rt = ProfileRuntime(profile_id="a", priority=1, switch_threshold=98.0, automatic=True, state=state)
+        return daemon._profile_to_public_dict(p, rt, in_use_now=True)
+
+    assert row(ProfileState.ELIGIBLE)["in_use_now"] is True
+    assert row(ProfileState.DRAINING)["in_use_now"] is True
+    for state in (ProfileState.EXHAUSTED, ProfileState.COOLDOWN, ProfileState.AUTH_INVALID):
+        assert row(state)["in_use_now"] is False
+        assert row(state)["status_word"] != "healthy"

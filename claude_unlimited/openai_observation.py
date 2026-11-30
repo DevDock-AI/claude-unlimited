@@ -139,15 +139,19 @@ def classify(status_code: int, headers: dict[str, str], now: datetime) -> Observ
         return BudgetUnavailable()
 
     if status_code == 429:
-        primary = _parse_window(headers, "primary", now)
         # This backend has no structured "fully exhausted" signal distinct
         # from a bare rate-limit, so a used-percent at or near 100 on
         # whichever window exists is treated as QuotaExhausted, mirroring
-        # Anthropic's `-status: rejected` handling. Anything else becomes a
-        # ShortRateLimit, which router.py handles with escalating backoff
-        # even without a retry-after.
-        if primary is not None and primary.used_percent >= 99.5:
-            return QuotaExhausted(resets_at=primary.resets_at)
+        # Anthropic's `-status: rejected` handling. Either window counts: a
+        # spent weekly window rejects every request however empty the 5h one
+        # is, and the account stays out until the LATEST spent window resets.
+        # Anything else becomes a ShortRateLimit, which router.py handles with
+        # escalating backoff even without a retry-after.
+        spent = [w for w in (_parse_window(headers, "primary", now), _parse_window(headers, "secondary", now))
+                 if w is not None and w.used_percent >= 99.5]
+        if spent:
+            resets = [w.resets_at for w in spent if w.resets_at is not None]
+            return QuotaExhausted(resets_at=max(resets) if resets else None)
         retry_after = _parse_float(headers.get("retry-after"))
         return ShortRateLimit(retry_after_seconds=retry_after)
 
