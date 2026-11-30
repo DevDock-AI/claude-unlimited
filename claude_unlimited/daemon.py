@@ -51,6 +51,7 @@ from . import connection_test
 from . import context_window
 from . import daemon_installer
 from . import export_import
+from . import grok_cli
 from . import grok_models
 from . import hud
 from . import i18n
@@ -501,6 +502,10 @@ _FORCED_PROFILE_ERROR_MESSAGES = {
 
 def _is_codex_cli_path(path: str) -> bool:
     return path == codex_cli.BASE_PATH or path.startswith(codex_cli.BASE_PATH + "/")
+
+
+def _is_grok_cli_path(path: str) -> bool:
+    return path == grok_cli.BASE_PATH or path.startswith(grok_cli.BASE_PATH + "/")
 
 
 def _wants_event_stream(method: str, path: str, body: bytes) -> bool:
@@ -1054,6 +1059,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         if _is_codex_cli_path(path):
             self._handle_codex_cli_request("GET", path)
             return
+        if _is_grok_cli_path(path):
+            self._handle_grok_cli_request("GET", path)
+            return
         if not path.startswith("/api/"):
             self._handle_proxy_request("GET", path)
             return
@@ -1072,6 +1080,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # Never falls through to the Claude Code path below: an OpenAI
             # body sent there would be relayed to whichever account is current.
             self._handle_codex_cli_request("POST", path)
+            return
+        if _is_grok_cli_path(path):
+            self._handle_grok_cli_request("POST", path)
             return
         if not path.startswith("/api/"):
             self._handle_proxy_request("POST", path)
@@ -1586,12 +1597,12 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
         self._write_proxy_result(serve())
 
-    def _handle_codex_cli_request(self, method: str, path: str) -> None:
-        """The official `codex` CLI, served from the pool (codex_cli.py).
-        Same local credential as Claude Code — `claude-unlimited codex` passes
-        the placeholder (or a `--profile` session token) as codex's provider
-        key — but errors go back in OpenAI's shape, which is what codex reads."""
-        _note_user_activity()
+    def _read_cli_request(self, tool: str):
+        """What `codex` and `grok` requests have in common: the local
+        credential (the placeholder, or a `--profile` session token) and the
+        body, with the same oversize guard as the proxy path. Returns
+        (grant, body), or None after answering the request itself. Errors go
+        back in OpenAI's shape, which both CLIs read."""
         auth = self.headers.get("Authorization", "")
         presented = auth[len("Bearer "):] if auth.startswith("Bearer ") else auth
         if placeholder_token.matches(presented):
@@ -1600,20 +1611,31 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             grant = session_tokens.resolve_grant(presented)
             if grant.forced_profile_id is None and not grant.distribute:
                 self._send_raw_json(401, codex_cli.error_body(
-                    "Invalid local credential — start codex with `claude-unlimited codex`.",
+                    f"Invalid local credential — start {tool} with `claude-unlimited {tool}`.",
                     error_type="invalid_api_key"))
-                return
+                return None
         length = int(self.headers.get("Content-Length", 0) or 0)
         if length > MAX_REQUEST_BYTES:
-            # Same guard as the proxy path: never buffer it, drain it so codex
-            # sees the answer, and answer 413 (codex retries any 5xx).
+            # Same guard as the proxy path: never buffer it, drain it so the
+            # CLI sees the answer, and answer 413 (both retry any 5xx).
             self._discard_body(length)
-            activity.record("error", "codex CLI: request too large — rejected", meta=f"{length:,} bytes")
+            activity.record("error", f"{tool} CLI: request too large — rejected", meta=f"{length:,} bytes")
             self._send_raw_json(REQUEST_TOO_LARGE_STATUS, codex_cli.error_body(
                 f"The request body is {length:,} bytes; the limit is {MAX_REQUEST_BYTES:,}.",
                 error_type="request_too_large"))
+            return None
+        return grant, (self.rfile.read(length) if length > 0 else b"")
+
+    def _handle_codex_cli_request(self, method: str, path: str) -> None:
+        """The official `codex` CLI, served from the pool (codex_cli.py).
+        Same local credential as Claude Code — `claude-unlimited codex` passes
+        the placeholder (or a `--profile` session token) as codex's provider
+        key — but errors go back in OpenAI's shape, which is what codex reads."""
+        _note_user_activity()
+        request = self._read_cli_request("codex")
+        if request is None:
             return
-        body = self.rfile.read(length) if length > 0 else b""
+        grant, body = request
         if method == "GET" and path.rstrip("/") == codex_cli.MODELS_PATH:
             self._write_proxy_result(_gateway.handle_codex_cli_models(
                 {k: v for k, v in self.headers.items()}, urlparse(self.path).query,
@@ -1626,6 +1648,18 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         inbound_headers = {k: v for k, v in self.headers.items()}
         self._write_proxy_result(_gateway.handle_codex_cli(inbound_headers, body,
                                                            forced_profile_id=grant.forced_profile_id))
+
+    def _handle_grok_cli_request(self, method: str, path: str) -> None:
+        """The official `grok` CLI, served from the pool (grok_cli.py): the
+        paths it calls on xAI's chat proxy, relayed with the credential swapped."""
+        _note_user_activity()
+        request = self._read_cli_request("grok")
+        if request is None:
+            return
+        grant, body = request
+        self._write_proxy_result(_gateway.handle_grok_cli(
+            method, path, urlparse(self.path).query, {k: v for k, v in self.headers.items()}, body,
+            forced_profile_id=grant.forced_profile_id))
 
     def _write_proxy_result(self, result) -> None:
         """The ordinary response: whatever the gateway decided, as-is."""

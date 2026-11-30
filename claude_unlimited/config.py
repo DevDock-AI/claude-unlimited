@@ -201,6 +201,10 @@ class Settings:
     # a deliberate choice. While off, /codex/v1/* answers 400 and nothing else
     # changes.
     codex_cli_serving: bool = False
+    # The same for the `grok` CLI (`claude-unlimited grok`): relay it to the
+    # pool's Grok subscriptions. OFF by default for the same reason, with the
+    # xAI terms note beside the switch. While off, /grok/v1/* answers 400.
+    grok_cli_serving: bool = False
     # Global override for Profile.leave_on_fable_limit: while on, every Profile
     # behaves as if its own switch were on — an account whose Fable weekly
     # limit is spent hands the whole session to another account. While off,
@@ -326,6 +330,7 @@ def load_pool() -> Pool:
         codex_spend_credits=settings_data.get("codex_spend_credits") is True,
         return_to_preferred=bool(settings_data.get("return_to_preferred", False)),
         codex_cli_serving=settings_data.get("codex_cli_serving") is True,
+        grok_cli_serving=settings_data.get("grok_cli_serving") is True,
         # Off by default and strict: only an explicit true turns it on. The
         # older pool-wide per-model-divert key is deliberately NOT read — it
         # meant something else (divert one model's requests, not move the
@@ -402,6 +407,7 @@ _SETTINGS_FIELDS = {
     "notify_approaching_threshold", "notify_rotated", "notify_quota_reset", "notify_needs_attention",
     "distribute_sessions_default", "keep_usage_fresh", "model_parity", "grok_model_parity",
     "eco_tier", "speech_level", "codex_spend_credits", "return_to_preferred", "codex_cli_serving",
+    "grok_cli_serving",
     "fable_limit_all_profiles", "context_1m",
 }
 
@@ -552,6 +558,8 @@ def validated_settings_changes(changes: dict) -> dict:
         raise ValueError("return_to_preferred must be true or false")
     if "codex_cli_serving" in changes and not isinstance(changes["codex_cli_serving"], bool):
         raise ValueError("codex_cli_serving must be true or false")
+    if "grok_cli_serving" in changes and not isinstance(changes["grok_cli_serving"], bool):
+        raise ValueError("grok_cli_serving must be true or false")
     if "fable_limit_all_profiles" in changes and not isinstance(changes["fable_limit_all_profiles"], bool):
         raise ValueError("fable_limit_all_profiles must be true or false")
     if "context_1m" in changes and changes["context_1m"] not in CONTEXT_1M_MODES:

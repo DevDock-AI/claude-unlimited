@@ -158,6 +158,10 @@ def doctor() -> int:
         state = "on" if pool.settings.codex_cli_serving else "off (Settings → Routing → Codex CLI)"
         found = "codex found on PATH" if shutil.which("codex") else "codex NOT found on PATH"
         print(f"Codex CLI serving: {state} — {found}")
+    if pool.settings.grok_cli_serving or shutil.which("grok"):
+        state = "on" if pool.settings.grok_cli_serving else "off (Settings → Routing → Grok CLI)"
+        found = "grok found on PATH" if shutil.which("grok") else "grok NOT found on PATH"
+        print(f"Grok CLI serving: {state} — {found}")
 
     if hud_installer.is_supported():
         # Also the least surprising place to repair it: someone running
@@ -1770,6 +1774,82 @@ def codex(port: int, codex_args: list[str], profile_arg: Optional[str] = None) -
     return 0  # unreachable: execvp replaces this process on success
 
 
+def grok(port: int, grok_args: list[str], profile_arg: Optional[str] = None) -> int:
+    """Launch the real `grok` CLI served from the pool's Grok accounts.
+
+    Everything is per invocation, in this process's environment (see
+    grok_cli.launch_env): an app-owned GROK_HOME (never the user's ~/.grok),
+    the chat proxy pointed at the daemon, and a token command that prints the
+    local credential. Plain `grok` keeps using the user's own login."""
+    from . import config as config_module
+    from . import grok_cli
+
+    if not shutil.which("grok"):
+        print(f"The Grok CLI (`grok`) was not found on PATH. {GROK_INSTALL_HINT}", file=sys.stderr)
+        return 1
+    ensure_app_dir()
+    pool = load_pool()
+    if not pool.settings.grok_cli_serving:
+        print("Serving the grok CLI is turned off. Turn it on in the Dashboard under "
+              "Settings → Routing → Grok CLI — read the note there about xAI's terms first.", file=sys.stderr)
+        return 1
+    candidates = [p for p in pool.enabled_profiles() if p.kind == "grok" and p.auth_mode == "grok_subscription"]
+    if not candidates:
+        print("No enabled Grok-subscription account in the pool. Add one with "
+              "`claude-unlimited add-grok-account`, or enable one in the Dashboard.", file=sys.stderr)
+        return 1
+    if not _ensure_daemon(port):
+        return 1
+
+    forced_profile = None
+    if profile_arg:
+        forced_profile = _match_profile(candidates, profile_arg)
+        if forced_profile is None:
+            print(f"No enabled Grok account matches --profile {profile_arg!r}.", file=sys.stderr)
+            print("Available: " + ", ".join(p.name for p in candidates), file=sys.stderr)
+            return 1
+    elif len(candidates) > 1 and sys.stdin.isatty():
+        try:
+            forced_profile = _prompt_profile_choice(candidates)
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.", file=sys.stderr)
+            return 1
+
+    try:
+        token = (_fetch_session_token(LOOPBACK_HOST, port, forced_profile.id) if forced_profile is not None
+                 else _fetch_placeholder_token(LOOPBACK_HOST, port))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as exc:
+        print(f"Could not fetch the local credential from the daemon: {exc}", file=sys.stderr)
+        return 1
+
+    home = grok_cli.home_dir(config_module.APP_DIR)
+    grok_cli.seed_home(home)
+    os.environ.update(grok_cli.launch_env(port, home, token))
+    where = f"pinned to {forced_profile.name}" if forced_profile is not None else "rotating Grok accounts"
+    print(f"Routing grok through Claude Unlimited at {LOOPBACK_HOST}:{port}, {where} — launching grok…\n")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    argv = ["grok", *grok_args]
+    if os.name == "nt":
+        return _run_tool(argv).returncode  # see code(): no real exec on Windows
+    os.execvp(_resolve_launcher("grok"), argv)
+    return 0  # unreachable: execvp replaces this process on success
+
+
+def grok_token() -> int:
+    """`claude-unlimited grok-token`: what the launched grok runs to get its
+    token (GROK_AUTH_PROVIDER_COMMAND). Prints the local credential `grok`
+    put in the environment; never a real xAI credential."""
+    from . import grok_cli
+
+    token = os.environ.get(grok_cli.TOKEN_ENV, "")
+    if not token:
+        print("This command is run by `claude-unlimited grok`; start grok with that.", file=sys.stderr)
+        return 1
+    print(token)
+    return 0
+
+
 def install(port: int) -> int:
     _banner()
 
@@ -2341,6 +2421,12 @@ def main(argv=None) -> int:
     codex_p.add_argument("--profile", metavar="NAME_OR_ID", default=None,
                          help="pin this codex session to one ChatGPT account by name or id")
     # Like `code`: unrecognised arguments go to codex untouched (parse_known_args).
+    grok_p = sub.add_parser("grok", help="launch the `grok` CLI served from the pool's Grok accounts "
+                                         "(turn it on in Settings first)")
+    grok_p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    grok_p.add_argument("--profile", metavar="NAME_OR_ID", default=None,
+                        help="pin this grok session to one Grok account by name or id")
+    sub.add_parser("grok-token", help=argparse.SUPPRESS)   # run by the launched grok, not by a person
     install_p = sub.add_parser("install", help="register the daemon to start automatically on login")
     install_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("uninstall", help="stop the daemon from starting automatically on login")
@@ -2376,6 +2462,10 @@ def main(argv=None) -> int:
         return code(args.port, unknown, profile_arg=args.profile, distribute=args.distribute)
     if args.cmd == "codex":
         return codex(args.port, unknown, profile_arg=args.profile)
+    if args.cmd == "grok":
+        return grok(args.port, unknown, profile_arg=args.profile)
+    if args.cmd == "grok-token":
+        return grok_token()
     if args.cmd == "desktop":
         return desktop_revert() if args.revert else desktop(args.port)
     if args.cmd == "install":
