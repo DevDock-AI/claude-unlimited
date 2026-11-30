@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import openai_credential, openai_login
+from . import grok_observation, openai_credential, openai_login
 
 BASE_URL = "https://cli-chat-proxy.grok.com/v1"
 RESPONSES_URL = f"{BASE_URL}/responses"
@@ -43,6 +43,7 @@ class GrokLogin:
     user_id: str         # xAI account id: the dedupe key
     email: Optional[str]
     team_id: Optional[str]
+    expires_at: Optional[float] = None   # epoch seconds, from auth.json
 
 
 def user_agent() -> str:
@@ -117,15 +118,18 @@ def read_login(auth_json: Path) -> GrokLogin:
         _, sep, tail = key.partition("::")   # the entry is keyed `<issuer>::<client id>`
         client_id = tail if sep and tail else None
 
+    expires = grok_observation._moment(entry.get("expires_at"))   # ISO, epoch seconds or milliseconds
+
     def text(name: str) -> Optional[str]:
         value = entry.get(name)
         return value if isinstance(value, str) and value else None
 
     return GrokLogin(access_token=token, refresh_token=text("refresh_token"), client_id=client_id,
-                     user_id=user_id.strip(), email=text("email"), team_id=text("team_id"))
+                     user_id=user_id.strip(), email=text("email"), team_id=text("team_id"),
+                     expires_at=expires.timestamp() if expires else None)
 
 
 def credential_from_login(login: GrokLogin) -> openai_credential.StoredOpenAICredential:
     return openai_credential.StoredOpenAICredential(
         access_token=login.access_token, refresh_token=login.refresh_token,
-        account_id=login.user_id, client_id=login.client_id)
+        account_id=login.user_id, client_id=login.client_id, expires_at=login.expires_at)
