@@ -54,17 +54,23 @@ class ConnectionTestThrottled(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
+def throttle(profile_id: str) -> None:
+    """Claims this Profile's test slot, or raises ConnectionTestThrottled. Also
+    used by a Fetch info that reads usage instead of sending a test request."""
+    now = time.monotonic()
+    last = _last_test_at.get(profile_id)
+    if last is not None and now - last < MIN_TEST_INTERVAL_SECONDS:
+        raise ConnectionTestThrottled(MIN_TEST_INTERVAL_SECONDS - (now - last))
+    _last_test_at[profile_id] = now
+
+
 def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
     """`credential`, when given, is an already-resolved bare access token —
     the caller refreshed it through the Gateway, which owns the one shared
     per-Profile refresh backoff clock. Without it this falls back to decoding
     whatever is stored, which is correct but cannot refresh an expired token.
     """
-    now = time.monotonic()
-    last = _last_test_at.get(profile_id)
-    if last is not None and now - last < MIN_TEST_INTERVAL_SECONDS:
-        raise ConnectionTestThrottled(MIN_TEST_INTERVAL_SECONDS - (now - last))
-    _last_test_at[profile_id] = now
+    throttle(profile_id)
 
     pool = load_pool()
     profile = pool.get(profile_id)
