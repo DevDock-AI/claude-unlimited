@@ -2371,7 +2371,7 @@ class Gateway:
         return choose(PoolSnapshot(profiles=runtimes, current_profile_id=start), now)
 
     def _grok_cli_unavailable(self, pool: Pool, snapshot: PoolSnapshot, reason: str,
-                              forced_profile_id: Optional[str]) -> "GatewayResult":
+                              forced_profile_id: Optional[str], last_error: Optional[tuple] = None) -> "GatewayResult":
         """Why nothing can serve: out of capacity is a usage-limit error (the
         CLI reports it and does not retry); anything the user must fix is a 400."""
         if forced_profile_id is not None:
@@ -2403,6 +2403,8 @@ class Gateway:
             activity.record("error", "grok CLI: every Grok account is out of capacity — request rejected")
             return self._codex_cli_result(429, grok_cli.usage_limit_body(
                 resets_at, "Every Grok account in the pool has reached its limit."), headers)
+        if last_error is not None:
+            return self._grok_cli_finish_error(*last_error)
         return self._codex_cli_result(400, grok_cli.error_body(
             "No Grok account in the pool can serve right now — check the Dashboard "
             "(an account may need re-authentication: `claude-unlimited add-grok-account`)."))
@@ -2445,6 +2447,7 @@ class Gateway:
         thread = grok_cli.thread_key(parsed, headers)
         requested_model = parsed.get("model") if isinstance(parsed.get("model"), str) else None
         attempted: set = set()
+        last_error = None   # (profile, status, headers, body) of the last upstream error rotated away from
         for _ in range(MAX_ROTATION_ATTEMPTS):
             with self._lock:
                 pool = load_pool()
@@ -2454,7 +2457,7 @@ class Gateway:
                 decision = self._grok_cli_decision(pool, snapshot, now, thread, attempted, forced_profile_id)
                 previous_for_thread = self._grok_cli_pins.get(thread) if thread else None
             if decision.profile_id is None or decision.profile_id in attempted:
-                return self._grok_cli_unavailable(pool, snapshot, decision.reason, forced_profile_id)
+                return self._grok_cli_unavailable(pool, snapshot, decision.reason, forced_profile_id, last_error)
             profile = pool.get(decision.profile_id)
             attempted.add(profile.id)
             try:
@@ -2536,6 +2539,8 @@ class Gateway:
                         self._mark_profile_idle(profile.id)
                     activity.record("rotation", f"grok CLI: {profile.name} answered {status}",
                                      meta="moving the request to the next Grok account")
+                    if status == 403 or status >= 500:   # 401/402/429 keep the 400 or usage-limit answer
+                        last_error = (profile, status, resp_headers, raw)
                     continue
                 return self._grok_cli_finish_error(profile, status, resp_headers, raw)
 
@@ -2580,7 +2585,7 @@ class Gateway:
 
         with self._lock:
             snapshot = PoolSnapshot(profiles=list(self._runtime.values()), current_profile_id=None)
-        return self._grok_cli_unavailable(load_pool(), snapshot, "rotation_attempts_exhausted", None)
+        return self._grok_cli_unavailable(load_pool(), snapshot, "rotation_attempts_exhausted", None, last_error)
 
     def _grok_cli_passthrough(self, pool: Pool, method: str, target: str, headers: dict, body: bytes,
                               forced_profile_id: Optional[str], now: datetime) -> "GatewayResult":
