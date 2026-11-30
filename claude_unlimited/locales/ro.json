@@ -723,8 +723,6 @@
   "settings.grok_cli.label_sub": "Oprit implicit. Apoi pornește-l cu cu grok — autentificarea ta grok și ~/.grok nu sunt atinse niciodată.",
   "settings.grok_cli.explainer": "cu grok este lansatorul: pornește grok CLI-ul real și îi trimite cererile prin acest daemon către unul dintre conturile tale cu abonament Grok. Când contul ajunge la limita săptămânală, următoarea cerere merge la altul înainte ca grok să vadă o eroare. Doar conturile cu abonament Grok servesc grok — niciodată un cont Claude sau o cheie API. Consumul apare sub fiecare cont ca oricare altul.",
   "settings.grok_cli.terms": "Citește înainte să-l pornești: servirea unui abonament Grok printr-un proxy terț este responsabilitatea ta conform termenilor xAI. xAI nu a spus dacă este permis să muți munca unei persoane între mai multe abonamente. Fiecare cont rămâne supus termenilor propriului plan, iar riscul pentru aceste conturi este al tău.",
-  "settings.grok_parity.title": "Maparea modelelor Grok",
-  "settings.grok_parity.desc": "Fiecare rând asociază un model Claude cu modelul Grok și efortul de raționament care îl servesc pe un cont Grok.",
   "settings.grok_parity.col_model": "Model Grok",
   "settings.grok_parity.col_effort": "Efort Grok",
   "settings.grok_parity.cost_note": "Nivelurile și eforturile mai mari consumă mai mult din limita săptămânală a unui plan Grok.",

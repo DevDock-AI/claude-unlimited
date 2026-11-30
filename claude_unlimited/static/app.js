@@ -3331,8 +3331,7 @@ async function refreshCodexCreditsVisibility(opts = {}) {
   // subscription account can serve the grok CLI.
   const grokCli = document.getElementById('grokCliSection');
   if (grokCli) grokCli.style.display = profiles.some((p) => p.kind === 'grok' && p.auth_mode === 'grok_subscription') ? '' : 'none';
-  const grokParity = document.getElementById('grokParitySection');
-  if (grokParity) grokParity.style.display = profiles.some((p) => p.kind === 'grok') ? '' : 'none';
+  if (_hasGrokProfile() !== _parityGrokShown) renderParityRows();   // the model table's Grok columns follow
 }
 
 // What a session launched right now would actually get, and why. The decision
@@ -4155,7 +4154,7 @@ function switchView(view, { history = 'push' } = {}) {
   if (view === 'profiles') loadProfilesTable();
   if (view === 'stats') loadStats();
   if (view === 'activity') { renderActivityFilters(); loadActivity(); }
-  if (view === 'settings') { setSettingsGroup(_settingsGroup, { sync: false }); loadSettings(); loadModelParity(); loadGrokModelMap(); }
+  if (view === 'settings') { setSettingsGroup(_settingsGroup, { sync: false }); loadSettings(); loadModelParity(); }
 
   // 'none' is for restoring from the URL on load or on popstate — writing
   // history there would either duplicate the entry or fight the Back button.
@@ -4309,9 +4308,6 @@ async function reopenWidget() {
   }
 }
 
-document.getElementById('grokParitySaveBtn').addEventListener('click', saveGrokModelMap);
-document.getElementById('grokParityResetBtn').addEventListener('click', resetGrokModelMap);
-document.getElementById('grokParityAddBtn').addEventListener('click', onAddGrokRow);
 document.getElementById('parityAddBtn').addEventListener('click', onAddParityRow);
 document.getElementById('railWidgetBtn').addEventListener('click', reopenWidget);
 document.getElementById('parityAddMissingBtn').addEventListener('click', onAddMissingParityRows);
@@ -4569,7 +4565,11 @@ function updateCodexModelHelp(prefix, kind = 'codex') {
 // by index (not Claude id), because the Claude model of a row is itself
 // editable and rows can be added/removed. The row set and the dropdown option
 // lists still come from /api/codex/model-map, never hardcoded here.
-let _parityRows = [];   // working list: {claude_model, model, effort, claude_effort}
+// working list: {claude_model, model, effort, claude_effort, grok_model, grok_effort}.
+// The Codex and Grok lists are two settings merged by claude_model for display;
+// a row with no `model` exists only in the Grok list, one with no `grok_model`
+// only in the Codex list, and Save writes each list back without the other's rows.
+let _parityRows = [];
 let _parityMeta = { defaults: [], claude_selectable: [], claude_efforts: [] };
 
 function _claudeModelOptionsFor(current, list = _parityMeta.claude_selectable) {
@@ -4598,7 +4598,7 @@ function _claudeEffortOptions() {
 // The whole list, in visual order — the saved list IS the advertised set.
 function collectParity() {
   return _parityRows
-    .filter((r) => r.claude_model)
+    .filter((r) => r.claude_model && r.model)
     .map((r) => {
       const entry = { claude_model: r.claude_model, model: r.model, effort: r.effort };
       if (r.claude_effort) entry.claude_effort = r.claude_effort;
@@ -4612,12 +4612,19 @@ function renderParityRows() {
   const body = document.getElementById('parityRows');
   if (!body) return;
   const sel = (id, val) => `<div class="select-input" id="${id}" data-value="${esc(val || '')}"><span class="select-value"></span>${_CHEVRON}</div>`;
+  const grok = _hasGrokProfile();
+  _parityGrokShown = grok;
+  ['parityGrokModelTh', 'parityGrokEffortTh', 'parityGrokNote'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = grok ? '' : 'none';
+  });
   body.innerHTML = _parityRows.map((r, i) => `
     <tr>
       <td>${sel(`parity_claude_${i}`, r.claude_model)}</td>
       <td>${sel(`parity_ceffort_${i}`, r.claude_effort || '')}</td>
       <td>${sel(`parity_model_${i}`, r.model)}</td>
       <td>${sel(`parity_effort_${i}`, r.effort)}</td>
+      ${grok ? `<td>${sel(`parity_gmodel_${i}`, r.grok_model)}</td><td>${sel(`parity_geffort_${i}`, r.grok_effort)}</td>` : ''}
       <td><button class="parity-del" data-row="${i}" title="${esc(t('settings.parity.delete_row'))}" aria-label="${esc(t('settings.parity.delete_row'))}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
       </button></td>
@@ -4627,6 +4634,9 @@ function renderParityRows() {
     setupSelectInput(document.getElementById(`parity_ceffort_${i}`), _claudeEffortOptions(), (v) => { _parityRows[i].claude_effort = v || null; });
     setupSelectInput(document.getElementById(`parity_model_${i}`), _codexModelOptionsFor(r.model), (v) => { _parityRows[i].model = v; });
     setupSelectInput(document.getElementById(`parity_effort_${i}`), _codexEffortOptions(), (v) => { _parityRows[i].effort = v; });
+    if (!grok) return;
+    setupSelectInput(document.getElementById(`parity_gmodel_${i}`), _grokModelOptionsFor(r.grok_model), (v) => { _parityRows[i].grok_model = v; });
+    setupSelectInput(document.getElementById(`parity_geffort_${i}`), _grokEfforts.map((e) => ({ value: e, label: e })), (v) => { _parityRows[i].grok_effort = v; });
   });
   body.querySelectorAll('.parity-del').forEach((btn) => {
     btn.addEventListener('click', () => onDeleteParityRow(Number(btn.dataset.row)));
@@ -4684,8 +4694,10 @@ function onAddParityRow() {
     seed = { claude_model: claude ? claude.id : '', model: (_selectableModels[0] || ''),
              effort: (_reasoningEfforts[0] || 'medium'), claude_effort: null };
   }
+  const grokSeed = _grokMeta.defaults.find((d) => _baseId(d.claude_model) === _baseId(seed.claude_model));
   _parityRows.push({ claude_model: seed.claude_model, model: seed.model,
-                     effort: seed.effort, claude_effort: seed.claude_effort || null });
+                     effort: seed.effort, claude_effort: seed.claude_effort || null,
+                     grok_model: grokSeed && grokSeed.model, grok_effort: grokSeed && grokSeed.effort });
   renderParityRows();
 }
 
@@ -4711,6 +4723,7 @@ async function loadModelParity() {
     claude_model: r.claude_model, model: r.openai_model,
     effort: r.reasoning_effort, claude_effort: r.claude_effort || null,
   }));
+  await loadGrokModelMap();
   _parityUnmapped = data.unmapped || [];
   refreshCodexSelectOptions();
   section.style.display = '';
@@ -4720,7 +4733,9 @@ async function loadModelParity() {
 
 async function saveModelParity() {
   try {
-    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ model_parity: collectParity() }) });
+    const patch = { model_parity: collectParity() };
+    if (_hasGrokProfile()) patch.grok_model_parity = collectGrokMap();
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
     showToast('success', t('toast.parity_saved'), t('toast.parity_saved_sub'));
     await loadModelParity();
   } catch (e) {
@@ -4731,7 +4746,9 @@ async function saveModelParity() {
 async function resetModelParity() {
   try {
     // [] means "the default rows" — never "advertise nothing".
-    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ model_parity: [] }) });
+    const patch = { model_parity: [] };
+    if (_hasGrokProfile()) patch.grok_model_parity = [];
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
     showToast('success', t('toast.parity_reset'), '');
     await loadModelParity();
   } catch (e) {
@@ -4739,14 +4756,15 @@ async function resetModelParity() {
   }
 }
 
-// ---- Grok model mapping (Settings) ----
-// The Grok twin of the Models parity table, from /api/grok/model-map. Same
-// explicit list, one fewer column: a Grok row is a Claude model, a Grok model
-// and a Grok effort. Model ids come from the endpoint, never from this file.
-let _grokRows = [];     // working list: {claude_model, model, effort}
+// ---- Grok columns of the model table (Settings) ----
+// The Grok half of the Models parity table, from /api/grok/model-map: a Grok
+// model and effort per Claude model. Model ids come from the endpoint, never
+// from this file.
 let _grokMeta = { claude_selectable: [], defaults: [] };
 let _grokModels = [];   // [{id, label}], most capable first
 let _grokEfforts = [];
+let _grokLoaded = false;
+let _parityGrokShown = false;
 
 const GROK_MODEL_OPTIONS = () => [
   { value: '', label: t('modal.add_profile.automatic_option') },
@@ -4763,82 +4781,33 @@ function _grokModelOptionsFor(current) {
   return opts;
 }
 
+// The columns only exist once a Grok account does (and the daemon knows Grok).
+function _hasGrokProfile() {
+  return _grokLoaded && (_lastProfiles || []).some((p) => p.kind === 'grok');
+}
+
 function collectGrokMap() {
-  return _grokRows.filter((r) => r.claude_model)
-    .map((r) => ({ claude_model: r.claude_model, model: r.model, effort: r.effort }));
+  return _parityRows.filter((r) => r.claude_model && r.grok_model)
+    .map((r) => ({ claude_model: r.claude_model, model: r.grok_model, effort: r.grok_effort || _grokEfforts[0] || 'medium' }));
 }
 
-function renderGrokRows() {
-  const body = document.getElementById('grokParityRows');
-  if (!body) return;
-  const sel = (id, val) => `<div class="select-input" id="${id}" data-value="${esc(val || '')}"><span class="select-value"></span>${_CHEVRON}</div>`;
-  body.innerHTML = _grokRows.map((r, i) => `
-    <tr>
-      <td>${sel(`grok_claude_${i}`, r.claude_model)}</td>
-      <td>${sel(`grok_model_${i}`, r.model)}</td>
-      <td>${sel(`grok_effort_${i}`, r.effort)}</td>
-      <td><button class="parity-del" data-row="${i}" title="${esc(t('settings.parity.delete_row'))}" aria-label="${esc(t('settings.parity.delete_row'))}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
-      </button></td>
-    </tr>`).join('');
-  _grokRows.forEach((r, i) => {
-    setupSelectInput(document.getElementById(`grok_claude_${i}`), _claudeModelOptionsFor(r.claude_model, _grokMeta.claude_selectable), (v) => { _grokRows[i].claude_model = v; });
-    setupSelectInput(document.getElementById(`grok_model_${i}`), _grokModelOptionsFor(r.model), (v) => { _grokRows[i].model = v; });
-    setupSelectInput(document.getElementById(`grok_effort_${i}`), _grokEfforts.map((e) => ({ value: e, label: e })), (v) => { _grokRows[i].effort = v; });
-  });
-  body.querySelectorAll('.parity-del').forEach((btn) => {
-    btn.addEventListener('click', () => onDeleteGrokRow(Number(btn.dataset.row)));
-  });
-}
-
-function onDeleteGrokRow(i) {
-  if (_grokRows.length <= 1) { showToast('error', t('settings.parity.last_row'), ''); return; }
-  _grokRows.splice(i, 1);
-  renderGrokRows();
-}
-
-function onAddGrokRow() {
-  const used = new Set(_grokRows.map((r) => _baseId(r.claude_model)));
-  const seed = _grokMeta.defaults.find((d) => !used.has(_baseId(d.claude_model)));
-  const claude = _grokMeta.claude_selectable.find((m) => !used.has(_baseId(m.id)));
-  _grokRows.push(seed ? { ...seed }
-    : { claude_model: claude ? claude.id : '', model: (_grokModels[0] || {}).id || '', effort: _grokEfforts[0] || 'medium' });
-  renderGrokRows();
-}
-
+// Folds the Grok list into _parityRows by claude_model; a Grok-only row is kept.
 async function loadGrokModelMap() {
   let data;
   try {
     data = await api('/api/grok/model-map');
   } catch (e) {
-    return;   // an older daemon without Grok: the section stays hidden
+    _grokLoaded = false;   // an older daemon without Grok: no columns
+    return;
   }
+  _grokLoaded = true;
   _grokModels = data.selectable_models || [];
   _grokEfforts = data.reasoning_efforts || [];
   _grokMeta = { claude_selectable: data.claude_selectable_models || [], defaults: data.defaults || [] };
-  _grokRows = (data.mapping || []).map((r) => ({ claude_model: r.claude_model, model: r.model, effort: r.reasoning_effort }));
-  refreshCodexSelectOptions();
-  renderGrokRows();
-}
-
-async function saveGrokModelMap() {
-  try {
-    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ grok_model_parity: collectGrokMap() }) });
-    showToast('success', t('toast.parity_saved'), '');
-    await loadGrokModelMap();
-  } catch (e) {
-    showToast('error', t('toast.parity_failed'), e.message);
-  }
-}
-
-async function resetGrokModelMap() {
-  try {
-    // [] means "the default rows" — never "advertise nothing".
-    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ grok_model_parity: [] }) });
-    showToast('success', t('toast.parity_reset'), '');
-    await loadGrokModelMap();
-  } catch (e) {
-    showToast('error', t('toast.parity_failed'), e.message);
+  for (const g of data.mapping || []) {
+    const row = _parityRows.find((r) => r.claude_model === g.claude_model);
+    if (row) { row.grok_model = g.model; row.grok_effort = g.reasoning_effort; }
+    else _parityRows.push({ claude_model: g.claude_model, claude_effort: null, grok_model: g.model, grok_effort: g.reasoning_effort });
   }
 }
 
@@ -4996,7 +4965,6 @@ loadLocales().then(() => {
   // Fetch the model catalogue at boot, not only when Settings opens: the
   // profile modals build their dropdowns from it too.
   loadModelParity();
-  loadGrokModelMap();
   const booted = viewFromLocation();
   const bootedState = _viewState[booted];
   if (bootedState) {

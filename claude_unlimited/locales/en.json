@@ -723,8 +723,6 @@
   "settings.grok_cli.label_sub": "Off by default. Then launch it with cu grok — your own grok login and ~/.grok are never touched.",
   "settings.grok_cli.explainer": "cu grok is the launcher: it starts the real grok CLI and sends its requests through this daemon to one of your Grok-subscription accounts. When that account reaches its weekly limit, the next request goes to another one before grok sees an error. Only Grok-subscription accounts serve grok — never a Claude account or an API key. Usage appears under each account like any other.",
   "settings.grok_cli.terms": "Read this before turning it on: serving a Grok subscription through a third-party proxy is your responsibility under xAI's terms. xAI has not said whether moving one person's work between several subscriptions is allowed. Each account stays subject to its own plan's terms, and the risk to those accounts is yours.",
-  "settings.grok_parity.title": "Grok model mapping",
-  "settings.grok_parity.desc": "Each row maps a Claude model to the Grok model and reasoning effort that serve it on a Grok account.",
   "settings.grok_parity.col_model": "Grok model",
   "settings.grok_parity.col_effort": "Grok effort",
   "settings.grok_parity.cost_note": "Higher tiers and higher effort use more of a Grok plan's weekly limit.",

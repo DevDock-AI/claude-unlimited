@@ -723,8 +723,6 @@
   "settings.grok_cli.label_sub": "Standardmäßig aus. Danach mit cu grok starten — dein eigener grok-Login und ~/.grok bleiben unberührt.",
   "settings.grok_cli.explainer": "cu grok ist der Starter: Er startet die echte grok CLI und leitet ihre Anfragen über diesen Daemon an eines deiner Grok-Abo-Konten. Erreicht dieses Konto sein Wochenlimit, geht die nächste Anfrage an ein anderes, bevor grok einen Fehler sieht. Nur Grok-Abo-Konten bedienen grok — nie ein Claude-Konto oder ein API-Schlüssel. Die Nutzung erscheint wie bei jedem anderen Konto unter dem jeweiligen Konto.",
   "settings.grok_cli.terms": "Bitte vor dem Einschalten lesen: Ein Grok-Abo über einen Drittanbieter-Proxy zu bedienen, liegt nach den Bedingungen von xAI in deiner Verantwortung. xAI hat nicht gesagt, ob es erlaubt ist, die Arbeit einer Person zwischen mehreren Abos zu verteilen. Jedes Konto unterliegt weiterhin den Bedingungen seines eigenen Tarifs, und das Risiko für diese Konten trägst du.",
-  "settings.grok_parity.title": "Grok-Modellzuordnung",
-  "settings.grok_parity.desc": "Jede Zeile ordnet ein Claude-Modell dem Grok-Modell und der Denkstufe zu, die es auf einem Grok-Konto bedienen.",
   "settings.grok_parity.col_model": "Grok-Modell",
   "settings.grok_parity.col_effort": "Grok-Stufe",
   "settings.grok_parity.cost_note": "Höhere Modellstufen und höhere Denkstufen verbrauchen mehr vom Wochenlimit eines Grok-Tarifs.",

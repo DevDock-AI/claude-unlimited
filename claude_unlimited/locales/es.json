@@ -723,8 +723,6 @@
   "settings.grok_cli.label_sub": "Desactivado por defecto. Luego ábrela con cu grok — tu propio inicio de sesión de grok y ~/.grok nunca se tocan.",
   "settings.grok_cli.explainer": "cu grok es el lanzador: inicia la grok CLI real y envía sus peticiones a través de este daemon a una de tus cuentas con suscripción a Grok. Cuando esa cuenta alcanza su límite semanal, la siguiente petición pasa a otra antes de que grok vea un error. Solo las cuentas con suscripción a Grok sirven a grok — nunca una cuenta de Claude ni una clave de API. El uso aparece bajo cada cuenta como cualquier otro.",
   "settings.grok_cli.terms": "Lee esto antes de activarlo: servir una suscripción de Grok a través de un proxy de terceros es responsabilidad tuya según los términos de xAI. xAI no ha dicho si se permite repartir el trabajo de una persona entre varias suscripciones. Cada cuenta sigue sujeta a los términos de su propio plan, y el riesgo para esas cuentas es tuyo.",
-  "settings.grok_parity.title": "Asignación de modelos de Grok",
-  "settings.grok_parity.desc": "Cada fila asigna un modelo de Claude al modelo de Grok y al esfuerzo de razonamiento que lo atienden en una cuenta de Grok.",
   "settings.grok_parity.col_model": "Modelo de Grok",
   "settings.grok_parity.col_effort": "Esfuerzo de Grok",
   "settings.grok_parity.cost_note": "Los niveles y esfuerzos más altos gastan más del límite semanal de un plan de Grok.",
