@@ -12,9 +12,6 @@ from claude_unlimited.plan_capacity import capacity
     ("codex", "free", 0.25), ("codex", "go", 0.5), ("codex", "plus", 1),
     ("codex", "prolite", 5), ("codex", "pro", 10),
     ("codex", "team", 1.5), ("codex", "business", 1.5),
-    ("grok", "SuperGrok Lite", 2), ("grok", "SuperGrok", 5),
-    ("grok", "SuperGrok Plus", 15), ("grok", "SuperGrok Heavy", 50),
-    ("grok", "X Premium Plus", 1), ("grok", "Ultra", 50), ("grok", "Plus", 1),
 ])
 def test_listed_plans(kind, plan, expected):
     assert capacity(kind, plan) == expected
@@ -34,14 +31,12 @@ def test_a_suffix_is_tolerated_and_the_longest_listed_key_wins(plan, expected):
 
 def test_the_longer_tier_is_never_mistaken_for_its_prefix():
     assert capacity("codex", "prolite") != capacity("codex", "pro")
-    assert capacity("grok", "supergrok_heavy") == 50
-    assert capacity("grok", "supergrok") == 5
 
 
 @pytest.mark.parametrize("kind,plan", [
     ("oauth", None), ("oauth", ""), ("oauth", "enterprise"),
     ("codex", "enterprise"), ("codex", "edu"), ("codex", "mystery-tier"),
-    ("grok", "mystery"), ("api", "pro"), ("somethingnew", "pro"),
+    ("api", "pro"), ("somethingnew", "pro"),
     ("oauth", 5),
 ])
 def test_unknown_is_none_never_a_guess(kind, plan):

@@ -545,22 +545,32 @@ def _five_hour_room(p: ProfileRuntime, now: datetime) -> float:
     return min(1.0, max(0.05, (threshold - percent) / threshold))
 
 
+# One account's plan factor is at most this many times the smallest in the
+# pool, so a 20x account beside a free tier still leaves the small one a share.
+_MAX_CAPACITY_RATIO = 10.0
+
+
 def _capacity_factors(candidates: list) -> dict[str, float]:
-    """Each candidate's plan size over the low median plan size of the
-    candidates, so only the pool being distributed over counts and shares
-    re-normalise as accounts drop out. An account whose plan is unknown counts
-    as the smallest paid tier (1.0, one "Claude Pro"), for its own weight and
-    for the median: a Grok account on an unread tier must not share evenly with
-    a Max. An API key has no plan: it is not in the median and gets 1.0. A pool
-    of one plan size, or of none known, is all 1.0."""
-    sizes = {}
+    """Each candidate's plan size over the low median of the known plan sizes
+    among the candidates, so only the pool being distributed over counts and
+    shares re-normalise as accounts drop out. Sizes are clamped to at most
+    _MAX_CAPACITY_RATIO times the smallest known one. An account whose plan is
+    unknown (no plan, a setup-token account, enterprise, edu, anything
+    unlisted) and an API key are neutral: factor 1.0, the median itself. A
+    pool of one plan size, or of none known, is all 1.0."""
+    known = {}
     for p in candidates:
         if p.kind == "api":
             continue
         size = plan_capacity.capacity(p.kind, p.plan)
-        sizes[p.profile_id] = size if size is not None and math.isfinite(size) and size > 0 else 1.0
-    median = statistics.median_low(sizes.values()) if sizes else 1.0
-    return {p.profile_id: sizes.get(p.profile_id, median) / median for p in candidates}
+        if size is not None and math.isfinite(size) and size > 0:
+            known[p.profile_id] = size
+    if not known:
+        return {p.profile_id: 1.0 for p in candidates}
+    ceiling = min(known.values()) * _MAX_CAPACITY_RATIO
+    known = {pid: min(size, ceiling) for pid, size in known.items()}
+    median = statistics.median_low(known.values())
+    return {p.profile_id: known.get(p.profile_id, median) / median for p in candidates}
 
 
 def _branch_weights(candidates: list, now: datetime) -> dict[str, float]:

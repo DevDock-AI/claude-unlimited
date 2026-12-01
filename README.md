@@ -584,7 +584,9 @@ for the week takes few. A percentage is the same on a small plan and a big one, 
 share is also scaled by plan size relative to the other accounts in the pool: a Max at 50%
 takes several new agents for every one a Claude Pro at 50% takes, and a pool of one plan
 size is unaffected. The plan sizes are rough approximations (`claude_unlimited/plan_capacity.py`),
-and an account whose plan isn't detected counts as average. Agents are counted across all your sessions, so the shares hold
+no account's plan factor is more than 10 times the smallest in the pool, and an account whose
+plan isn't known (not detected yet, a setup-token account, Enterprise, Edu) counts as the
+median of the known plan sizes in the pool, so it neither gains nor loses. Agents are counted across all your sessions, so the shares hold
 pool-wide; with no usage data yet it is plain round-robin, and your priority order only
 breaks ties. Each agent then *stays* put, so it keeps its own prompt cache warm instead of
 paying a cache miss on every rotation.

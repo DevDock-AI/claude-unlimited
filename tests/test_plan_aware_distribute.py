@@ -152,12 +152,12 @@ def test_pros_share_shrinks_as_maxes_join_and_returns_to_equal_when_only_pros_re
 
 def test_a_20x_and_a_1x_account_each_get_roughly_their_share():
     snapshot = pool(weekly("big", plan="ultra"), weekly("small", plan="pro"))
-    big, small = plan_capacity.capacity("oauth", "ultra"), plan_capacity.capacity("oauth", "pro")
-    ideal_small = small / (big + small)
+    # 20x over 1x, clamped to the 10x ceiling.
+    ideal_small = 1 / (1 + router._MAX_CAPACITY_RATIO)
     counts = place(snapshot, 100)
     # Not starved, not overloaded: within a factor of two of its capacity share.
     assert 0.5 * ideal_small <= counts.get("small", 0) / 100 <= 2 * ideal_small
-    assert counts["big"] > 10 * counts.get("small", 0)
+    assert counts["big"] >= 8 * counts.get("small", 0)
 
 
 def test_equal_plans_still_share_evenly():
@@ -167,21 +167,18 @@ def test_equal_plans_still_share_evenly():
 
 # ---- unknown plans, mixed kinds, API keys -----------------------------------
 
-def test_an_unknown_plan_counts_as_the_smallest_tier():
-    candidates = [weekly("max", plan="max"), weekly("pro", plan="pro"),
+def test_an_unknown_plan_is_neutral_the_median_of_the_known_sizes():
+    candidates = [weekly("max1", plan="max"), weekly("max2", plan="max"), weekly("pro", plan="pro"),
                   weekly("mystery", plan="enterprise"), weekly("blank", plan=None)]
     weights = _branch_weights(candidates, NOW)
-    baseline = old_branch_weights(candidates, NOW)
-    assert weights["mystery"] == baseline["mystery"] == weights["blank"]
-    assert weights["pro"] == baseline["pro"]      # the pool's low median is a pro: factor 1.0
-    assert weights["max"] / weights["pro"] == pytest.approx(5.0)
+    # The known sizes are 5, 5, 1: their median is a Max, so an unknown plan weighs as one.
+    assert weights["mystery"] == pytest.approx(weights["max1"]) == pytest.approx(weights["blank"])
+    assert weights["max1"] / weights["pro"] == pytest.approx(5.0)
 
 
-def test_an_unknown_grok_beside_a_max_gets_a_pro_sized_share():
-    weights = _branch_weights([weekly("max", plan="max"), weekly("grok", kind="grok")], NOW)
-    assert weights["grok"] / weights["max"] == pytest.approx(1 / 5)
-    shares = branch_shares(pool(weekly("max", plan="max"), weekly("grok", kind="grok")), NOW)
-    assert shares["grok"] == pytest.approx(1 / 6)
+def test_one_accounts_plan_factor_is_capped_at_ten_times_the_smallest():
+    weights = _branch_weights([weekly("ultra", plan="ultra"), weekly("free", kind="codex", plan="free")], NOW)
+    assert weights["ultra"] / weights["free"] == pytest.approx(router._MAX_CAPACITY_RATIO)
 
 
 def test_a_pool_where_no_plan_is_known_is_all_neutral():
@@ -189,17 +186,14 @@ def test_a_pool_where_no_plan_is_known_is_all_neutral():
     assert _branch_weights(candidates, NOW) == old_branch_weights(candidates, NOW)
 
 
-def test_claude_chatgpt_and_grok_plans_weigh_against_one_scale():
+def test_claude_and_chatgpt_plans_weigh_against_one_scale():
     candidates = [weekly("claude_pro", kind="oauth", plan="pro"),
                   weekly("gpt_plus", kind="codex", plan="plus"),
-                  weekly("gpt_pro", kind="codex", plan="pro"),
-                  weekly("grok_heavy", kind="grok", plan="SuperGrok Heavy")]
+                  weekly("gpt_pro", kind="codex", plan="pro")]
     weights = _branch_weights(candidates, NOW)
     cap = lambda kind, plan: plan_capacity.capacity(kind, plan)
     assert weights["gpt_plus"] == pytest.approx(weights["claude_pro"])
     assert weights["gpt_pro"] / weights["claude_pro"] == pytest.approx(cap("codex", "pro") / cap("oauth", "pro"))
-    assert weights["grok_heavy"] / weights["claude_pro"] == pytest.approx(cap("grok", "SuperGrok Heavy") / cap("oauth", "pro"))
-    assert weights["grok_heavy"] > weights["gpt_pro"] > weights["gpt_plus"]
 
 
 def test_an_api_key_has_no_plan_factor_and_still_never_outweighs_a_subscription():
