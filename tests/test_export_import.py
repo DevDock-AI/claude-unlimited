@@ -338,3 +338,32 @@ def test_an_old_bundle_row_matches_its_users_current_chatgpt_profile(env):
     result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
     assert result == {**result, "profiles_updated": 1, "profiles_added": 1}
     assert "tok-imported" in env.get_token(existing.id)
+
+
+def test_a_bundle_row_matches_a_local_legacy_workspace_keyed_row_of_the_same_user(env):
+    # A local row saved before the user was part of the key still holds the
+    # bare workspace id; the import must update it, not add a duplicate.
+    alice = profile_repo.create_profile(name="Alice", kind="codex", auth_mode="chatgpt_subscription",
+                                        credential=_chatgpt_credential("tok-old", "user-a"),
+                                        account_uuid="acct-team", credential_already_encoded=True)
+    bob = profile_repo.create_profile(name="Bob", kind="codex", auth_mode="chatgpt_subscription",
+                                      credential=_chatgpt_credential("tok-bob-old", "user-b"),
+                                      account_uuid="acct-team", credential_already_encoded=True)
+    parsed = ei.ParsedBundle(profiles=[_chatgpt_item("acct-team", _chatgpt_credential("tok-imported", "user-a"))],
+                             settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    assert result == {**result, "profiles_updated": 1, "profiles_added": 0}
+    assert "tok-imported" in env.get_token(alice.id)
+    assert "tok-bob-old" in env.get_token(bob.id)
+    assert {p.id: p.account_uuid for p in profile_repo.list_profiles()}[alice.id] != "acct-team"
+
+
+def test_a_codex_bundle_row_without_a_string_credential_does_not_crash(env):
+    item = {**_chatgpt_item("acct-x", None)}
+    parsed = ei.ParsedBundle(profiles=[item], settings=None, activity=None)
+    try:
+        ei.apply_import(parsed, import_profiles=True, import_settings=False)
+    except ei.ExportImportError:
+        pass
+    except (AttributeError, TypeError) as exc:  # pragma: no cover
+        raise AssertionError(f"decode crashed: {exc}")

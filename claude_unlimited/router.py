@@ -341,7 +341,10 @@ def _apply(p: ProfileRuntime, observation: Observation, now: datetime) -> Profil
             # apply to it.
             state = ProfileState.ELIGIBLE
         # A spent week rejects every request however empty the 5h window is.
-        if _week_spent(observation.percent_7d, observation.resets_at_7d, now) and not _credits_can_serve(p):
+        # Codex only: Claude signals a spent week with a rejected 7d status,
+        # and an overage-enabled Claude account can answer 200 at 100%.
+        if p.kind == "codex" and _week_spent(observation.percent_7d, observation.resets_at_7d, now) \
+                and not _credits_can_serve(p):
             state = ProfileState.EXHAUSTED
         # A real response carries no per-model windows (model_windows None):
         # keep the last usage read's, or every request would erase them.
@@ -443,11 +446,14 @@ def recover_expired_cooldowns(pool: PoolSnapshot, now: datetime) -> PoolSnapshot
     new_profiles = []
     for p in pool.profiles:
         # A week-spent account whose 5h reset is unknown waits for the weekly one.
-        deadline = p.resets_at or (p.resets_at_7d if (p.last_usage_percent_7d or 0) >= 100 else None)
+        # When the week was the spent window, its reset is the one that matters.
+        week_full = p.kind == "codex" and (p.last_usage_percent_7d or 0) >= 100 and p.resets_at_7d is not None
+        deadline = max(p.resets_at, p.resets_at_7d) if (week_full and p.resets_at) else \
+            (p.resets_at_7d if week_full else p.resets_at)
         if p.state == ProfileState.COOLDOWN and p.cooldown_until is not None and now >= p.cooldown_until:
             new_profiles.append(_replace(p, state=ProfileState.ELIGIBLE, cooldown_until=None, budget_unavailable=False))
         elif p.state in (ProfileState.EXHAUSTED, ProfileState.DRAINING) and deadline is not None \
-                and now >= deadline and not _week_spent(p.last_usage_percent_7d, p.resets_at_7d, now):
+                and now >= deadline and not week_blocked(p, now):
             new_profiles.append(_replace(p, state=ProfileState.ELIGIBLE, resets_at=None, last_usage_percent=None))
         else:
             new_profiles.append(p)
@@ -456,12 +462,13 @@ def recover_expired_cooldowns(pool: PoolSnapshot, now: datetime) -> PoolSnapshot
 
 def week_blocked(p: ProfileRuntime, now: datetime) -> bool:
     """This Profile's weekly window is spent and credits cannot carry it."""
-    return _week_spent(p.last_usage_percent_7d, p.resets_at_7d, now) and not _credits_can_serve(p)
+    return p.kind == "codex" and _week_spent(p.last_usage_percent_7d, p.resets_at_7d, now) \
+        and not _credits_can_serve(p)
 
 
 def _week_spent(percent_7d: Optional[float], resets_at_7d: Optional[datetime], now: datetime) -> bool:
     """The second (weekly) window is full and its reset has not passed yet."""
-    return percent_7d is not None and percent_7d >= 100 and (resets_at_7d is None or now < resets_at_7d)
+    return percent_7d is not None and percent_7d >= 100 and resets_at_7d is not None and now < resets_at_7d
 
 
 def _find(pool: PoolSnapshot, profile_id: Optional[str]) -> Optional[ProfileRuntime]:

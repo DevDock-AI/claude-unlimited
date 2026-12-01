@@ -1074,9 +1074,9 @@ def test_usage_numbers_and_current_profile_survive_a_restart(pool_env):
     assert decision.profile_id == "a"  # current_profile_id was restored too
 
 
-def test_a_spent_week_is_still_exhausted_after_a_restart(pool_env):
-    # State is re-derived on restart; a restored 100% week used to come back
-    # "healthy" and be routed into another rejection.
+def test_a_claude_account_at_100_percent_week_that_still_answers_stays_eligible(pool_env):
+    # Claude signals a spent week by rejecting (7d status "rejected"); a 200 at
+    # 100% means overage is serving, so the account must not be idled.
     import time as time_module
 
     save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True)]))
@@ -1088,10 +1088,10 @@ def test_a_spent_week_is_still_exhausted_after_a_restart(pool_env):
         "anthropic-ratelimit-unified-7d-reset": str(now + 2 * 86400),
     }))
     gw1.handle("POST", "/v1/messages", {}, b"{}")
-    assert gw1.runtime_snapshot()["a"].state == gateway_module.ProfileState.EXHAUSTED
+    assert gw1.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
 
     gw2 = Gateway(transport=lambda req: fake_response(200))
-    assert gw2.runtime_snapshot()["a"].state == gateway_module.ProfileState.EXHAUSTED
+    assert gw2.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
 
 
 def test_expired_usage_number_is_not_restored_after_a_restart(pool_env):

@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from . import activity as activity_module
 from . import openai_credential, secret_store
+from .profiles import _same_chatgpt_user
 from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, save_pool
 
 BUNDLE_VERSION = 1
@@ -210,7 +211,9 @@ def apply_import(
             # (or a ChatGPT key) can store the same id without being one account.
             by_account = {(p.kind, p.auth_mode, p.account_uuid): p for p in pool.profiles if p.account_uuid}
             for item in parsed.profiles:
-                if item.get("kind") == "codex" and item.get("auth_mode") == "chatgpt_subscription":
+                cred = None
+                if item.get("kind") == "codex" and item.get("auth_mode") == "chatgpt_subscription" \
+                        and isinstance(item.get("credential"), str):
                     # A bundle from before the user was part of the key
                     # carries the bare workspace id; derive the current key.
                     cred = openai_credential.decode(item["credential"])
@@ -219,6 +222,14 @@ def apply_import(
                             cred.account_id, cred.id_token)}
                 key = (item.get("kind"), item.get("auth_mode", "api_key"), item.get("account_uuid"))
                 existing = by_account.get(key) if item.get("account_uuid") else None
+                if existing is None and cred is not None and cred.account_id \
+                        and item.get("account_uuid") != cred.account_id:
+                    # The local row may predate the user-scoped key and still
+                    # hold the bare workspace id: reuse it only when it
+                    # provably belongs to this user, as upsert_codex_profile does.
+                    existing = next((p for p in pool.profiles
+                                     if p.kind == "codex" and p.auth_mode == "chatgpt_subscription"
+                                     and p.account_uuid == cred.account_id and _same_chatgpt_user(p, cred)), None)
                 if existing is not None:
                     if conflict_strategy == "keep_existing":
                         result["profiles_skipped"] += 1
@@ -239,6 +250,7 @@ def apply_import(
                         forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                         leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                        account_uuid=item.get("account_uuid") or existing.account_uuid,
                     )
                     pool.profiles = [updated if p.id == existing.id else p for p in pool.profiles]
                     result["profiles_updated"] += 1

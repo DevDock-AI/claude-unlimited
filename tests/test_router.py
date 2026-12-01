@@ -466,7 +466,7 @@ def test_weekly_spent_snapshot_marks_exhausted_even_with_5h_room():
     # A fresh 5h window used to flip a weekly-spent account back to ELIGIBLE,
     # so rotation kept landing on an account the provider rejects.
     week_reset = NOW + timedelta(days=2)
-    pool = PoolSnapshot(profiles=[rt("a"), rt("b", priority=2)], current_profile_id="a")
+    pool = PoolSnapshot(profiles=[rt("a", kind="codex"), rt("b", priority=2)], current_profile_id="a")
     pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=NOW + timedelta(hours=4), confidence="measured",
                                             percent_7d=100.0, resets_at_7d=week_reset), NOW)
     assert pool.profiles[0].state == ProfileState.EXHAUSTED
@@ -478,6 +478,22 @@ def test_weekly_spent_snapshot_marks_exhausted_even_with_5h_room():
     assert recover_expired_cooldowns(pool, later).profiles[0].state == ProfileState.EXHAUSTED
     after_week = week_reset + timedelta(minutes=1)
     assert recover_expired_cooldowns(pool, after_week).profiles[0].state == ProfileState.ELIGIBLE
+
+
+def test_weekly_spent_rule_is_codex_only():
+    # Claude rejects with a 7d status when the week is spent; an overage
+    # account can answer 200 at 100%, so a snapshot alone must not idle it.
+    pool = PoolSnapshot(profiles=[rt("a", kind="oauth")], current_profile_id="a")
+    pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
+                                            percent_7d=100.0, resets_at_7d=NOW + timedelta(days=1)), NOW)
+    assert pool.profiles[0].state == ProfileState.ELIGIBLE
+
+
+def test_weekly_spent_without_a_reset_time_does_not_stick():
+    pool = PoolSnapshot(profiles=[rt("a", kind="codex")], current_profile_id="a")
+    pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
+                                            percent_7d=100.0, resets_at_7d=None), NOW)
+    assert pool.profiles[0].state == ProfileState.ELIGIBLE
 
 
 def test_weekly_room_or_stale_week_keeps_account_eligible():
@@ -499,7 +515,7 @@ def test_weekly_spent_account_on_credits_keeps_serving():
 
 def test_weekly_spent_account_with_no_5h_reset_recovers_at_the_weekly_reset():
     week_reset = NOW + timedelta(days=2)
-    pool = PoolSnapshot(profiles=[rt("a")], current_profile_id="a")
+    pool = PoolSnapshot(profiles=[rt("a", kind="codex")], current_profile_id="a")
     pool = observe(pool, "a", UsageSnapshot(percent=3.0, resets_at=None, confidence="measured",
                                             percent_7d=100.0, resets_at_7d=week_reset), NOW)
     assert pool.profiles[0].state == ProfileState.EXHAUSTED

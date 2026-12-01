@@ -321,7 +321,7 @@ LONG_LIVED_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
-def _shown_model_windows(p, runtime) -> tuple:
+def _shown_model_windows(p, runtime, model_parity=None) -> tuple:
     """A codex account's windows are availability flags for every model OpenAI
     lists, including ones no mapping sends traffic to. Show only the models this
     account is actually mapped to, so an unused model reading "unavailable"
@@ -329,11 +329,13 @@ def _shown_model_windows(p, runtime) -> tuple:
     windows = runtime.model_usage if runtime is not None else ()
     if p.kind != "codex":
         return windows
-    mapped = set(openai_models.codex_profile_windows(p, load_pool().settings.model_parity)["models"])
-    return tuple(w for w in windows if w.name in mapped)
+    if model_parity is None:
+        model_parity = load_pool().settings.model_parity
+    mapped = {m.lower() for m in openai_models.codex_profile_windows(p, model_parity)["models"]}
+    return tuple(w for w in windows if (w.name or "").lower() in mapped)
 
 
-def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> dict:
+def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model_parity=None) -> dict:
     """The wire shape sent to the browser. Explicit allowlist, not asdict(),
     so a future field added to Profile can't accidentally leak by default.
 
@@ -403,7 +405,7 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> di
             {"name": w.name, "percent": w.percent,
              "resets_at": w.resets_at.isoformat() if w.resets_at else None,
              "active": w.active}
-            for w in _shown_model_windows(p, runtime)
+            for w in _shown_model_windows(p, runtime, model_parity)
         ],
         # Prepaid Codex credits (issue #6). `credits_has` is None until a
         # response has said anything about them — which is every oauth and api
@@ -752,7 +754,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             usage_map = usage_history.totals_by_profile()
             in_flight = _gateway.in_flight_ids()
             pool = load_pool()
-            items = [_profile_to_public_dict(p, runtime_map.get(p.id), usage_map.get(p.id), p.id in in_flight)
+            items = [_profile_to_public_dict(p, runtime_map.get(p.id), usage_map.get(p.id), p.id in in_flight,
+                                             model_parity=pool.settings.model_parity)
                      for p in pool.profiles]
             live_agents = _gateway.live_agent_counts()
             on_account = _gateway.agents_on_account_seconds()

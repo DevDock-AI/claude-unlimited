@@ -427,7 +427,9 @@ The dashboard URL stays in Claude Code's status line while you work.
 1. Requests go to the enabled account with the **lowest priority number**.
 2. It stays on that account — *sticky* — until it crosses its **switch threshold**
    (default 98%) or hits a real quota limit. The threshold applies to the 5-hour window, or to
-   the weekly window on a plan that has no 5-hour window.
+   the weekly window on a plan that has no 5-hour window. A ChatGPT account whose weekly window
+   reads 100% is marked exhausted even with 5-hour room left, and rejoins at the weekly reset;
+   a Claude account is only taken out when Claude itself rejects the request for its week.
 3. The next account takes over **on the next request**. Your session continues
    uninterrupted; nothing is lost and nothing is restarted.
 4. When a quota window resets, that account rejoins the rotation automatically.
