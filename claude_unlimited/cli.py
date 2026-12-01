@@ -1984,12 +1984,19 @@ def add_codex_account() -> int:
     auth_json_path = config_dir / "auth.json"
     try:
         auth_data = json.loads(auth_json_path.read_text(encoding="utf-8"))
-        tokens = auth_data["tokens"]
-        access_token = tokens["access_token"]
-        account_id = tokens["account_id"]
-        refresh_token = tokens.get("refresh_token")
-        id_token = tokens.get("id_token")
-    except (OSError, json.JSONDecodeError, KeyError) as exc:
+        tokens = auth_data.get("tokens") if isinstance(auth_data, dict) else None
+        if not isinstance(tokens, dict):
+            raise ValueError("auth.json has no tokens")
+        access_token, account_id = tokens.get("access_token"), tokens.get("account_id")
+        refresh_token, id_token = tokens.get("refresh_token"), tokens.get("id_token")
+        if not (isinstance(access_token, str) and access_token.strip()):
+            raise ValueError("auth.json has no access token")
+        if not (isinstance(account_id, str) and account_id.strip()):
+            raise ValueError("auth.json has no ChatGPT account id")
+        if not all(v is None or isinstance(v, str) for v in (refresh_token, id_token)):
+            raise ValueError("auth.json has a malformed refresh or id token")
+        account_id = account_id.strip()
+    except (OSError, ValueError) as exc:  # JSONDecodeError is a ValueError
         print(f"Logged in, but could not read the new account's credentials: {exc}", file=sys.stderr)
         _discard_login_dir(config_dir)
         return 1
@@ -2085,6 +2092,15 @@ def _fetch_live_profiles(host: str, port: int, timeout: float = 2.0) -> Optional
         return None
 
 
+# `reauth` drives `claude auth login`; a ChatGPT login is renewed by logging
+# in again, which add_codex_account() matches back to the existing Profile.
+_CHATGPT_REAUTH_HINT = (
+    "`reauth` re-authenticates Claude accounts. To re-authenticate a ChatGPT/Codex account, run "
+    "`claude-unlimited add-codex-account` and log into the same ChatGPT account: it refreshes the "
+    "existing Profile in place instead of adding a new one."
+)
+
+
 def reauth(port: int) -> int:
     """`claude-unlimited reauth`: re-authenticates an OAuth Profile,
     defaulting to whichever ones the running daemon reports as AUTH_INVALID,
@@ -2108,8 +2124,12 @@ def reauth(port: int) -> int:
         return 1
 
     oauth_profiles = [p for p in pool.profiles if p.kind == "oauth"]
+    chatgpt_profiles = [p for p in pool.profiles if p.kind == "codex" and p.auth_mode == "chatgpt_subscription"]
     if not oauth_profiles:
-        print("No OAuth (subscription) Profiles are configured yet — run `claude-unlimited add-account` first.")
+        if chatgpt_profiles:
+            print(_CHATGPT_REAUTH_HINT)
+        else:
+            print("No OAuth (subscription) Profiles are configured yet — run `claude-unlimited add-account` first.")
         return 0
 
     live = _fetch_live_profiles(LOOPBACK_HOST, port)
@@ -2117,7 +2137,10 @@ def reauth(port: int) -> int:
         needs_reauth_ids = {item["id"] for item in live if item.get("state") == "auth_invalid"}
         candidates = [p for p in oauth_profiles if p.id in needs_reauth_ids]
         if not candidates:
-            print("No OAuth Profile currently needs re-authentication.")
+            if any(p.id in needs_reauth_ids for p in chatgpt_profiles):
+                print(_CHATGPT_REAUTH_HINT)
+            else:
+                print("No OAuth Profile currently needs re-authentication.")
             return 0
     else:
         print("Could not reach the daemon to check which Profiles actually need re-auth — "
@@ -2222,8 +2245,9 @@ def main(argv=None) -> int:
     sub.add_parser("add-codex-account", aliases=["aca"],
                     help="log into a ChatGPT/Codex subscription via an isolated "
                          "session and add it as a codex-kind Profile")
-    reauth_p = sub.add_parser("reauth", help="re-authenticate an OAuth Profile that needs it "
-                                              "(defaults to whichever ones the daemon reports as needing it)")
+    reauth_p = sub.add_parser("reauth", help="re-authenticate a Claude OAuth Profile that needs it "
+                                              "(defaults to whichever ones the daemon reports as needing it); "
+                                              "for a ChatGPT/Codex account, run add-codex-account again")
     reauth_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     desktop_p = sub.add_parser("desktop", help="configure the Claude desktop app to use the pool, then launch it")
     desktop_p.add_argument("--port", type=int, default=DEFAULT_PORT)

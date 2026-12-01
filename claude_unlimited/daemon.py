@@ -321,6 +321,18 @@ LONG_LIVED_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
+def _shown_model_windows(p, runtime) -> tuple:
+    """A codex account's windows are availability flags for every model OpenAI
+    lists, including ones no mapping sends traffic to. Show only the models this
+    account is actually mapped to, so an unused model reading "unavailable"
+    does not look like a fault."""
+    windows = runtime.model_usage if runtime is not None else ()
+    if p.kind != "codex":
+        return windows
+    mapped = set(openai_models.codex_profile_windows(p, load_pool().settings.model_parity)["models"])
+    return tuple(w for w in windows if w.name in mapped)
+
+
 def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> dict:
     """The wire shape sent to the browser. Explicit allowlist, not asdict(),
     so a future field added to Profile can't accidentally leak by default.
@@ -382,14 +394,16 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> di
         "usage_window_label_7d": _window_label_for_display(p, runtime, "window_label_7d", "resets_at_7d"),
         "tokens_total": usage.get("tokens", 0),
         "cost_usd_total": usage.get("cost_usd"),
-        "in_use_now": in_use_now,
+        # A rejected attempt also refreshes the 15-minute grace, so an account
+        # rotation has left would otherwise keep reading "Used now".
+        "in_use_now": in_use_now and state_value in ("eligible", "draining"),
         # Per-model weekly windows (e.g. Fable), from usage reads. Empty until
         # one has run. The Fable one drives "leave when Fable is spent".
         "model_usage": [
             {"name": w.name, "percent": w.percent,
              "resets_at": w.resets_at.isoformat() if w.resets_at else None,
              "active": w.active}
-            for w in (runtime.model_usage if runtime is not None else ())
+            for w in _shown_model_windows(p, runtime)
         ],
         # Prepaid Codex credits (issue #6). `credits_has` is None until a
         # response has said anything about them — which is every oauth and api
@@ -1152,7 +1166,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     body["account_uuid"] = account.account_uuid
                     body["plan"] = body.get("plan") or anthropic_oauth.plan_from_account(account)
 
-                existing = profile_repo.find_by_account_uuid(body["account_uuid"]) if body.get("kind") == "oauth" and body.get("account_uuid") else None
+                existing = profile_repo.find_by_account_uuid(body["account_uuid"], kind="oauth") if body.get("kind") == "oauth" and body.get("account_uuid") else None
                 if existing is not None:
                     profile_repo.update_credential(existing.id, credential, expires_at=long_lived_expires_at)
                     changes = {"plan": body["plan"]} if "plan" in body else {}

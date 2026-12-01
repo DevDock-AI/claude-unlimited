@@ -309,3 +309,135 @@ def test_add_account_deletes_credentials_json_but_keeps_the_login_dir(env, monke
 
     assert os.path.isdir(login_dir)
     assert not os.path.exists(os.path.join(login_dir, ".credentials.json"))
+
+
+def _jwt(claims):
+    import base64
+    import json
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{body}.sig"
+
+
+def _chatgpt_id_token(user_id, email):
+    return _jwt({"email": email, "https://api.openai.com/auth": {"chatgpt_user_id": user_id}})
+
+
+def _codex_login_writing(monkeypatch, auth_data):
+    import json
+
+    def fake_run(cmd, **kwargs):
+        with open(os.path.join(kwargs["env"]["CODEX_HOME"], "auth.json"), "w", encoding="utf-8") as fh:
+            json.dump(auth_data, fh)
+        return _FakeCompletedProcess(0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+
+def _login_as(monkeypatch, user_id, email, account_id="acct-team"):
+    _codex_login_writing(monkeypatch, {"tokens": {
+        "access_token": f"tok-{user_id}", "refresh_token": f"ref-{user_id}", "account_id": account_id,
+        "id_token": _chatgpt_id_token(user_id, email)}})
+
+
+@pytest.fixture
+def codex_env(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "CODEX_ACCOUNTS_DIR", tmp_path / "codex-accounts")
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/codex")
+    monkeypatch.setattr(cli, "_prime_via_daemon", lambda profile_id: None)
+    return tmp_path / "codex-accounts"
+
+
+def _stored(profile):
+    import claude_unlimited.openai_credential as openai_credential
+    return openai_credential.decode(profile_repo.secret_store.get_token(profile.id))
+
+
+def test_two_users_of_one_chatgpt_workspace_get_their_own_profiles(codex_env, monkeypatch):
+    _login_as(monkeypatch, "user-a", "alice@example.com")
+    assert cli.add_codex_account() == 0
+    _login_as(monkeypatch, "user-b", "bob@example.com")
+    assert cli.add_codex_account() == 0
+    _login_as(monkeypatch, "user-a", "alice@example.com")  # alice re-adds: refreshed, not duplicated
+    assert cli.add_codex_account() == 0
+
+    profiles = profile_repo.list_profiles()
+    assert sorted(p.name for p in profiles) == ["alice@example.com", "bob@example.com"]
+    # The upstream ChatGPT-Account-ID stays the workspace id for both users.
+    assert {_stored(p).account_id for p in profiles} == {"acct-team"}
+    assert {_stored(p).access_token for p in profiles} == {"tok-user-a", "tok-user-b"}
+
+
+def _legacy_row(name, id_token):
+    import claude_unlimited.openai_credential as openai_credential
+    encoded = openai_credential.encode(openai_credential.StoredOpenAICredential(
+        access_token="tok-legacy", refresh_token="ref-legacy", account_id="acct-team", id_token=id_token))
+    return profile_repo.create_profile(name=name, kind="codex", credential=encoded, auth_mode="chatgpt_subscription",
+                                       account_uuid="acct-team", credential_already_encoded=True)
+
+
+def test_a_workspace_only_legacy_row_is_reused_only_by_its_own_user(codex_env, monkeypatch):
+    legacy = _legacy_row("Work", _chatgpt_id_token("user-a", "alice@example.com"))
+
+    _login_as(monkeypatch, "user-b", "bob@example.com")
+    assert cli.add_codex_account() == 0
+    assert len(profile_repo.list_profiles()) == 2
+    assert _stored(legacy).access_token == "tok-legacy"  # the teammate's row is untouched
+
+    _login_as(monkeypatch, "user-a", "alice@example.com")
+    assert cli.add_codex_account() == 0
+    profiles = {p.id: p for p in profile_repo.list_profiles()}
+    assert len(profiles) == 2
+    assert _stored(profiles[legacy.id]).access_token == "tok-user-a"
+    assert profiles[legacy.id].account_uuid != "acct-team"  # migrated to the user-scoped key
+
+
+@pytest.mark.parametrize("name,reused", [("alice@example.com", True), ("Work", False)])
+def test_a_legacy_row_without_a_user_id_needs_a_matching_email(codex_env, monkeypatch, name, reused):
+    legacy = _legacy_row(name, None)
+    _login_as(monkeypatch, "user-a", "alice@example.com")
+    assert cli.add_codex_account() == 0
+    assert len(profile_repo.list_profiles()) == (1 if reused else 2)
+    assert (_stored(legacy).access_token == "tok-user-a") is reused
+
+
+def test_a_chatgpt_login_never_overwrites_another_kind_with_the_same_stored_id(codex_env, monkeypatch):
+    claude = profile_repo.create_profile(name="Claude", kind="oauth", credential="sk-ant-oat-12345678",
+                                         account_uuid="acct-1")
+    api_key = profile_repo.create_profile(name="Key", kind="codex", credential="sk-openai-12345678",
+                                          auth_mode="api_key", account_uuid="acct-1")
+    _codex_login_writing(monkeypatch, {"tokens": {"access_token": "tok-new", "account_id": "acct-1"}})
+    assert cli.add_codex_account() == 0
+
+    assert len(profile_repo.list_profiles()) == 3
+    assert profile_repo.secret_store.get_token(claude.id) == "sk-ant-oat-12345678"
+    assert profile_repo.secret_store.get_token(api_key.id) == "sk-openai-12345678"
+
+
+@pytest.mark.parametrize("auth_data", [
+    [],
+    {"tokens": None},
+    {"tokens": ["tok"]},
+    {"tokens": {"access_token": "", "account_id": "acct-1"}},
+    {"tokens": {"access_token": None, "account_id": "acct-1"}},
+    {"tokens": {"access_token": "tok", "account_id": None}},
+    {"tokens": {"access_token": "tok", "account_id": "   "}},
+    {"tokens": {"access_token": "tok", "account_id": 42}},
+    {"tokens": {"access_token": "tok", "account_id": "acct-1", "id_token": 5}},
+])
+def test_a_malformed_auth_json_fails_cleanly_and_saves_nothing(codex_env, monkeypatch, capsys, auth_data):
+    _codex_login_writing(monkeypatch, auth_data)
+    assert cli.add_codex_account() == 1
+    assert profile_repo.list_profiles() == []
+    assert list(codex_env.iterdir()) == []
+    assert "could not read the new account's credentials" in capsys.readouterr().err
+
+
+def test_reauth_with_only_a_chatgpt_account_explains_how_to_renew_it(codex_env, monkeypatch, capsys):
+    _login_as(monkeypatch, "user-a", "alice@example.com")
+    assert cli.add_codex_account() == 0
+    capsys.readouterr()
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/claude")
+
+    assert cli.reauth(port=1) == 0
+    out = capsys.readouterr().out
+    assert "add-codex-account" in out and "No OAuth" not in out

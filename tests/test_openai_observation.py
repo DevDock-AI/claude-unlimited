@@ -38,6 +38,19 @@ def test_429_near_full_usage_is_quota_exhausted():
     assert isinstance(obs, QuotaExhausted)
 
 
+def test_429_with_a_spent_weekly_window_is_exhausted_until_the_weekly_reset():
+    # A fresh 5h window used to make this a ShortRateLimit, so the account
+    # cycled cooldown -> retry -> 429 for the rest of the week.
+    week_reset = NOW.timestamp() + 3 * 86400
+    headers = {
+        "x-codex-primary-used-percent": "4", "x-codex-primary-reset-at": str(NOW.timestamp() + 3600),
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-secondary-used-percent": "100", "x-codex-secondary-reset-at": str(week_reset),
+        "x-codex-secondary-window-minutes": "10080",
+    }
+    assert classify(429, headers, NOW) == QuotaExhausted(resets_at=datetime.fromtimestamp(week_reset, tz=timezone.utc))
+
+
 def test_429_with_low_usage_is_a_short_rate_limit_not_exhausted():
     headers = {"x-codex-primary-used-percent": "10"}
     obs = classify(429, headers, NOW)

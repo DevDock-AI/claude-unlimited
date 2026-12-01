@@ -85,6 +85,26 @@ def chatgpt_email(id_token: str) -> Optional[str]:
     return email if isinstance(email, str) else None
 
 
+def chatgpt_user_id(id_token: str) -> Optional[str]:
+    """The signed-in ChatGPT user, which account_id alone does not name: every
+    member of one workspace shares that workspace's account_id."""
+    claims = decode_jwt_claims(id_token)
+    auth = claims.get("https://api.openai.com/auth")
+    auth = auth if isinstance(auth, dict) else {}
+    for value in (auth.get("chatgpt_user_id"), auth.get("user_id"), claims.get("sub")):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def subscription_key(account_id: str, id_token: Optional[str]) -> str:
+    """A ChatGPT subscription Profile's match key: workspace plus user, or the
+    bare workspace id when the login carried no user identity (the key every
+    row had before the user was part of it)."""
+    user = chatgpt_user_id(id_token) if id_token else None
+    return f"{account_id}:{user}" if user else account_id
+
+
 def encode(cred: StoredOpenAICredential) -> str:
     return json.dumps({
         "access_token": cred.access_token,

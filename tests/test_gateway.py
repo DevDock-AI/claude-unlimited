@@ -1074,6 +1074,26 @@ def test_usage_numbers_and_current_profile_survive_a_restart(pool_env):
     assert decision.profile_id == "a"  # current_profile_id was restored too
 
 
+def test_a_spent_week_is_still_exhausted_after_a_restart(pool_env):
+    # State is re-derived on restart; a restored 100% week used to come back
+    # "healthy" and be routed into another rejection.
+    import time as time_module
+
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True)]))
+    now = int(time_module.time())
+    gw1 = Gateway(transport=lambda req: fake_response(200, {
+        "anthropic-ratelimit-unified-5h-utilization": "0.05",
+        "anthropic-ratelimit-unified-5h-reset": str(now + 3600),
+        "anthropic-ratelimit-unified-7d-utilization": "1.0",
+        "anthropic-ratelimit-unified-7d-reset": str(now + 2 * 86400),
+    }))
+    gw1.handle("POST", "/v1/messages", {}, b"{}")
+    assert gw1.runtime_snapshot()["a"].state == gateway_module.ProfileState.EXHAUSTED
+
+    gw2 = Gateway(transport=lambda req: fake_response(200))
+    assert gw2.runtime_snapshot()["a"].state == gateway_module.ProfileState.EXHAUSTED
+
+
 def test_expired_usage_number_is_not_restored_after_a_restart(pool_env):
     # A window whose reset time has already passed must not be restored:
     # showing a used-percent past its own reset is wrong, not merely stale.

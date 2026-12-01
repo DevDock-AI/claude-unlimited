@@ -298,3 +298,43 @@ def test_leave_on_fable_limit_survives_an_export_import_round_trip(env):
     ei.apply_import(ei.import_bundle(bundle, passphrase="hunter22"), import_profiles=True,
                     import_settings=False, conflict_strategy="use_imported")
     assert {p.name: p.leave_on_fable_limit for p in profile_repo.list_profiles()} == {"Leaver": True, "Stayer": False}
+
+
+def _chatgpt_item(account_uuid, credential):
+    return {"name": "Imported", "kind": "codex", "base_url": None, "auth_mode": "chatgpt_subscription",
+            "priority": 1, "switch_threshold": 98.0, "enabled": True, "automatic": True,
+            "default_model": None, "monthly_budget_cap": None, "tag_color": None,
+            "account_uuid": account_uuid, "credential": credential}
+
+
+def _chatgpt_credential(token, user_id=None):
+    import base64
+    import claude_unlimited.openai_credential as openai_credential
+    id_token = None
+    if user_id:
+        claims = json.dumps({"https://api.openai.com/auth": {"chatgpt_user_id": user_id}}).encode()
+        id_token = "e30." + base64.urlsafe_b64encode(claims).decode().rstrip("=") + ".sig"
+    return openai_credential.encode(openai_credential.StoredOpenAICredential(
+        access_token=token, refresh_token=None, account_id="acct-team", id_token=id_token))
+
+
+def test_import_never_overwrites_another_kind_that_stores_the_same_id(env):
+    claude = profile_repo.create_profile(name="Claude", kind="oauth", credential="original-tok-long",
+                                         account_uuid="acct-team")
+    parsed = ei.ParsedBundle(profiles=[_chatgpt_item("acct-team", _chatgpt_credential("tok-imported"))],
+                             settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    assert result["profiles_added"] == 1 and result["profiles_updated"] == 0
+    assert env.get_token(claude.id) == "original-tok-long"
+
+
+def test_an_old_bundle_row_matches_its_users_current_chatgpt_profile(env):
+    existing, _ = profile_repo.upsert_codex_profile(
+        name="Alice", account_id="acct-team", encoded_credential=_chatgpt_credential("tok-old", "user-a"))
+    parsed = ei.ParsedBundle(profiles=[
+        _chatgpt_item("acct-team", _chatgpt_credential("tok-imported", "user-a")),
+        _chatgpt_item("acct-team", _chatgpt_credential("tok-bob", "user-b")),
+    ], settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    assert result == {**result, "profiles_updated": 1, "profiles_added": 1}
+    assert "tok-imported" in env.get_token(existing.id)
