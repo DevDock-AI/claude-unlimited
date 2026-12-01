@@ -45,7 +45,7 @@ from . import __version__
 from . import db
 from . import usage_probe
 from . import activity
-from . import anthropic_oauth
+from . import anthropic_oauth, oauth_credential
 from . import codex_cli
 from . import connection_test
 from . import context_window
@@ -2202,6 +2202,70 @@ def _probe_usage(profile) -> None:
         activity.record("error", f"{profile.name} — usage check paused", meta=message)
 
 
+# The plan backfill's one network call; the suite refuses it by default.
+_account_profile_lookup = anthropic_oauth.fetch_account_profile
+
+
+def _plan_lookup_failure(profile, exc: Exception) -> tuple[str, bool]:
+    """(reason for Activity, whether trying again soon is worth it). Names a
+    status or a label, never a token or any other response value."""
+    if isinstance(exc, anthropic_oauth.ProfileLookupError):
+        if exc.scope_limited:
+            return "missing user:profile scope", False
+        if exc.status == 429:
+            return "HTTP 429, rate limited", False
+        if exc.status == 401:
+            try:
+                expired = oauth_credential.is_expiring_soon(
+                    oauth_credential.decode(profile_repo.secret_store.get_token(profile.id)))
+            except Exception:  # noqa: BLE001 - the reason is a courtesy
+                expired = False
+            return ("token expired and the refresh did not succeed (HTTP 401)" if expired
+                    else "HTTP 401, token rejected"), True
+        if exc.status:
+            return f"HTTP {exc.status}", True
+        return str(exc)[:300], True
+    return f"{type(exc).__name__} before the lookup", True
+
+
+def _backfill_plan(pool, candidates) -> None:
+    """Detects the plan of one Claude account that has none, so its card can
+    show Pro/Max/Ultra. The plan is otherwise read only when an account is
+    added, so an account added before detection existed, pasted with its
+    account UUID, restored from an older export, or whose lookup failed kept
+    None forever. Same read-only profile lookup the add flows use, at most one
+    per tick (Scheduler.claim_plan_lookup). Every outcome that leaves the plan
+    unknown is one Activity line saying why."""
+    for c in candidates:
+        profile = pool.get(c.profile_id)
+        # A `claude setup-token` token lacks the user:profile scope; its lookup can only fail.
+        if (c.provider != usage_probe.PROVIDER_ANTHROPIC or profile.plan
+                or profile.token_expires_at is not None
+                or not _usage_probe.claim_plan_lookup(profile.id, c.provider)):
+            continue
+        try:
+            token = _gateway._maybe_refresh_credential(profile, profile_repo.secret_store.get_token(profile.id))
+            account = _account_profile_lookup(token)
+            plan = anthropic_oauth.plan_from_account(account)
+            if plan:
+                profile_repo.update_profile(profile.id, plan=plan)
+                activity.record("config", f"{profile.name} — plan lookup found {plan}", meta=(
+                    f"seat_tier: {account.seat_tier}; rate_limit_tier: {account.rate_limit_tier}; "
+                    f"org type: {account.organization_type}"))
+            else:
+                activity.record("error", f"{profile.name} — plan lookup found no plan", meta=(
+                    f"org type unrecognised: {account.organization_type}; "
+                    f"rate_limit_tier: {account.rate_limit_tier}; seat_tier: {account.seat_tier}; "
+                    f"subscription: {account.subscription_type}; has_claude_max={account.has_claude_max}, has_claude_pro={account.has_claude_pro}; "
+                    f"keys: {account.keys}"))
+        except Exception as exc:  # noqa: BLE001 - tried again per the Scheduler's retry rule
+            reason, retry = _plan_lookup_failure(profile, exc)
+            if retry:
+                _usage_probe.plan_lookup_failed(profile.id)
+            activity.record("error", f"{profile.name} — plan lookup failed", meta=reason)
+        return
+
+
 def _run_usage_probe_tick() -> None:
     """One pass: read usage for whichever accounts are due. Never overlaps
     itself (a resume can race the timer), never raises."""
@@ -2211,10 +2275,12 @@ def _run_usage_probe_tick() -> None:
         pool = load_pool()
         if not pool.settings.keep_usage_fresh:
             return
-        for profile_id in _usage_probe.due(_usage_probe_candidates(pool)):
+        candidates = _usage_probe_candidates(pool)
+        for profile_id in _usage_probe.due(candidates):
             profile = pool.get(profile_id)
             if profile is not None:
                 _probe_usage(profile)
+        _backfill_plan(pool, candidates)
     except Exception:  # noqa: BLE001 - a background courtesy, never a crash
         pass
     finally:

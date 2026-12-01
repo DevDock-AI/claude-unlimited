@@ -139,11 +139,16 @@ injected, so the suite runs offline and cannot spend someone's quota.
 - Do not point the updater at a different repository; the source is hardcoded
   on purpose.
 - Do not add background polling of a provider's API. Beyond the requests a
-  user's own session makes, the daemon sends exactly three kinds of request on
+  user's own session makes, the daemon sends exactly four kinds of request on
   its own, and no others: a daily update check against GitHub's public API; an
   OAuth **token refresh** when a stored token is near expiry (heavily
   throttled per account, and only ever the token endpoint — it keeps an idle
   account from expiring into a needless re-auth); and, while the user is
   active, a read of each subscription account's usage from the provider's
   read-only usage endpoint every 5–10 minutes (`keep_usage_fresh`, paused after
-  30 minutes idle, never sends a message). Nothing else polls a provider.
+  30 minutes idle, never sends a message); and, riding that same usage tick,
+  a read-only account-profile lookup for a Claude (OAuth) account whose plan is
+  still unknown, at most once per 24 hours per account (the attempt time is
+  stored, so a failure waits too), only while the user is active, never for
+  disabled or auth-invalid accounts, and never for Codex or API-key accounts. It
+  fills in the Pro/Max/Ultra badge and nothing else. Nothing else polls a provider.
