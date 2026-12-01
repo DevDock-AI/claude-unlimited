@@ -374,6 +374,21 @@ def test_live_agent_counts_show_where_agents_actually_are(pool_env):
     assert sum(counts.values()) == 3 and set(counts) == {"a", "b"}
 
 
+def test_a_finished_agent_leaves_the_live_count_after_five_minutes_but_keeps_its_pin(pool_env, monkeypatch):
+    save_pool(_distributing_pool(prof("a")))
+    gw = healthy_gateway()
+    start = real_time.monotonic()
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start)
+    serve(gw, hdrs(agent="old"))
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start + 400)
+    serve(gw, hdrs(agent="new"))
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start + 450)
+    assert gw.live_agent_counts() == {"a": 1}                       # only the agent heard from in the last 5 minutes
+    assert len(gw.branch_pins()) == 2                               # routing still remembers both for the cache
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start + 400 + gateway_module.LIVE_AGENT_WINDOW_SECONDS + 1)
+    assert gw.live_agent_counts() == {}
+
+
 def test_agents_moved_off_an_unavailable_account_are_logged_and_notified_once(pool_env, monkeypatch):
     """With every agent branch-routed, no request moves the pointer, so the
     old "Rotated" path never fired. Each move is logged; the notification fires

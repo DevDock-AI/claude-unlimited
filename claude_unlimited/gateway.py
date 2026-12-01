@@ -60,6 +60,10 @@ MAX_ROTATION_ATTEMPTS = 4  # minimum bound; larger configured pools get one pass
 # eagerly would scatter a slow-but-live branch across accounts. Evicted lazily
 # at request boundaries (no background task), like session_tokens' prune-on-touch.
 BRANCH_PIN_TTL_SECONDS = 3600.0
+# What the Dashboard calls a live agent: one that sent a request this recently.
+# Much shorter than the pin TTL, which exists for prompt-cache routing and would
+# keep a finished subagent counted for an hour.
+LIVE_AGENT_WINDOW_SECONDS = 300.0
 # Hard ceiling so a long-lived daemon can't accumulate pins without bound;
 # oldest-touched is evicted first.
 BRANCH_PIN_CAP = 512
@@ -3327,11 +3331,19 @@ class Gateway:
             return any(pin.distributed and pin.last_touch > cutoff for pin in self._branch_pins.values())
 
     def live_agent_counts(self) -> dict:
-        """Live branch pins per Profile id, for the Dashboard: how many agents
-        (main agents and subagents) each account is serving right now. Needed
-        because branch-routed traffic never moves current_profile_id."""
+        """Agents (main agents and subagents) per Profile id that sent a request
+        in the last LIVE_AGENT_WINDOW_SECONDS, for the Dashboard. Needed because
+        branch-routed traffic never moves current_profile_id. Routing keeps the
+        longer pin TTL (`_branch_counts`); this is display only.
+        shortcut: an agent idle over the window drops off the count while still
+        pinned, upgrade if a long silent tool call shows up as a flicker."""
+        cutoff = _pin_clock() - LIVE_AGENT_WINDOW_SECONDS
+        counts: dict = {}
         with self._lock:
-            return self._branch_counts()
+            for pin in self._branch_pins.values():
+                if pin.last_touch > cutoff:
+                    counts[pin.profile_id] = counts.get(pin.profile_id, 0) + 1
+        return counts
 
     def agents_on_account_seconds(self) -> dict:
         """Profile id -> seconds since the longest-serving live agent was
