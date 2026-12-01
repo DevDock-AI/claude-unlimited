@@ -551,7 +551,10 @@ def _proxy_error_payload(result) -> tuple:
         # [claude-unlimited] prefix.
         error_type = "invalid_request_error"
     else:
-        error_type = "overloaded_error" if result.status == 503 else "api_error"
+        # overloaded_error only when an upstream really said 503/529: Claude
+        # Code reports any other as "Repeated 529 Overloaded errors", hiding
+        # what actually went wrong. Status stays 503, which it still retries.
+        error_type = "overloaded_error" if result.error == "upstream_overloaded" else "api_error"
     return result.status, {"type": "error", "error": {"type": error_type, "message": message}}
 
 

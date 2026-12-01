@@ -6,6 +6,13 @@ import claude_unlimited.usage_probe as usage_probe
 
 
 @pytest.fixture(autouse=True)
+def no_network_retry_pause(monkeypatch):
+    """The gateway's one-retry pause after a network error is real time."""
+    import claude_unlimited.gateway as gateway
+    monkeypatch.setattr(gateway, "NETWORK_RETRY_DELAY_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def no_real_desktop_notifications(monkeypatch):
     """The test suite must never pop a real desktop notification.
 
