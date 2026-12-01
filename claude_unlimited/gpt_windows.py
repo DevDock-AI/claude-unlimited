@@ -31,6 +31,8 @@ from typing import Optional
 # subscription into the 2x band is the spending ADR 0007 exists to prevent.
 # Changing a row is a spending decision.
 CODEX_BACKEND_WINDOWS: dict[str, tuple[int, int]] = {
+    "gpt-6.2-sol": (500_000, 872_000),      # cache 2026-12-01; budget capped below
+    "gpt-6.2-astra": (272_000, 872_000),    # cache 2026-12-01
     "gpt-6.1-sol": (500_000, 872_000),      # cache 2026-10-31 (client 0.166.0); budget capped below
     "gpt-6.1-terra": (500_000, 872_000),    # cache 2026-10-31 (client 0.166.0); budget capped below
     "gpt-6-astra": (272_000, 872_000),      # cache 2026-09-21, visibility list
@@ -51,6 +53,7 @@ CODEX_BACKEND_WINDOWS: dict[str, tuple[int, int]] = {
 # owner decision 2026-10-31: a longer conversation is not worth silently
 # doubling its cost (ADR 0007/0009). Raising a cap is a spending decision.
 CODEX_BACKEND_BUDGET_CAPS: dict[str, int] = {
+    "gpt-6.2-sol": 272_000,
     "gpt-6.1-sol": 272_000,
     "gpt-6.1-terra": 272_000,
 }
