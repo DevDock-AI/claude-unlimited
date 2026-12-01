@@ -537,18 +537,18 @@ def test_a_tick_fills_in_a_missing_claude_plan(plan_env, fields, expected):
     assert _plan(profile_repo, p.id) == expected
 
 
-def test_a_plan_lookup_runs_once_a_day_while_the_plan_is_unknown(plan_env):
+def test_a_lookup_that_names_no_plan_waits_a_week(plan_env):
     daemon, _gw, profile_repo, clock, lookups, account = plan_env
     p = profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
     account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_api"}
 
     daemon._run_usage_probe_tick()
-    clock["now"] += 23 * 3600
+    clock["now"] += 7 * 24 * 3600 - 60
     daemon._usage_probe.note_activity()
     daemon._run_usage_probe_tick()
-    assert len(lookups) == 1                        # unknown plan, but inside the day
+    assert len(lookups) == 1                        # unknown plan, but inside the week
 
-    clock["now"] += 3600
+    clock["now"] += 60
     daemon._usage_probe.note_activity()
     account["fields"] = {"has_claude_max": True}
     daemon._run_usage_probe_tick()
@@ -625,7 +625,7 @@ def test_a_rate_limited_plan_lookup_waits_the_full_day(plan_env):
 @pytest.mark.parametrize("error,reason", [
     (("scope", dict(scope_limited=True)), "missing user:profile scope"),
     (("no", dict(status=401)), "HTTP 401, token rejected"),
-    (("no", dict(status=403)), "HTTP 403"),
+    (("no", dict(status=403)), "HTTP 403, lookup refused"),
     (("Could not reach Anthropic to resolve this account: offline", {}), "Could not reach Anthropic to resolve this account: offline"),
     (("Anthropic's profile response had no account.uuid; keys: foo, bar{baz}", {}),
      "Anthropic's profile response had no account.uuid; keys: foo, bar{baz}"),
@@ -638,6 +638,31 @@ def test_every_failed_plan_lookup_logs_its_reason_without_leaking_values(plan_en
     account["fields"] = error if isinstance(error, Exception) else ProfileLookupError(error[0], **error[1])
     daemon._run_usage_probe_tick()
     assert _plan_activity() == [("Old — plan lookup failed", reason)]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_rejected_plan_lookup_does_not_retry_fast(plan_env, status):
+    daemon, _gw, profile_repo, clock, lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = ProfileLookupError("no", status=status)
+    daemon._run_usage_probe_tick()
+    _tick_after(daemon, clock, 3600)
+    assert len(lookups) == 1
+    _tick_after(daemon, clock, 24 * 3600)
+    assert len(lookups) == 2
+
+
+def test_plan_lookup_state_of_a_deleted_account_is_pruned(plan_env):
+    daemon, _gw, profile_repo, _clock, lookups, account = plan_env
+    from claude_unlimited.anthropic_oauth import ProfileLookupError
+    p = profile_repo.create_profile(name="Old", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = ProfileLookupError("no", status=500)
+    daemon._run_usage_probe_tick()
+    assert p.id in daemon._usage_probe._loaded()["plan_lookup"]
+    profile_repo.delete_profile(p.id)
+    daemon._run_usage_probe_tick()
+    assert p.id not in daemon._usage_probe._loaded()["plan_lookup"]
 
 
 def test_a_401_on_an_expired_token_says_the_refresh_did_not_work(plan_env, monkeypatch):

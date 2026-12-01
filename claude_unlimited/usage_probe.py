@@ -73,6 +73,8 @@ FAILURES_BEFORE_LOGGING = 3
 PLAN_LOOKUP_INTERVAL_SECONDS = 24 * 3600.0
 PLAN_RETRY_SECONDS = 600.0
 PLAN_RETRIES = 3
+# A lookup that worked but named no plan: the account will not change plan soon.
+PLAN_EMPTY_RETRY_SECONDS = 7 * 24 * 3600.0
 
 _BACKOFF = {
     "rate_limited": (RATE_LIMIT_BACKOFF_SECONDS, RATE_LIMIT_BACKOFF_CEILING_SECONDS),
@@ -428,6 +430,27 @@ class Scheduler:
             if entry["fails"] <= PLAN_RETRIES:
                 entry["next"] = self._clock() + PLAN_RETRY_SECONDS
             self._save()
+
+    def plan_lookup_empty(self, profile_id: str) -> None:
+        """The lookup claimed above succeeded but named no plan: the answer
+        will not change soon, so wait PLAN_EMPTY_RETRY_SECONDS."""
+        with self._lock:
+            entry = self._loaded()["plan_lookup"].get(profile_id)
+            if not isinstance(entry, dict):
+                return
+            entry["next"] = self._clock() + PLAN_EMPTY_RETRY_SECONDS
+            self._save()
+
+    def prune_plan_lookup(self, live_profile_ids) -> None:
+        """Forgets plan-lookup state for accounts that no longer exist."""
+        live = set(live_profile_ids)
+        with self._lock:
+            lookups = self._loaded()["plan_lookup"]
+            stale = [k for k in lookups if k not in live]
+            if stale:
+                for k in stale:
+                    del lookups[k]
+                self._save()
 
     # -- what happened --
     def record(self, profile_id: str, provider: str, result: ProbeResult) -> Optional[str]:

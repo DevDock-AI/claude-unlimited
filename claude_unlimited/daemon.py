@@ -2217,6 +2217,10 @@ def _plan_lookup_failure(profile, exc: Exception) -> tuple[str, bool]:
             return "missing user:profile scope", False
         if exc.status == 429:
             return "HTTP 429, rate limited", False
+        # A rejected token is not fixed by asking again in ten minutes; the
+        # daily wait applies.
+        if exc.status == 403:
+            return "HTTP 403, lookup refused", False
         if exc.status == 401:
             try:
                 expired = oauth_credential.is_expiring_soon(
@@ -2224,9 +2228,9 @@ def _plan_lookup_failure(profile, exc: Exception) -> tuple[str, bool]:
             except Exception:  # noqa: BLE001 - the reason is a courtesy
                 expired = False
             return ("token expired and the refresh did not succeed (HTTP 401)" if expired
-                    else "HTTP 401, token rejected"), True
+                    else "HTTP 401, token rejected"), False
         if exc.status:
-            return f"HTTP {exc.status}", True
+            return f"HTTP {exc.status}", exc.status >= 500
         return str(exc)[:300], True
     return f"{type(exc).__name__} before the lookup", True
 
@@ -2239,10 +2243,11 @@ def _backfill_plan(pool, candidates) -> None:
     None forever. Same read-only profile lookup the add flows use, at most one
     per tick (Scheduler.claim_plan_lookup). Every outcome that leaves the plan
     unknown is one Activity line saying why."""
+    _usage_probe.prune_plan_lookup(p.id for p in pool.profiles)
     for c in candidates:
         profile = pool.get(c.profile_id)
         # A `claude setup-token` token lacks the user:profile scope; its lookup can only fail.
-        if (c.provider != usage_probe.PROVIDER_ANTHROPIC or profile.plan
+        if (profile is None or c.provider != usage_probe.PROVIDER_ANTHROPIC or profile.plan
                 or profile.token_expires_at is not None
                 or not _usage_probe.claim_plan_lookup(profile.id, c.provider)):
             continue
@@ -2256,7 +2261,8 @@ def _backfill_plan(pool, candidates) -> None:
                     f"seat_tier: {account.seat_tier}; rate_limit_tier: {account.rate_limit_tier}; "
                     f"org type: {account.organization_type}"))
             else:
-                activity.record("error", f"{profile.name} — plan lookup found no plan", meta=(
+                _usage_probe.plan_lookup_empty(profile.id)
+                activity.record("config", f"{profile.name} — plan lookup found no plan", meta=(
                     f"org type unrecognised: {account.organization_type}; "
                     f"rate_limit_tier: {account.rate_limit_tier}; seat_tier: {account.seat_tier}; "
                     f"subscription: {account.subscription_type}; has_claude_max={account.has_claude_max}, has_claude_pro={account.has_claude_pro}; "

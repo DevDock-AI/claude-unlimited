@@ -1749,8 +1749,9 @@ function oauthKindLabel(p) {
   // connection_test.py / anthropic_oauth.py), never assumed. A Profile whose
   // plan was never detected reads as "unknown" until its credential is next
   // touched (re-import or a fresh add).
-  if (p.plan === 'max') return t('profiles.kind_oauth_max');
-  if (p.plan === 'pro') return t('profiles.kind_oauth_pro');
+  if (['ultra', 'max', 'pro', 'team', 'team_premium', 'enterprise'].includes(p.plan)) {
+    return t('profiles.kind_oauth_' + p.plan);
+  }
   return t('profiles.kind_oauth_unknown');
 }
 
