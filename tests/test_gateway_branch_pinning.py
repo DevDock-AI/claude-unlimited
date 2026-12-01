@@ -621,6 +621,37 @@ def test_the_resolved_switch_survives_the_per_tick_runtime_rebuild(pool_env):
     assert gw.runtime_snapshot()["b"].leave_on_fable_limit is False
 
 
+def test_the_plan_survives_the_per_tick_runtime_rebuild_and_follows_a_change(pool_env):
+    """Same trap as the switch above: the runtime is rebuilt field by field on
+    first sight and again on every tick, and the router sizes an account's
+    share from `plan`. A rebuild that forgot it would drop it within a second;
+    one that only carried it over would miss a plan the profile read changed."""
+    save_pool(Pool(profiles=[prof("a", plan="max"), prof("b", plan="pro"),
+                             prof("c", kind="codex", plan="plus"), prof("d")]))
+    gw = healthy_gateway()
+    for _ in range(3):        # first sight, then several ticks
+        rts = gw.runtime_snapshot()
+        assert [rts[pid].plan for pid in "abcd"] == ["max", "pro", "plus", None]
+
+    save_pool(Pool(profiles=[prof("a", plan="ultra"), prof("b"),
+                             prof("c", kind="codex", plan="plus"), prof("d", plan="pro")]))
+    rts = gw.runtime_snapshot()
+    assert [rts[pid].plan for pid in "abcd"] == ["ultra", None, "plus", "pro"]
+
+    # A daemon restart builds the runtime from scratch: the plan is there too.
+    assert Gateway(transport=lambda req: None).runtime_snapshot()["a"].plan == "ultra"
+
+
+def test_distribute_mode_gives_a_big_plan_more_subagents_than_a_small_one(pool_env):
+    """End to end through the gateway: subagents placed by distribute mode land
+    on a 20x account far more often than on a 1x one, and the 1x still gets some."""
+    save_pool(Pool(profiles=[prof("big", plan="ultra"), prof("small", plan="pro")]))
+    gw = healthy_gateway()
+    picks = [serve(gw, hdrs(agent=f"ag{i}"), distribute=True).profile_id for i in range(42)]
+    assert picks.count("small") >= 1
+    assert picks.count("big") > 5 * picks.count("small")
+
+
 def test_a_spent_fable_week_moves_the_whole_session_when_the_switch_is_on(pool_env):
     """Every model, not just Fable requests — an Opus turn leaves too."""
     save_pool(Pool(profiles=[_leaving("a", priority=1), _leaving("b", priority=2)]))
