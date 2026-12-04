@@ -320,3 +320,14 @@ def test_codex_cli_body_over_every_providers_limit_is_drained_and_gets_openai_41
         status, raw = e.code, e.read()
     assert status == 413
     assert json.loads(raw)["error"]["type"] == "request_too_large"
+
+
+def test_only_a_real_upstream_overload_is_reported_as_overloaded_error():
+    from claude_unlimited import daemon
+    from claude_unlimited.gateway import GatewayResult
+    for error, expected in [("upstream_overloaded", "overloaded_error"), ("upstream_unreachable", "api_error"),
+                            ("no_eligible_profile", "api_error"), ("all_profiles_exhausted", "api_error")]:
+        status, payload = daemon._proxy_error_payload(GatewayResult(status=503, headers={}, body_chunks=None,
+                                                                    profile_id=None, error=error))
+        assert status == 503 and payload["error"]["type"] == expected
+        assert payload["error"]["message"].startswith("[claude-unlimited]")

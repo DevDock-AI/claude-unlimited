@@ -1507,7 +1507,7 @@
           <div class="toggle off" id="fableLimitAllToggle" data-field="fable_limit_all_profiles"><div class="toggle-knob"></div></div>
         </div>
         <div class="routing-explainer">
-          <div data-i18n="settings.routing.explainer">A Claude Code session is not one caller: the agent you type at (the "main agent") and every subagent it spawns send their own requests. Normally they all share one account, chosen by rotation. Turn this on and each new agent goes where quota would otherwise go to waste: every account takes a share of new agents in proportion to its unused weekly quota per hour left before its week resets, and less as its 5-hour window fills. API keys and accounts without a weekly window take only a small share. Agents are counted across all your sessions, and your priority order only breaks ties.</div>
+          <div data-i18n="settings.routing.explainer">A Claude Code session is not one caller: the agent you type at (the "main agent") and every subagent it spawns send their own requests. Normally they all share one account, chosen by rotation. Turn this on and each new agent goes where quota would otherwise go to waste: every account takes a share of new agents in proportion to its unused weekly quota per hour left before its week resets, and less as its 5-hour window fills. API keys and accounts without a weekly window take only a small share. Each share is also scaled by plan size relative to the other accounts (a Max takes more than a Pro, at most 10 times the smallest); an account whose plan is unknown counts as average. Agents are counted across all your sessions, and your priority order only breaks ties.</div>
           <div class="routing-when" data-i18n="settings.routing.when">Balancing happens only when an agent starts — a new session, or a new subagent. It never rebalances mid-session: once an agent is on an account it stays there, so its prompt cache stays warm. It moves only if that account reaches its switch threshold or a usage limit, becomes unavailable, or the agent sits idle for an hour. It places agents, not tokens, so the shares hold over many agents rather than exactly.</div>
           <div class="routing-example">
             <div class="routing-example-title" data-i18n="settings.routing.example_off_title">Setting OFF (default) — one account at a time</div>
@@ -2098,7 +2098,7 @@
           </tr>
           <tr>
             <td class="mono">cu code --distribute</td>
-            <td data-i18n="help.routing.r_distribute">The main agent and each subagent start on the account whose unused weekly quota would otherwise go to waste soonest, and stay there, each keeping its own prompt cache warm. No rebalancing mid-session.</td>
+            <td data-i18n="help.routing.r_distribute">The main agent and each subagent start on the account whose unused weekly quota would otherwise go to waste soonest, and stay there, each keeping its own prompt cache warm. No rebalancing mid-session. Bigger plans take a proportionally bigger share.</td>
           </tr>
           <tr>
             <td data-i18n="help.routing.r_setting_how">Settings → Session routing</td>

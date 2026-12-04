@@ -533,6 +533,8 @@ struct DetailCard: View {
         case "pro": return "Pro"
         case "plus": return "Plus"
         case "team": return "Team"
+        case "team_premium": return "Team Premium"
+        case "enterprise": return "Enterprise"
         case "free": return "Free"
         case "prolite": return "Pro Lite"
         default: return raw.prefix(1).uppercased() + raw.dropFirst()

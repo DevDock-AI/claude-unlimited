@@ -23,7 +23,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from . import responses_backend
+from . import plan_capacity, responses_backend
 from .observation import (
     AuthInvalid,
     BudgetUnavailable,
@@ -62,6 +62,7 @@ class ProfileRuntime:
     resets_at_7d: Optional[datetime] = None
     window_label: Optional[str] = None  # None means "assume 5h"; see observation.UsageSnapshot
     kind: Optional[str] = None  # the Profile's kind (oauth/api/codex); None reads as oauth
+    plan: Optional[str] = None  # the Profile's detected plan; sizes its distribute-mode share (plan_capacity), never a switch threshold
     window_label_7d: Optional[str] = None  # None means "assume 7d" (Anthropic) or "no second window" (codex); the Dashboard tells them apart by whether last_usage_percent_7d is also None
     # Per-model weekly windows (e.g. Fable), from usage reads only. The Fable
     # one drives fable_spent(); the rest are display-only.
@@ -242,8 +243,9 @@ def choose_for_new_branch(pool: PoolSnapshot, now: datetime,
 
     Each account gets a share of branches proportional to its weight
     (`_branch_weights`): how urgently its unused weekly quota needs spending
-    (`_weekly_spend_rate`), capped against the pool and scaled down as its 5h
-    window fills. The next
+    (`_weekly_spend_rate`), capped against the pool, scaled down as its 5h
+    window fills, and scaled by how large its plan is next to the others
+    (`_capacity_factors`: a Max takes more branches than a Pro). The next
     branch goes to the account with the lowest load per unit of weight,
     (pinned branches + 1) / weight — weighted round-robin. An account whose
     week resets tomorrow with half its quota left takes several branches for
@@ -338,6 +340,12 @@ def _apply(p: ProfileRuntime, observation: Observation, now: datetime) -> Profil
             # threshold — which exists to leave plan headroom — does not
             # apply to it.
             state = ProfileState.ELIGIBLE
+        # A spent week rejects every request however empty the 5h window is.
+        # Codex only: Claude signals a spent week with a rejected 7d status,
+        # and an overage-enabled Claude account can answer 200 at 100%.
+        if p.kind == "codex" and _week_spent(observation.percent_7d, observation.resets_at_7d, now) \
+                and not _credits_can_serve(p):
+            state = ProfileState.EXHAUSTED
         # A real response carries no per-model windows (model_windows None):
         # keep the last usage read's, or every request would erase them.
         model_usage = p.model_usage if observation.model_windows is None else tuple(observation.model_windows)
@@ -437,13 +445,30 @@ def recover_expired_cooldowns(pool: PoolSnapshot, now: datetime) -> PoolSnapshot
 
     new_profiles = []
     for p in pool.profiles:
+        # A week-spent account whose 5h reset is unknown waits for the weekly one.
+        # When the week was the spent window, its reset is the one that matters.
+        week_full = p.kind == "codex" and (p.last_usage_percent_7d or 0) >= 100 and p.resets_at_7d is not None
+        deadline = max(p.resets_at, p.resets_at_7d) if (week_full and p.resets_at) else \
+            (p.resets_at_7d if week_full else p.resets_at)
         if p.state == ProfileState.COOLDOWN and p.cooldown_until is not None and now >= p.cooldown_until:
             new_profiles.append(_replace(p, state=ProfileState.ELIGIBLE, cooldown_until=None, budget_unavailable=False))
-        elif p.state in (ProfileState.EXHAUSTED, ProfileState.DRAINING) and p.resets_at is not None and now >= p.resets_at:
+        elif p.state in (ProfileState.EXHAUSTED, ProfileState.DRAINING) and deadline is not None \
+                and now >= deadline and not week_blocked(p, now):
             new_profiles.append(_replace(p, state=ProfileState.ELIGIBLE, resets_at=None, last_usage_percent=None))
         else:
             new_profiles.append(p)
     return PoolSnapshot(profiles=new_profiles, current_profile_id=pool.current_profile_id)
+
+
+def week_blocked(p: ProfileRuntime, now: datetime) -> bool:
+    """This Profile's weekly window is spent and credits cannot carry it."""
+    return p.kind == "codex" and _week_spent(p.last_usage_percent_7d, p.resets_at_7d, now) \
+        and not _credits_can_serve(p)
+
+
+def _week_spent(percent_7d: Optional[float], resets_at_7d: Optional[datetime], now: datetime) -> bool:
+    """The second (weekly) window is full and its reset has not passed yet."""
+    return percent_7d is not None and percent_7d >= 100 and resets_at_7d is not None and now < resets_at_7d
 
 
 def _find(pool: PoolSnapshot, profile_id: Optional[str]) -> Optional[ProfileRuntime]:
@@ -520,14 +545,47 @@ def _five_hour_room(p: ProfileRuntime, now: datetime) -> float:
     return min(1.0, max(0.05, (threshold - percent) / threshold))
 
 
+# One account's plan factor is at most this many times the smallest in the
+# pool, so a 20x account beside a free tier still leaves the small one a share.
+_MAX_CAPACITY_RATIO = 10.0
+
+
+def _capacity_factors(candidates: list) -> dict[str, float]:
+    """Each candidate's plan size over the low median of the known plan sizes
+    among the candidates, so only the pool being distributed over counts and
+    shares re-normalise as accounts drop out. Sizes are clamped to at most
+    _MAX_CAPACITY_RATIO times the smallest known one. An account whose plan is
+    unknown (no plan, a setup-token account, enterprise, edu, anything
+    unlisted) and an API key are neutral: factor 1.0, the median itself. A
+    pool of one plan size, or of none known, is all 1.0."""
+    known = {}
+    for p in candidates:
+        if p.kind == "api":
+            continue
+        size = plan_capacity.capacity(p.kind, p.plan)
+        if size is not None and math.isfinite(size) and size > 0:
+            known[p.profile_id] = size
+    if not known:
+        return {p.profile_id: 1.0 for p in candidates}
+    ceiling = min(known.values()) * _MAX_CAPACITY_RATIO
+    known = {pid: min(size, ceiling) for pid, size in known.items()}
+    median = statistics.median_low(known.values())
+    return {p.profile_id: known.get(p.profile_id, median) / median for p in candidates}
+
+
 def _branch_weights(candidates: list, now: datetime) -> dict[str, float]:
     """Distribute mode's weight per candidate: the weekly spend rate, capped
     at _MAX_WEIGHT_VS_MEDIAN times the candidates' median and floored at
-    _MIN_BRANCH_WEIGHT, times `_five_hour_room`. An account with no weekly
-    window gets the floor, clamped to the lowest weight of any account that
-    has one, so an API key never outweighs a subscription. The cap uses the
-    low median so a 2-account pool is capped too. Always positive and finite."""
+    _MIN_BRANCH_WEIGHT, times `_five_hour_room`, times `_capacity_factors`.
+    The spend rate says how badly an unused week needs spending, whatever the
+    plan; the capacity factor says how much load the account can take, so the
+    cap and floor act on the plan-blind rate and the factor comes after them.
+    An account with no weekly window gets the floor, clamped to the lowest
+    weight of any account that has one, so an API key never outweighs a
+    subscription. The cap uses the low median so a 2-account pool is capped
+    too. Always positive and finite."""
     rates = {p.profile_id: _weekly_spend_rate(p, now) for p in candidates}
+    factors = _capacity_factors(candidates)
     known = [r for r in rates.values() if r is not None]
     cap = max(_MIN_BRANCH_WEIGHT, statistics.median_low(known)) * _MAX_WEIGHT_VS_MEDIAN if known else None
     weights = {}
@@ -536,7 +594,7 @@ def _branch_weights(candidates: list, now: datetime) -> dict[str, float]:
         base = _MIN_BRANCH_WEIGHT if rate is None else max(_MIN_BRANCH_WEIGHT, rate)
         if cap is not None:
             base = min(base, cap)
-        weights[p.profile_id] = base * _five_hour_room(p, now)
+        weights[p.profile_id] = base * _five_hour_room(p, now) * factors[p.profile_id]
     rated = [weights[pid] for pid, r in rates.items() if r is not None]
     if rated:
         no_weekly_cap = min(_MIN_BRANCH_WEIGHT, min(rated))

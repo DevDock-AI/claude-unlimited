@@ -45,7 +45,7 @@ from . import __version__
 from . import db
 from . import usage_probe
 from . import activity
-from . import anthropic_oauth
+from . import anthropic_oauth, oauth_credential
 from . import codex_cli
 from . import connection_test
 from . import context_window
@@ -325,7 +325,21 @@ LONG_LIVED_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
-def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> dict:
+def _shown_model_windows(p, runtime, model_parity=None) -> tuple:
+    """A codex account's windows are availability flags for every model OpenAI
+    lists, including ones no mapping sends traffic to. Show only the models this
+    account is actually mapped to, so an unused model reading "unavailable"
+    does not look like a fault."""
+    windows = runtime.model_usage if runtime is not None else ()
+    if p.kind != "codex":
+        return windows
+    if model_parity is None:
+        model_parity = load_pool().settings.model_parity
+    mapped = {m.lower() for m in openai_models.codex_profile_windows(p, model_parity)["models"]}
+    return tuple(w for w in windows if (w.name or "").lower() in mapped)
+
+
+def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model_parity=None) -> dict:
     """The wire shape sent to the browser. Explicit allowlist, not asdict(),
     so a future field added to Profile can't accidentally leak by default.
 
@@ -386,14 +400,16 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False) -> di
         "usage_window_label_7d": _window_label_for_display(p, runtime, "window_label_7d", "resets_at_7d"),
         "tokens_total": usage.get("tokens", 0),
         "cost_usd_total": usage.get("cost_usd"),
-        "in_use_now": in_use_now,
+        # A rejected attempt also refreshes the 15-minute grace, so an account
+        # rotation has left would otherwise keep reading "Used now".
+        "in_use_now": in_use_now and state_value in ("eligible", "draining"),
         # Per-model weekly windows (e.g. Fable), from usage reads. Empty until
         # one has run. The Fable one drives "leave when Fable is spent".
         "model_usage": [
             {"name": w.name, "percent": w.percent,
              "resets_at": w.resets_at.isoformat() if w.resets_at else None,
              "active": w.active}
-            for w in (runtime.model_usage if runtime is not None else ())
+            for w in _shown_model_windows(p, runtime, model_parity)
         ],
         # Prepaid Codex credits (issue #6). `credits_has` is None until a
         # response has said anything about them — which is every oauth and api
@@ -543,7 +559,10 @@ def _proxy_error_payload(result) -> tuple:
         # [claude-unlimited] prefix.
         error_type = "invalid_request_error"
     else:
-        error_type = "overloaded_error" if result.status == 503 else "api_error"
+        # overloaded_error only when an upstream really said 503/529: Claude
+        # Code reports any other as "Repeated 529 Overloaded errors", hiding
+        # what actually went wrong. Status stays 503, which it still retries.
+        error_type = "overloaded_error" if result.error == "upstream_overloaded" else "api_error"
     return result.status, {"type": "error", "error": {"type": error_type, "message": message}}
 
 
@@ -746,14 +765,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             usage_map = usage_history.totals_by_profile()
             in_flight = _gateway.in_flight_ids()
             pool = load_pool()
-            items = [_profile_to_public_dict(p, runtime_map.get(p.id), usage_map.get(p.id), p.id in in_flight)
+            items = [_profile_to_public_dict(p, runtime_map.get(p.id), usage_map.get(p.id), p.id in in_flight,
+                                             model_parity=pool.settings.model_parity)
                      for p in pool.profiles]
             live_agents = _gateway.live_agent_counts()
             on_account = _gateway.agents_on_account_seconds()
             last_use = usage_history.latest_by_profile()
             now_utc = datetime.now(timezone.utc)
             for item in items:
-                item["live_agents"] = live_agents.get(item["id"], 0)
+                # A disabled account serves nothing, so a leftover pin is not a live agent.
+                item["live_agents"] = live_agents.get(item["id"], 0) if item["enabled"] else 0
                 # The widget's "serving now" block. last_* is the latest
                 # COMPLETED request (usage is recorded once known), so it is
                 # labelled as the latest, never as what is running this second.
@@ -1178,7 +1199,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     body["account_uuid"] = account.account_uuid
                     body["plan"] = body.get("plan") or anthropic_oauth.plan_from_account(account)
 
-                existing = profile_repo.find_by_account_uuid(body["account_uuid"]) if body.get("kind") == "oauth" and body.get("account_uuid") else None
+                existing = profile_repo.find_by_account_uuid(body["account_uuid"], kind="oauth") if body.get("kind") == "oauth" and body.get("account_uuid") else None
                 if existing is not None:
                     profile_repo.update_credential(existing.id, credential, expires_at=long_lived_expires_at)
                     changes = {"plan": body["plan"]} if "plan" in body else {}
@@ -2267,6 +2288,76 @@ def _probe_usage(profile) -> "usage_probe.ProbeResult":
     return result
 
 
+# The plan backfill's one network call; the suite refuses it by default.
+_account_profile_lookup = anthropic_oauth.fetch_account_profile
+
+
+def _plan_lookup_failure(profile, exc: Exception) -> tuple[str, bool]:
+    """(reason for Activity, whether trying again soon is worth it). Names a
+    status or a label, never a token or any other response value."""
+    if isinstance(exc, anthropic_oauth.ProfileLookupError):
+        if exc.scope_limited:
+            return "missing user:profile scope", False
+        if exc.status == 429:
+            return "HTTP 429, rate limited", False
+        # A rejected token is not fixed by asking again in ten minutes; the
+        # daily wait applies.
+        if exc.status == 403:
+            return "HTTP 403, lookup refused", False
+        if exc.status == 401:
+            try:
+                expired = oauth_credential.is_expiring_soon(
+                    oauth_credential.decode(profile_repo.secret_store.get_token(profile.id)))
+            except Exception:  # noqa: BLE001 - the reason is a courtesy
+                expired = False
+            return ("token expired and the refresh did not succeed (HTTP 401)" if expired
+                    else "HTTP 401, token rejected"), False
+        if exc.status:
+            return f"HTTP {exc.status}", exc.status >= 500
+        return str(exc)[:300], True
+    return f"{type(exc).__name__} before the lookup", True
+
+
+def _backfill_plan(pool, candidates) -> None:
+    """Detects the plan of one Claude account that has none, so its card can
+    show Pro/Max/Ultra. The plan is otherwise read only when an account is
+    added, so an account added before detection existed, pasted with its
+    account UUID, restored from an older export, or whose lookup failed kept
+    None forever. Same read-only profile lookup the add flows use, at most one
+    per tick (Scheduler.claim_plan_lookup). Every outcome that leaves the plan
+    unknown is one Activity line saying why."""
+    _usage_probe.prune_plan_lookup(p.id for p in pool.profiles)
+    for c in candidates:
+        profile = pool.get(c.profile_id)
+        # A `claude setup-token` token lacks the user:profile scope; its lookup can only fail.
+        if (profile is None or c.provider != usage_probe.PROVIDER_ANTHROPIC or profile.plan
+                or profile.token_expires_at is not None
+                or not _usage_probe.claim_plan_lookup(profile.id, c.provider)):
+            continue
+        try:
+            token = _gateway._maybe_refresh_credential(profile, profile_repo.secret_store.get_token(profile.id))
+            account = _account_profile_lookup(token)
+            plan = anthropic_oauth.plan_from_account(account)
+            if plan:
+                profile_repo.update_profile(profile.id, plan=plan)
+                activity.record("config", f"{profile.name} — plan lookup found {plan}", meta=(
+                    f"seat_tier: {account.seat_tier}; rate_limit_tier: {account.rate_limit_tier}; "
+                    f"org type: {account.organization_type}"))
+            else:
+                _usage_probe.plan_lookup_empty(profile.id)
+                activity.record("config", f"{profile.name} — plan lookup found no plan", meta=(
+                    f"org type unrecognised: {account.organization_type}; "
+                    f"rate_limit_tier: {account.rate_limit_tier}; seat_tier: {account.seat_tier}; "
+                    f"subscription: {account.subscription_type}; has_claude_max={account.has_claude_max}, has_claude_pro={account.has_claude_pro}; "
+                    f"keys: {account.keys}"))
+        except Exception as exc:  # noqa: BLE001 - tried again per the Scheduler's retry rule
+            reason, retry = _plan_lookup_failure(profile, exc)
+            if retry:
+                _usage_probe.plan_lookup_failed(profile.id)
+            activity.record("error", f"{profile.name} — plan lookup failed", meta=reason)
+        return
+
+
 def _run_usage_probe_tick() -> None:
     """One pass: read usage for whichever accounts are due. Never overlaps
     itself (a resume can race the timer), never raises."""
@@ -2276,10 +2367,12 @@ def _run_usage_probe_tick() -> None:
         pool = load_pool()
         if not pool.settings.keep_usage_fresh:
             return
-        for profile_id in _usage_probe.due(_usage_probe_candidates(pool)):
+        candidates = _usage_probe_candidates(pool)
+        for profile_id in _usage_probe.due(candidates):
             profile = pool.get(profile_id)
             if profile is not None:
                 _probe_usage(profile)
+        _backfill_plan(pool, candidates)
     except Exception:  # noqa: BLE001 - a background courtesy, never a crash
         pass
     finally:

@@ -182,7 +182,9 @@ This is the part worth being explicit about:
     backs off to hours, not minutes);
   - while you're active, reading each subscription account's usage from the provider's
     read-only usage endpoint every 5–10 minutes. It pauses after 30 minutes idle and sends
-    no messages ([details](#keeping-usage-numbers-fresh)).
+    no messages ([details](#keeping-usage-numbers-fresh));
+  - for a Claude account whose plan (Pro/Max/Ultra) is still unknown, one read-only
+    account-profile lookup, at most once a day while you're active.
 
 ---
 
@@ -445,7 +447,9 @@ The dashboard URL stays in Claude Code's status line while you work.
 1. Requests go to the enabled account with the **lowest priority number**.
 2. It stays on that account — *sticky* — until it crosses its **switch threshold**
    (default 98%) or hits a real quota limit. The threshold applies to the 5-hour window, or to
-   the weekly window on a plan that has no 5-hour window.
+   the weekly window on a plan that has no 5-hour window. A ChatGPT account whose weekly window
+   reads 100% is marked exhausted even with 5-hour room left, and rejoins at the weekly reset;
+   a Claude account is only taken out when Claude itself rejects the request for its week.
 3. The next account takes over **on the next request**. Your session continues
    uninterrupted; nothing is lost and nothing is restarted.
 4. When a quota window resets, that account rejoins the rotation automatically.
@@ -596,7 +600,13 @@ to its unused weekly quota per hour left before its week resets (capped at three
 pool's median, so one account never takes everything), scaled down as its 5-hour window
 fills. API keys and accounts without a weekly window take only a small share. Two accounts at 50% weekly: the one resetting tomorrow takes about three new
 agents for every one the account resetting in three days takes, and an account nearly out
-for the week takes few. Agents are counted across all your sessions, so the shares hold
+for the week takes few. A percentage is the same on a small plan and a big one, so each
+share is also scaled by plan size relative to the other accounts in the pool: a Max at 50%
+takes several new agents for every one a Claude Pro at 50% takes, and a pool of one plan
+size is unaffected. The plan sizes are rough approximations (`claude_unlimited/plan_capacity.py`),
+no account's plan factor is more than 10 times the smallest in the pool, and an account whose
+plan isn't known (not detected yet, a setup-token account, Enterprise, Edu) counts as the
+median of the known plan sizes in the pool, so it neither gains nor loses. Agents are counted across all your sessions, so the shares hold
 pool-wide; with no usage data yet it is plain round-robin, and your priority order only
 breaks ties. Each agent then *stays* put, so it keeps its own prompt cache warm instead of
 paying a cache miss on every rotation.

@@ -210,7 +210,7 @@ per account every 5–10 minutes counted from its last reading from *any* source
 (`Gateway.usage_observed_at`), at most two per 30-second tick. A 429 backs off 15 min → 6 h
 and pauses the provider; 401/403 backs off 1 h → 24 h without touching the Profile's state;
 other failures 5 min → 1 h. Backoff persists in `usage_probe_state.json`. Tokens are
-refreshed only through the existing per-Profile refresh clocks. Off switch:
+refreshed only through the existing per-Profile refresh clocks. The same tick backfills a missing Claude plan (`daemon._backfill_plan`): the read-only profile lookup the add flows use, at most one per tick and once per 24 h per account (`Scheduler.claim_plan_lookup`, attempt time persisted), skipping disabled, auth-invalid, setup-token, Codex and API accounts. Off switch:
 `Settings.keep_usage_fresh`.
 
 ## Usage tracking

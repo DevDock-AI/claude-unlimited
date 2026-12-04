@@ -298,3 +298,72 @@ def test_leave_on_fable_limit_survives_an_export_import_round_trip(env):
     ei.apply_import(ei.import_bundle(bundle, passphrase="hunter22"), import_profiles=True,
                     import_settings=False, conflict_strategy="use_imported")
     assert {p.name: p.leave_on_fable_limit for p in profile_repo.list_profiles()} == {"Leaver": True, "Stayer": False}
+
+
+def _chatgpt_item(account_uuid, credential):
+    return {"name": "Imported", "kind": "codex", "base_url": None, "auth_mode": "chatgpt_subscription",
+            "priority": 1, "switch_threshold": 98.0, "enabled": True, "automatic": True,
+            "default_model": None, "monthly_budget_cap": None, "tag_color": None,
+            "account_uuid": account_uuid, "credential": credential}
+
+
+def _chatgpt_credential(token, user_id=None):
+    import base64
+    import claude_unlimited.openai_credential as openai_credential
+    id_token = None
+    if user_id:
+        claims = json.dumps({"https://api.openai.com/auth": {"chatgpt_user_id": user_id}}).encode()
+        id_token = "e30." + base64.urlsafe_b64encode(claims).decode().rstrip("=") + ".sig"
+    return openai_credential.encode(openai_credential.StoredOpenAICredential(
+        access_token=token, refresh_token=None, account_id="acct-team", id_token=id_token))
+
+
+def test_import_never_overwrites_another_kind_that_stores_the_same_id(env):
+    claude = profile_repo.create_profile(name="Claude", kind="oauth", credential="original-tok-long",
+                                         account_uuid="acct-team")
+    parsed = ei.ParsedBundle(profiles=[_chatgpt_item("acct-team", _chatgpt_credential("tok-imported"))],
+                             settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    assert result["profiles_added"] == 1 and result["profiles_updated"] == 0
+    assert env.get_token(claude.id) == "original-tok-long"
+
+
+def test_an_old_bundle_row_matches_its_users_current_chatgpt_profile(env):
+    existing, _ = profile_repo.upsert_codex_profile(
+        name="Alice", account_id="acct-team", encoded_credential=_chatgpt_credential("tok-old", "user-a"))
+    parsed = ei.ParsedBundle(profiles=[
+        _chatgpt_item("acct-team", _chatgpt_credential("tok-imported", "user-a")),
+        _chatgpt_item("acct-team", _chatgpt_credential("tok-bob", "user-b")),
+    ], settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    assert result == {**result, "profiles_updated": 1, "profiles_added": 1}
+    assert "tok-imported" in env.get_token(existing.id)
+
+
+def test_a_bundle_row_matches_a_local_legacy_workspace_keyed_row_of_the_same_user(env):
+    # A local row saved before the user was part of the key still holds the
+    # bare workspace id; the import must update it, not add a duplicate.
+    alice = profile_repo.create_profile(name="Alice", kind="codex", auth_mode="chatgpt_subscription",
+                                        credential=_chatgpt_credential("tok-old", "user-a"),
+                                        account_uuid="acct-team", credential_already_encoded=True)
+    bob = profile_repo.create_profile(name="Bob", kind="codex", auth_mode="chatgpt_subscription",
+                                      credential=_chatgpt_credential("tok-bob-old", "user-b"),
+                                      account_uuid="acct-team", credential_already_encoded=True)
+    parsed = ei.ParsedBundle(profiles=[_chatgpt_item("acct-team", _chatgpt_credential("tok-imported", "user-a"))],
+                             settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    assert result == {**result, "profiles_updated": 1, "profiles_added": 0}
+    assert "tok-imported" in env.get_token(alice.id)
+    assert "tok-bob-old" in env.get_token(bob.id)
+    assert {p.id: p.account_uuid for p in profile_repo.list_profiles()}[alice.id] != "acct-team"
+
+
+def test_a_codex_bundle_row_without_a_string_credential_does_not_crash(env):
+    item = {**_chatgpt_item("acct-x", None)}
+    parsed = ei.ParsedBundle(profiles=[item], settings=None, activity=None)
+    try:
+        ei.apply_import(parsed, import_profiles=True, import_settings=False)
+    except ei.ExportImportError:
+        pass
+    except (AttributeError, TypeError) as exc:  # pragma: no cover
+        raise AssertionError(f"decode crashed: {exc}")

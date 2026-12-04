@@ -65,6 +65,66 @@ def test_no_profiles_returns_503(pool_env):
     assert result.error == "no_eligible_profile"
 
 
+def test_a_network_error_is_retried_once_on_the_same_profile_before_cooling_it(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    calls = []
+
+    def transport(req):
+        calls.append(req.headers.get("Authorization"))
+        if len(calls) == 1:
+            raise ConnectionResetError("dropped keep-alive")
+        return fake_response(200, {"anthropic-ratelimit-unified-5h-utilization": "0.4",
+                                    "anthropic-ratelimit-unified-5h-reset": "1787191800"})
+
+    gw = Gateway(transport=transport)
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert result.status == 200 and result.profile_id == "a" and len(calls) == 2
+    assert gw.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
+
+
+def test_a_network_error_on_the_last_profile_cools_it_only_seconds(pool_env):
+    from datetime import datetime, timedelta, timezone
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    gw = Gateway(transport=lambda req: (_ for _ in ()).throw(ConnectionRefusedError("refused")))
+    gw.handle("POST", "/v1/messages", {}, b"{}")
+    rt = gw.runtime_snapshot()["a"]
+    assert rt.state == gateway_module.ProfileState.COOLDOWN
+    assert rt.cooldown_until <= datetime.now(timezone.utc) + timedelta(
+        seconds=gateway_module.LAST_PROFILE_NETWORK_COOLDOWN_SECONDS + 1)
+
+
+def test_a_network_error_with_another_profile_left_keeps_the_normal_cooldown(pool_env):
+    from datetime import datetime, timedelta, timezone
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+
+    def transport(req):
+        if "a" in str(req.headers.get("Authorization")) or transport.n < 2:
+            transport.n += 1
+            raise ConnectionRefusedError("refused")
+        return fake_response(200)
+    transport.n = 0
+    gw = Gateway(transport=transport)
+    gw.handle("POST", "/v1/messages", {}, b"{}")
+    rt = gw.runtime_snapshot()["a"]
+    assert rt.state == gateway_module.ProfileState.COOLDOWN
+    assert rt.cooldown_until >= datetime.now(timezone.utc) + timedelta(seconds=20)
+
+
+def test_no_profile_after_an_upstream_529_is_reported_as_overloaded(pool_env):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    gw = Gateway(transport=lambda req: fake_response(529))
+    first = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert first.status == 529                       # the raw upstream answer is relayed unchanged
+    second = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert second.status == 503 and second.error == "upstream_overloaded"
+
+
 def test_rotates_transparently_on_quota_exhausted_without_client_seeing_it(pool_env):
     save_pool(Pool(profiles=[
         Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
@@ -252,7 +312,8 @@ def test_transport_network_error_on_every_profile_returns_503_not_unhandled_exce
     gw = Gateway(transport=lambda req: (_ for _ in ()).throw(ConnectionRefusedError("refused")))
     result = gw.handle("POST", "/v1/messages", {}, b"{}")
     assert result.status == 503
-    assert result.error == "no_eligible_profile"
+    assert result.error == "upstream_unreachable"
+    assert result.error_detail.startswith("[claude-unlimited]")
 
 
 def test_oversized_body_fails_fast_instead_of_looping_every_profile(pool_env):
@@ -1074,6 +1135,26 @@ def test_usage_numbers_and_current_profile_survive_a_restart(pool_env):
     assert decision.profile_id == "a"  # current_profile_id was restored too
 
 
+def test_a_claude_account_at_100_percent_week_that_still_answers_stays_eligible(pool_env):
+    # Claude signals a spent week by rejecting (7d status "rejected"); a 200 at
+    # 100% means overage is serving, so the account must not be idled.
+    import time as time_module
+
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True)]))
+    now = int(time_module.time())
+    gw1 = Gateway(transport=lambda req: fake_response(200, {
+        "anthropic-ratelimit-unified-5h-utilization": "0.05",
+        "anthropic-ratelimit-unified-5h-reset": str(now + 3600),
+        "anthropic-ratelimit-unified-7d-utilization": "1.0",
+        "anthropic-ratelimit-unified-7d-reset": str(now + 2 * 86400),
+    }))
+    gw1.handle("POST", "/v1/messages", {}, b"{}")
+    assert gw1.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
+
+    gw2 = Gateway(transport=lambda req: fake_response(200))
+    assert gw2.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
+
+
 def test_expired_usage_number_is_not_restored_after_a_restart(pool_env):
     # A window whose reset time has already passed must not be restored:
     # showing a used-percent past its own reset is wrong, not merely stale.
@@ -1329,7 +1410,7 @@ def test_a_malformed_upstream_response_rotates_instead_of_crashing(pool_env):
 
     def transport(req):
         seen.append(req.headers.get("Authorization"))
-        if len(seen) == 1:
+        if len(seen) <= 2:   # the first send and its one same-profile retry
             raise http.client.BadStatusLine("\x16\x03\x01")
         return fake_response(200, {"anthropic-ratelimit-unified-5h-utilization": "0.2",
                                     "anthropic-ratelimit-unified-5h-reset": "1787191800"})
@@ -1620,7 +1701,7 @@ def test_a_pool_that_is_merely_unreachable_is_not_reported_as_exhausted(pool_env
     save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
     gw = Gateway(transport=lambda req: (_ for _ in ()).throw(ConnectionRefusedError("refused")))
     result = gw.handle("POST", "/v1/messages", {}, b"{}")
-    assert result.error == "no_eligible_profile" and result.error_detail is None
+    assert result.error == "upstream_unreachable" and "out of capacity" not in result.error_detail
 
 
 def test_capacity_coming_back_is_recorded_and_re_arms_the_announcement(monkeypatch, pool_env):

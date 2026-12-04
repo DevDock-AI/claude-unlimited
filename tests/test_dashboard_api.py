@@ -227,6 +227,22 @@ def test_add_profile_accepts_the_dashboard_form_payload(running_server):
     assert [p["live_agents"] for p in body["profiles"]] == [0, 0]
 
 
+def test_a_disabled_account_never_reports_live_agents(running_server, monkeypatch):
+    import claude_unlimited.daemon as daemon
+    base, token = running_server
+    headers = {"X-CSRF-Token": token, "Content-Type": "application/json"}
+    status, body = _request(f"{base}/api/profiles", "POST",
+                            {"kind": "api", "credential": "sk-ant-api-12345678", "switch_threshold": 98, "automatic": True,
+                             "auth_mode": "api_key", "name": "Off", "priority": 1, "forced_for_subagents": False},
+                            headers=headers)
+    assert status == 201, body
+    pid = body["profile"]["id"]
+    monkeypatch.setattr(daemon._gateway, "live_agent_counts", lambda: {pid: 4})
+    assert _request(f"{base}/api/profiles")[1]["profiles"][0]["live_agents"] == 4
+    assert _request(f"{base}/api/profiles/{pid}", "PATCH", {"enabled": False}, headers=headers)[0] == 200
+    assert _request(f"{base}/api/profiles")[1]["profiles"][0]["live_agents"] == 0
+
+
 def test_leave_on_fable_limit_is_on_the_wire_for_every_kind_and_settable(running_server):
     """The Add Profile form and the detail panel both send it; /api/profiles
     reports it for oauth, codex and api alike (the UI hides it for api)."""
@@ -321,3 +337,22 @@ def test_status_idle_signal_ignores_a_leaked_in_flight_slot(running_server):
     status, body = _request(f"{base}/api/status")
     assert body["serving_now"] == []
     assert body["idle_seconds"] >= 29.0
+
+
+def test_an_account_out_of_rotation_is_never_reported_as_used_now():
+    # A rejected attempt refreshes the "Used now" grace, so an exhausted
+    # account read "Used now" for 15 minutes after rotation left it.
+    from claude_unlimited.config import Profile
+    from claude_unlimited.router import ProfileRuntime, ProfileState
+
+    p = Profile(id="a", name="A", kind="codex", priority=1, automatic=True, enabled=True)
+
+    def row(state):
+        rt = ProfileRuntime(profile_id="a", priority=1, switch_threshold=98.0, automatic=True, state=state)
+        return daemon._profile_to_public_dict(p, rt, in_use_now=True)
+
+    assert row(ProfileState.ELIGIBLE)["in_use_now"] is True
+    assert row(ProfileState.DRAINING)["in_use_now"] is True
+    for state in (ProfileState.EXHAUSTED, ProfileState.COOLDOWN, ProfileState.AUTH_INVALID):
+        assert row(state)["in_use_now"] is False
+        assert row(state)["status_word"] != "healthy"

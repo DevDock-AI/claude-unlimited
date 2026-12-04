@@ -374,6 +374,21 @@ def test_live_agent_counts_show_where_agents_actually_are(pool_env):
     assert sum(counts.values()) == 3 and set(counts) == {"a", "b"}
 
 
+def test_a_finished_agent_leaves_the_live_count_after_five_minutes_but_keeps_its_pin(pool_env, monkeypatch):
+    save_pool(_distributing_pool(prof("a")))
+    gw = healthy_gateway()
+    start = real_time.monotonic()
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start)
+    serve(gw, hdrs(agent="old"))
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start + 400)
+    serve(gw, hdrs(agent="new"))
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start + 450)
+    assert gw.live_agent_counts() == {"a": 1}                       # only the agent heard from in the last 5 minutes
+    assert len(gw.branch_pins()) == 2                               # routing still remembers both for the cache
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: start + 400 + gateway_module.LIVE_AGENT_WINDOW_SECONDS + 1)
+    assert gw.live_agent_counts() == {}
+
+
 def test_agents_moved_off_an_unavailable_account_are_logged_and_notified_once(pool_env, monkeypatch):
     """With every agent branch-routed, no request moves the pointer, so the
     old "Rotated" path never fired. Each move is logged; the notification fires
@@ -604,6 +619,37 @@ def test_the_resolved_switch_survives_the_per_tick_runtime_rebuild(pool_env):
         assert rts["b"].leave_on_fable_limit is True
     save_pool(Pool(profiles=[_leaving("a"), prof("b")], settings=Settings()))
     assert gw.runtime_snapshot()["b"].leave_on_fable_limit is False
+
+
+def test_the_plan_survives_the_per_tick_runtime_rebuild_and_follows_a_change(pool_env):
+    """Same trap as the switch above: the runtime is rebuilt field by field on
+    first sight and again on every tick, and the router sizes an account's
+    share from `plan`. A rebuild that forgot it would drop it within a second;
+    one that only carried it over would miss a plan the profile read changed."""
+    save_pool(Pool(profiles=[prof("a", plan="max"), prof("b", plan="pro"),
+                             prof("c", kind="codex", plan="plus"), prof("d")]))
+    gw = healthy_gateway()
+    for _ in range(3):        # first sight, then several ticks
+        rts = gw.runtime_snapshot()
+        assert [rts[pid].plan for pid in "abcd"] == ["max", "pro", "plus", None]
+
+    save_pool(Pool(profiles=[prof("a", plan="ultra"), prof("b"),
+                             prof("c", kind="codex", plan="plus"), prof("d", plan="pro")]))
+    rts = gw.runtime_snapshot()
+    assert [rts[pid].plan for pid in "abcd"] == ["ultra", None, "plus", "pro"]
+
+    # A daemon restart builds the runtime from scratch: the plan is there too.
+    assert Gateway(transport=lambda req: None).runtime_snapshot()["a"].plan == "ultra"
+
+
+def test_distribute_mode_gives_a_big_plan_more_subagents_than_a_small_one(pool_env):
+    """End to end through the gateway: subagents placed by distribute mode land
+    on a 20x account far more often than on a 1x one, and the 1x still gets some."""
+    save_pool(Pool(profiles=[prof("big", plan="ultra"), prof("small", plan="pro")]))
+    gw = healthy_gateway()
+    picks = [serve(gw, hdrs(agent=f"ag{i}"), distribute=True).profile_id for i in range(42)]
+    assert picks.count("small") >= 1
+    assert picks.count("big") > 5 * picks.count("small")
 
 
 def test_a_spent_fable_week_moves_the_whole_session_when_the_switch_is_on(pool_env):

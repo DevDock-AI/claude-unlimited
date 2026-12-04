@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, grok_models, net_scope, oauth_credential, secret_store
+from . import activity, connectors, grok_models, net_scope, oauth_credential, openai_credential, secret_store
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -159,13 +159,12 @@ def list_profiles() -> list[Profile]:
     return load_pool().profiles
 
 
-def find_by_account_uuid(account_uuid: str, kind: Optional[str] = None) -> Optional[Profile]:
+def find_by_account_uuid(account_uuid: str, *, kind: str) -> Optional[Profile]:
     """Dedup key for OAuth Profiles: re-importing or re-running
     `add-account` for an already-added account must update its credential
-    rather than create a duplicate row. `kind` scopes the match to one
-    connector, for an identity namespace that is not shared with the others."""
-    return next((p for p in load_pool().profiles
-                 if p.account_uuid == account_uuid and (kind is None or p.kind == kind)), None)
+    rather than create a duplicate row. Scoped by kind, so one kind's login
+    never overwrites another kind's Profile that stores the same id."""
+    return next((p for p in load_pool().profiles if p.account_uuid == account_uuid and p.kind == kind), None)
 
 
 def update_credential(profile_id: str, credential: str, *, refresh_token: Optional[str] = None,
@@ -364,7 +363,7 @@ def upsert_oauth_profile(*, name: str, account_uuid: str, credential: str, plan:
 
     Returns (profile, reused). reused=True means an existing Profile was
     refreshed in place, not that anything new was added."""
-    existing = find_by_account_uuid(account_uuid)
+    existing = find_by_account_uuid(account_uuid, kind="oauth")
     if existing is not None:
         update_credential(existing.id, credential, refresh_token=refresh_token, expires_at=expires_at)
         changes = {k: v for k, v in {"plan": plan, "claude_config_dir": claude_config_dir}.items() if v is not None}
@@ -384,23 +383,35 @@ def upsert_oauth_profile(*, name: str, account_uuid: str, credential: str, plan:
 def upsert_codex_profile(*, name: str, account_id: str, encoded_credential: str,
                           plan: Optional[str] = None, codex_home: Optional[str] = None) -> tuple[Profile, bool]:
     """The codex-kind analogue of upsert_oauth_profile(): same
-    create-or-refresh-in-place shape, with the OpenAI account_id as the
-    dedup key. Profile.account_uuid doubles as a generic upstream-account
-    identity slot — despite the name, find_by_account_uuid() is a plain
-    equality match with no kind-specific meaning.
+    create-or-refresh-in-place shape, matched among ChatGPT-subscription
+    Profiles only, by workspace AND user (openai_credential.subscription_key):
+    every member of one workspace shares its account_id. Profile.account_uuid
+    holds that match key; the ChatGPT-Account-ID header still comes from the
+    credential's own account_id.
 
     encoded_credential must already be openai_credential.encode()'s output;
     this function stores it as-is rather than building the blob."""
-    existing = find_by_account_uuid(account_id)
+    cred = openai_credential.decode(encoded_credential)
+    key = openai_credential.subscription_key(account_id, cred.id_token)
+    subscriptions = [p for p in load_pool().profiles if p.kind == "codex" and p.auth_mode == "chatgpt_subscription"]
+    existing = next((p for p in subscriptions if p.account_uuid == key), None)
+    if existing is None and key != account_id:
+        # A row saved before the user was part of the key holds the bare
+        # workspace id: it may be a teammate's, so reuse it only when it
+        # provably belongs to this user.
+        existing = next((p for p in subscriptions
+                         if p.account_uuid == account_id and _same_chatgpt_user(p, cred)), None)
     if existing is not None:
         update_credential_raw(existing.id, encoded_credential)
         changes = {k: v for k, v in {"plan": plan, "codex_home": codex_home}.items() if v is not None}
         updated = update_profile(existing.id, **changes) if changes else existing
+        if updated.account_uuid != key:
+            updated = _set_account_uuid(existing.id, key)
         _retire_replaced_login_dirs(existing, updated)
         return updated, True
 
     profile = create_profile(name=name, kind="codex", credential=encoded_credential,
-                              auth_mode="chatgpt_subscription", account_uuid=account_id,
+                              auth_mode="chatgpt_subscription", account_uuid=key,
                               plan=plan, codex_home=codex_home, credential_already_encoded=True)
     return profile, False
 
@@ -408,9 +419,8 @@ def upsert_codex_profile(*, name: str, account_id: str, encoded_credential: str,
 def upsert_grok_profile(*, name: str, user_id: str, encoded_credential: str,
                         plan: Optional[str] = None) -> tuple[Profile, bool]:
     """The grok-kind analogue of upsert_codex_profile(), deduped on the xAI
-    user id. Unlike the other two it matches only Profiles of kind grok, so
-    an identifier that happens to equal a Claude or ChatGPT account id can
-    never make a re-login overwrite that account's credential."""
+    user id scoped to kind grok, so an identifier that happens to equal a
+    Claude or ChatGPT account id can never overwrite that account's credential."""
     existing = find_by_account_uuid(user_id, kind="grok")
     if existing is not None:
         update_credential_raw(existing.id, encoded_credential)
@@ -421,6 +431,34 @@ def upsert_grok_profile(*, name: str, user_id: str, encoded_credential: str,
                              auth_mode="grok_subscription", account_uuid=user_id,
                              plan=plan, credential_already_encoded=True)
     return profile, False
+
+
+def _same_chatgpt_user(p: Profile, cred: openai_credential.StoredOpenAICredential) -> bool:
+    """Whether a legacy workspace-keyed row is this login's user: by the user
+    id in its stored id_token, else by email (stored claim or the default
+    name add-codex-account gave it)."""
+    try:
+        stored = openai_credential.decode(secret_store.get_token(p.id))
+    except Exception:  # noqa: BLE001 - unreadable means uncorroborated, so a new row
+        return False
+    stored_token = stored.id_token or ""
+    new_token = cred.id_token or ""
+    stored_user = openai_credential.chatgpt_user_id(stored_token)
+    if stored_user:
+        return stored_user == openai_credential.chatgpt_user_id(new_token)
+    email = (openai_credential.chatgpt_email(new_token) or "").lower()
+    return bool(email) and email in ((openai_credential.chatgpt_email(stored_token) or "").lower(), p.name.lower())
+
+
+def _set_account_uuid(profile_id: str, account_uuid: str) -> Profile:
+    """Not an update_profile() field: the match key is set by a login, never
+    edited from the Dashboard."""
+    with CONFIG_LOCK:
+        pool = load_pool()
+        updated = replace(pool.get(profile_id), account_uuid=account_uuid)
+        pool.profiles = [updated if p.id == profile_id else p for p in pool.profiles]
+        save_pool(pool)
+    return updated
 
 
 def _claim_forced_subagents(others: list[Profile], claimant: Profile) -> tuple[list[Profile], list[Profile]]:

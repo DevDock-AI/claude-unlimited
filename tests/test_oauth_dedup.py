@@ -82,10 +82,11 @@ def test_upsert_oauth_profile_keeps_existing_plan_when_none_given(env):
 
 def test_find_by_account_uuid(env):
     profile_repo.create_profile(name="X", kind="oauth", credential="tok-original-long", account_uuid="uuid-1")
-    found = profile_repo.find_by_account_uuid("uuid-1")
+    found = profile_repo.find_by_account_uuid("uuid-1", kind="oauth")
     assert found is not None
     assert found.name == "X"
-    assert profile_repo.find_by_account_uuid("uuid-missing") is None
+    assert profile_repo.find_by_account_uuid("uuid-missing", kind="oauth") is None
+    assert profile_repo.find_by_account_uuid("uuid-1", kind="codex") is None
 
 
 def test_update_credential_replaces_keychain_token_only(env):
@@ -93,7 +94,7 @@ def test_update_credential_replaces_keychain_token_only(env):
     profile_repo.update_credential(p.id, "tok-refreshed-long")
     assert env.get_token(p.id) == "tok-refreshed-long"
     # metadata (name, priority, etc.) is untouched
-    reloaded = profile_repo.find_by_account_uuid("uuid-1")
+    reloaded = profile_repo.find_by_account_uuid("uuid-1", kind="oauth")
     assert reloaded.id == p.id
     assert reloaded.name == "X"
 
@@ -131,12 +132,12 @@ def test_update_credential_stamps_credential_updated_at(env):
     assert p.credential_updated_at is None
 
     profile_repo.update_credential(p.id, "tok-refreshed-long")
-    reloaded = profile_repo.find_by_account_uuid("uuid-1")
+    reloaded = profile_repo.find_by_account_uuid("uuid-1", kind="oauth")
     assert reloaded.credential_updated_at is not None
 
     first_stamp = reloaded.credential_updated_at
     profile_repo.update_credential(p.id, "tok-refreshed-again-long")
-    reloaded_again = profile_repo.find_by_account_uuid("uuid-1")
+    reloaded_again = profile_repo.find_by_account_uuid("uuid-1", kind="oauth")
     assert reloaded_again.credential_updated_at != first_stamp  # each refresh bumps it
 
 

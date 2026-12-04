@@ -49,17 +49,28 @@ from .router import (
     observe,
     record_credits,
     recover_expired_cooldowns,
+    week_blocked,
 )
 from .upstream import UpstreamResponse
 from .upstream import send as real_send
 
 MAX_ROTATION_ATTEMPTS = 4  # minimum bound; larger configured pools get one pass
+# A network error before any response is retried once on the same Profile
+# after this pause, before the Profile is cooled down.
+NETWORK_RETRY_DELAY_SECONDS = 0.25
+# A transient network error with no Retry-After on the last Profile that can
+# serve cools it down only this long, so the pool does not refuse everything.
+LAST_PROFILE_NETWORK_COOLDOWN_SECONDS = 5.0
 
 # How long an idle branch keeps its account pin. A pin is only a routing
 # preference, so outliving Anthropic's prompt cache costs nothing; expiring too
 # eagerly would scatter a slow-but-live branch across accounts. Evicted lazily
 # at request boundaries (no background task), like session_tokens' prune-on-touch.
 BRANCH_PIN_TTL_SECONDS = 3600.0
+# What the Dashboard calls a live agent: one that sent a request this recently.
+# Much shorter than the pin TTL, which exists for prompt-cache routing and would
+# keep a finished subagent counted for an hour.
+LIVE_AGENT_WINDOW_SECONDS = 300.0
 # Hard ceiling so a long-lived daemon can't accumulate pins without bound;
 # oldest-touched is evicted first.
 BRANCH_PIN_CAP = 512
@@ -802,6 +813,9 @@ class Gateway:
         # and fire a notification. Cleared the moment any Profile can serve
         # again (see _note_capacity_back).
         self._exhaustion_announced = False
+        # Profile id -> why it was last made unavailable: "overloaded" (an
+        # upstream 503/529) or "network". Decides the no-eligible error type.
+        self._unavailable_cause: dict[str, str] = {}
         # Profile ids with a request genuinely in flight right now — a
         # request is only ever added here once it's actually being served
         # (transport call started) and removed once that Profile's response
@@ -987,7 +1001,7 @@ class Gateway:
                 restored_state = restored.pop("state", state)
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
-                    automatic=p.automatic, kind=p.kind,
+                    automatic=p.automatic, kind=p.kind, plan=p.plan,
                     state=restored_state,
                     credential_seen=p.credential_updated_at,
                     may_spend_credits=_may_spend_credits(p, pool.settings),
@@ -996,6 +1010,11 @@ class Gateway:
                     leave_on_fable_limit=_leave_on_fable_limit(p, pool.settings),
                     **restored,
                 )
+                # A restored spent week is still spent: without this the card
+                # read "healthy" and rotation retried it into another 429.
+                if restored_state == ProfileState.ELIGIBLE and week_blocked(self._runtime[p.id], now_utc):
+                    restored_state = ProfileState.EXHAUSTED
+                    self._runtime[p.id] = _replace_runtime(self._runtime[p.id], state=restored_state)
                 state = restored_state
                 # A Profile this Gateway has just seen for the first time may
                 # already be near its real expiry (e.g. right after a restart).
@@ -1083,6 +1102,10 @@ class Gateway:
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, state=new_state,
+                    # Configuration, re-read every tick: a plan found or changed
+                    # by a later profile read must reach the router, and a
+                    # rebuild that forgot it would drop it a second later.
+                    plan=p.plan,
                     last_usage_percent=rt.last_usage_percent, cooldown_until=rt.cooldown_until,
                     resets_at=rt.resets_at,
                     last_usage_percent_7d=rt.last_usage_percent_7d, resets_at_7d=rt.resets_at_7d,
@@ -1311,9 +1334,13 @@ class Gateway:
                     wait = int((resets_at - datetime.now(timezone.utc)).total_seconds())
                     if wait > 0:
                         error_headers["retry-after"] = str(wait)
+                if exhausted:
+                    return GatewayResult(status=503, headers=error_headers, body_chunks=None, profile_id=None,
+                                          error="all_profiles_exhausted",
+                                          error_detail=_exhaustion_message(resets_at))
+                error, detail = self._no_eligible_cause(snapshot)
                 return GatewayResult(status=503, headers=error_headers, body_chunks=None, profile_id=None,
-                                      error=("all_profiles_exhausted" if exhausted else "no_eligible_profile"),
-                                      error_detail=_exhaustion_message(resets_at) if exhausted else None)
+                                      error=error, error_detail=detail)
 
             profile = pool.get(decision.profile_id)
             attempted.add(profile.id)
@@ -1350,7 +1377,7 @@ class Gateway:
                 # reason. ProviderUnavailable cools it down for a bounded
                 # time and lets it come back on its own.
                 with self._lock:
-                    self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                    self._observe_network_failure(profile.id, now)
                 continue
 
             # Compact before the kind branch: oauth, api and codex all send the
@@ -1442,7 +1469,16 @@ class Gateway:
                 self._in_flight_since.setdefault(profile.id, time.monotonic())
 
             try:
-                resp: UpstreamResponse = self._transport(upstream_req)
+                try:
+                    resp: UpstreamResponse = self._transport(upstream_req)
+                except TimeoutError:
+                    raise  # a timeout already waited its full length: do not double it
+                except (OSError, http.client.HTTPException):
+                    # Nothing reached the client yet, so one immediate retry
+                    # on the same Profile is safe, and absorbs a dropped
+                    # keep-alive connection or a one-off DNS/TLS hiccup.
+                    time.sleep(NETWORK_RETRY_DELAY_SECONDS)
+                    resp = self._transport(upstream_req)
             except (OSError, http.client.HTTPException):
                 # http.client.HTTPException is NOT an OSError, so catching
                 # only OSError missed a whole real class of transport failure:
@@ -1467,7 +1503,7 @@ class Gateway:
                 # was out of quota.
                 with self._lock:
                     self._mark_profile_idle(profile.id)
-                    self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                    self._observe_network_failure(profile.id, now)
                 if forced_profile_id is not None:
                     # No other Profile to fall back to when pinned — fail
                     # the request clearly instead of a pointless immediate
@@ -1506,7 +1542,7 @@ class Gateway:
                     resp.connection.close()
                     with self._lock:
                         self._mark_profile_idle(profile.id)
-                        self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                        self._observe_network_failure(profile.id, now)
                     if forced_profile_id is not None:
                         activity.record("error", f"{profile.name} — could not reach upstream",
                                         meta="pinned profile, error body disconnected")
@@ -1556,7 +1592,7 @@ class Gateway:
                     resp.connection.close()
                     with self._lock:
                         self._mark_profile_idle(profile.id)
-                        self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                        self._observe_network_failure(profile.id, now)
                     if forced_profile_id is not None:
                         activity.record("error", f"{profile.name} — could not reach upstream",
                                          meta="pinned profile, not rotating")
@@ -1578,6 +1614,8 @@ class Gateway:
             old_state = old_rt.state if old_rt is not None else None
             with self._lock:
                 self._observe(profile.id, observation, now)
+                if isinstance(observation, ProviderUnavailable):
+                    self._unavailable_cause[profile.id] = "overloaded"
             self._maybe_request_usage_recheck(profile.id, observation)
             new_rt = self._runtime.get(profile.id)
             self._persist()
@@ -1886,7 +1924,7 @@ class Gateway:
         except openai_bridge.OpenAIBridgeError as exc:
             with self._lock:  # same atomicity reasoning as the Anthropic path
                 self._mark_profile_idle(profile.id)
-                self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                self._observe_network_failure(profile.id, now)
             if forced_profile_id is not None:
                 activity.record("error", f"{profile.name} — could not reach {provider}",
                                  meta=f"pinned profile, not rotating ({exc})")
@@ -2163,7 +2201,7 @@ class Gateway:
                 cred = openai_credential.decode(secret_store.get_token(profile.id))
             except Exception:
                 with self._lock:   # a locked keystore is transient, not this account's quota
-                    self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                    self._observe_network_failure(profile.id, now)
                 if forced_profile_id is not None:
                     return self._codex_cli_unavailable(pool, snapshot, "forced_profile_credential_unreadable",
                                                        forced_profile_id)
@@ -2202,7 +2240,7 @@ class Gateway:
                     conn.close()
                 with self._lock:
                     self._mark_profile_idle(profile.id)
-                    self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                    self._observe_network_failure(profile.id, now)
                 activity.record("error", f"codex CLI: {profile.name} — could not reach OpenAI", meta=str(exc)[:200])
                 if forced_profile_id is not None:
                     # 400, not 503: codex retries any 5xx ~30 times in 24s,
@@ -3638,11 +3676,19 @@ class Gateway:
             return any(pin.distributed and pin.last_touch > cutoff for pin in self._branch_pins.values())
 
     def live_agent_counts(self) -> dict:
-        """Live branch pins per Profile id, for the Dashboard: how many agents
-        (main agents and subagents) each account is serving right now. Needed
-        because branch-routed traffic never moves current_profile_id."""
+        """Agents (main agents and subagents) per Profile id that sent a request
+        in the last LIVE_AGENT_WINDOW_SECONDS, for the Dashboard. Needed because
+        branch-routed traffic never moves current_profile_id. Routing keeps the
+        longer pin TTL (`_branch_counts`); this is display only.
+        shortcut: an agent idle over the window drops off the count while still
+        pinned, upgrade if a long silent tool call shows up as a flicker."""
+        cutoff = _pin_clock() - LIVE_AGENT_WINDOW_SECONDS
+        counts: dict = {}
         with self._lock:
-            return self._branch_counts()
+            for pin in self._branch_pins.values():
+                if pin.last_touch > cutoff:
+                    counts[pin.profile_id] = counts.get(pin.profile_id, 0) + 1
+        return counts
 
     def agents_on_account_seconds(self) -> dict:
         """Profile id -> seconds since the longest-serving live agent was
@@ -3839,7 +3885,7 @@ class Gateway:
                 # unconditional recovery one.
                 rt = ProfileRuntime(profile_id=p.id, priority=p.priority,
                                     switch_threshold=p.switch_threshold, automatic=p.automatic,
-                                    kind=p.kind, state=ProfileState.ELIGIBLE)
+                                    kind=p.kind, plan=p.plan, state=ProfileState.ELIGIBLE)
             if rt.state == ProfileState.DISABLED or not p.enabled:
                 continue
             recovered = None
@@ -3883,6 +3929,34 @@ class Gateway:
                                 current_profile_id=self._current_profile_id)
         updated = record_credits(snapshot, profile_id, credits.has_credits, credits.balance)
         self._runtime = {rt.profile_id: rt for rt in updated.profiles}
+
+    def _no_eligible_cause(self, snapshot) -> tuple:
+        """(error code, message) when no Profile can serve and quota is not
+        the reason: says whether the provider was overloaded (the only case
+        reported as overloaded_error) or unreachable."""
+        causes = {self._unavailable_cause.get(rt.profile_id) for rt in snapshot.profiles
+                  if rt.state == ProfileState.COOLDOWN and not rt.budget_unavailable}
+        if "overloaded" in causes:
+            return "upstream_overloaded", ("[claude-unlimited] The provider answered overloaded (HTTP 503/529) "
+                                           "on every account that could serve; retrying shortly should work.")
+        if "network" in causes:
+            return "upstream_unreachable", ("[claude-unlimited] Could not reach the provider from any account "
+                                            "(network error). Check your connection; the request can be "
+                                            "retried in a few seconds.")
+        return "no_eligible_profile", None
+
+    def _observe_network_failure(self, profile_id: str, now: datetime) -> None:
+        """A transient failure reaching this Profile's upstream (network,
+        a cut-off body, a locked keystore). Cooled down as ProviderUnavailable,
+        except that the last Profile able to serve gets only a few seconds:
+        cooling it for the usual escalating time would make the pool refuse
+        every request over one dropped connection. Caller holds the lock."""
+        others = any(rt.profile_id != profile_id and rt.automatic
+                     and rt.state in (ProfileState.ELIGIBLE, ProfileState.DRAINING)
+                     for rt in self._runtime.values())
+        retry_after = None if others else LAST_PROFILE_NETWORK_COOLDOWN_SECONDS
+        self._observe(profile_id, ProviderUnavailable(retry_after_seconds=retry_after), now)
+        self._unavailable_cause[profile_id] = "network"
 
     def _observe(self, profile_id: str, observation, now: datetime) -> None:
         snapshot = PoolSnapshot(profiles=list(self._runtime.values()), current_profile_id=self._current_profile_id)
