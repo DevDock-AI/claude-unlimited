@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import config
+from . import config, grok_backend, grok_observation, responses_backend
 
 ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20"
@@ -52,6 +52,7 @@ CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 
 PROVIDER_ANTHROPIC = "anthropic"
 PROVIDER_OPENAI = "openai"
+PROVIDER_XAI = "xai"
 
 BASE_INTERVAL_SECONDS = 300.0
 JITTER_SECONDS = 300.0              # so each account is read every 5-10 minutes
@@ -90,8 +91,9 @@ def provider_for(profile) -> Optional[str]:
     without spending quota: API-key Profiles have no subscription windows."""
     if profile.kind == "oauth":
         return PROVIDER_ANTHROPIC
-    if profile.kind == "codex" and profile.auth_mode != "api_key":
-        return PROVIDER_OPENAI
+    backend = responses_backend.for_profile(profile)
+    if backend is not None and profile.auth_mode != "api_key":
+        return backend.usage_provider
     return None
 
 
@@ -103,6 +105,9 @@ class ProbeResult:
     # Per-model windows. Headers cannot express these, so they ride beside
     # them. None when the source has none.
     model_windows: Optional[tuple] = None
+    # Why a read gave nothing, as one line for Activity and Fetch info. Names
+    # only: an HTTP status and key names, never a value from the response.
+    note: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +178,26 @@ def fetch_codex_usage(credential) -> ProbeResult:
         return ProbeResult(status=status, retry_after=retry_after)
     return ProbeResult(status=200, headers=codex_usage_headers(body),
                        model_windows=codex_model_windows(body))
+
+
+def fetch_grok_usage(credential) -> ProbeResult:
+    """GET <grok base>/billing?format=credits, the read-only call the `grok`
+    CLI makes for its own usage display. Goes through the same `_get` seam as
+    the other providers, so a test injects a fake and nothing here touches the
+    network. A 200 whose body is unreadable is reported as readable-but-empty
+    (headers None), which the Scheduler counts as a failed read."""
+    status, retry_after, body = _get(f"{grok_backend.BASE_URL}/billing?format=credits", {
+        "Authorization": f"Bearer {credential.access_token}",
+        "x-grok-client-version": grok_backend.GROK_CLI_VERSION,
+        "User-Agent": grok_backend.user_agent(),
+        "Accept": "application/json",
+    })
+    if status != 200:
+        return ProbeResult(status=status, retry_after=retry_after,
+                           note=f"billing read: HTTP {status}" if status else "billing read: no response from xAI")
+    headers = grok_observation.usage_headers(body)
+    problem = None if headers else grok_observation.billing_problem(body)
+    return ProbeResult(status=200, headers=headers, note=f"billing read: HTTP 200, {problem}" if problem else None)
 
 
 # ---- response -> the headers the existing classifiers read ------------------

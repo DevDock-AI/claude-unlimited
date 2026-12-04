@@ -25,12 +25,11 @@ from dataclasses import dataclass, replace
 from typing import Iterator, Optional
 from urllib.parse import urlsplit
 
-from . import activity, codex_state, openai_credential, openai_login, refresh_backoff
+from . import activity, codex_state, openai_credential, openai_login, refresh_backoff, responses_backend
 from . import openai_translate
 from .upstream import _connect as upstream_connect
 from .openai_translate import user_turn_index
 from .config import Profile
-from .openai_models import fallback_models, map_model
 from . import wire_formats
 
 CHATGPT_BACKEND_URL = "https://chatgpt.com/backend-api/codex/responses"
@@ -65,6 +64,7 @@ class OpenAIBridgeResult:
     status: int
     headers: dict[str, str]
     body_chunks: Iterator[bytes]
+    error_text: Optional[str] = None   # an error response's body, for the kinds that classify on it (grok)
 
 
 def _uuid7() -> str:
@@ -155,7 +155,7 @@ def _installation_id() -> str:
 # daemon lifetime, not one on every request. Deliberately not persisted: a
 # model that comes back, or an account that gains access to one, should be
 # retried after a restart rather than written off permanently.
-_MODEL_SUBSTITUTIONS: dict[str, str] = {}
+_MODEL_SUBSTITUTIONS: dict[tuple[Optional[str], str], str] = {}
 _MODEL_SUBSTITUTION_LOCK = threading.Lock()
 
 # Matched against the error body, not the status code: the backend answers 400
@@ -234,20 +234,20 @@ def forget_model_substitutions() -> None:
         _EFFORT_SUBSTITUTIONS.clear()
 
 
-def _substitute_model(model: str) -> str:
+def _substitute_model(host: Optional[str], model: str) -> str:
     with _MODEL_SUBSTITUTION_LOCK:
         seen = set()
-        while model in _MODEL_SUBSTITUTIONS and model not in seen:
+        while (host, model) in _MODEL_SUBSTITUTIONS and model not in seen:
             seen.add(model)
-            model = _MODEL_SUBSTITUTIONS[model]
+            model = _MODEL_SUBSTITUTIONS[host, model]
         return model
 
 
-def _remember_substitution(rejected: str, accepted: str) -> None:
+def _remember_substitution(host: Optional[str], rejected: str, accepted: str) -> None:
     if rejected == accepted:
         return
     with _MODEL_SUBSTITUTION_LOCK:
-        _MODEL_SUBSTITUTIONS[rejected] = accepted
+        _MODEL_SUBSTITUTIONS[host, rejected] = accepted
 
 
 def _build_headers(cred: openai_credential.StoredOpenAICredential, *, is_subscription: bool,
@@ -300,9 +300,10 @@ def _refresh_if_needed(profile: Profile, cred: openai_credential.StoredOpenAICre
     has no refresh_token or expiry to check. A failure is a silent no-op:
     the request goes out with whatever credential is on hand, and a 401 from
     the request itself is what drives AUTH_INVALID."""
-    if not cred.refresh_token or not openai_credential.is_expiring_soon(cred.access_token):
+    if not cred.refresh_token or not openai_credential.is_expiring_soon(
+            cred.access_token, fallback_expires_at=cred.expires_at):
         return cred
-    return refresh_now(profile.id, cred, profile_name=profile.name) or cred
+    return refresh_now(profile.id, cred, profile_name=profile.name, kind=profile.kind) or cred
 
 
 def refresh_attempt_due(profile_id: str) -> bool:
@@ -365,8 +366,10 @@ def refresh_now(profile_id: str,
                 cred: openai_credential.StoredOpenAICredential,
                 *, cooldown: Optional[float] = None,
                 profile_name: Optional[str] = None,
+                kind: str = "codex",
                 ) -> Optional[openai_credential.StoredOpenAICredential]:
-    """The ONE place that calls openai_login.refresh_access_token.
+    """The ONE place that refreshes a Responses-API login (the backend
+    registered for `kind` says how; Codex via openai_login.refresh_access_token).
 
     Shared by _refresh_if_needed (the per-request path, for whichever Profile
     was just chosen) and gateway.py's sync-driven recovery (which covers idle
@@ -407,7 +410,7 @@ def refresh_now(profile_id: str,
         _refresh_in_progress.add(profile_id)
 
     try:
-        refreshed = openai_login.refresh_access_token(cred.refresh_token)
+        refreshed = responses_backend.get(kind).refresh(cred)
     except openai_login.OpenAILoginError as exc:
         # A 429 is a rate limit, not a dead refresh_token, and backs off far
         # longer than the normal cooldown; anything else escalates on its own.
@@ -432,7 +435,7 @@ def refresh_now(profile_id: str,
                 notifications.notify_if_enabled(
                     "needs_attention", "Claude Unlimited",
                     f"{profile_name or profile_id}: renewing its sign-in was refused — "
-                    "run `claude-unlimited add-codex-account` again.",
+                    f"run `claude-unlimited {responses_backend.get(kind).login_command}` again.",
                     load_pool().settings)
             except Exception:
                 pass   # a notification must never break a refresh path
@@ -451,6 +454,8 @@ def refresh_now(profile_id: str,
         refresh_token=refreshed.refresh_token or cred.refresh_token,
         account_id=cred.account_id,
         id_token=refreshed.id_token or cred.id_token,
+        client_id=cred.client_id,
+        expires_at=time.time() + refreshed.expires_in if refreshed.expires_in else None,
     )
     try:
         from . import profiles as profile_repo
@@ -483,6 +488,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     except (json.JSONDecodeError, KeyError) as exc:
         raise OpenAIBridgeError(f"Stored codex credential is malformed: {exc}") from exc
 
+    backend = responses_backend.for_profile(profile)
+    if backend is None:
+        raise OpenAIBridgeError(f"Profile kind {profile.kind!r} is not served by the Responses bridge.")
     is_subscription = profile.auth_mode != "api_key"
     if is_subscription:
         cred = _refresh_if_needed(profile, cred)
@@ -492,7 +500,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     except json.JSONDecodeError as exc:
         raise OpenAIBridgeError(f"Request body was not valid JSON: {exc}") from exc
 
-    target = map_model(
+    target = backend.map_model(
         anthropic_body.get("model"),
         override_model=profile.codex_model,
         override_reasoning_effort=profile.codex_reasoning_effort,
@@ -500,34 +508,30 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     )
     fmt = wire_formats.get(getattr(profile, "wire_format", None))
     if is_subscription:
-        url = CHATGPT_BACKEND_URL
+        url = backend.subscription_url
     else:
-        base = (profile.base_url or "https://api.openai.com/v1").rstrip("/")
+        base = (profile.base_url or backend.api_base_url).rstrip("/")
         url = f"{base}{fmt.endpoint_path}"
     parts = urlsplit(url)
     if parts.scheme != "https":
-        # Codex profiles are https-only (plain http is an API-profile feature
-        # for local servers); profiles.py refuses this on save, and this
-        # catches a config edited by hand.
-        raise OpenAIBridgeError(f"Refusing to send a Codex request over {parts.scheme or 'no scheme'}: "
-                                "the Base URL must start with https://.")
+        # Responses-API profiles are https-only (plain http is an API-profile
+        # feature for local servers); profiles.py refuses this on save, and
+        # this catches a config edited by hand.
+        raise OpenAIBridgeError(f"Refusing to send a {backend.kind.capitalize()} request over "
+                                f"{parts.scheme or 'no scheme'}: the Base URL must start with https://.")
 
     # Start from whatever this backend last accepted in place of the mapped
     # model, then walk the ladder if that is rejected too. A Profile override
     # is honoured as the first candidate but is not the only one: a pinned
     # model that gets retired should degrade to a working one rather than take
     # the Profile down with it.
-    # Gated with the ladder, not before it: the memo is a process-global dict
-    # keyed by model name alone, so a substitution learned against the Codex
-    # backend would otherwise be applied to a same-named model on a completely
-    # different server.
-    first_choice = _substitute_model(target.model) if fmt.uses_model_ladder else target.model
+    first_choice = _substitute_model(parts.hostname, target.model) if fmt.uses_model_ladder else target.model
     candidates = [first_choice]
     if fmt.uses_model_ladder:
         # Scoped to formats served by the Codex backend, whose lineup the
         # ladder describes. A local server serves arbitrary model names, so
         # substituting a Codex model for a rejected one would be nonsense.
-        candidates += [m for m in fallback_models(first_choice) if m not in candidates]
+        candidates += [m for m in backend.fallback_models(first_choice) if m not in candidates]
 
     # Only agent turns (requests offering tools) belong to the conversation.
     # Claude Code's side calls — the auto-mode safety classifier, titles —
@@ -567,7 +571,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         payload = json.dumps(fmt.to_provider(
             anthropic_body, attempt_target, reasoning_lookup=lookup,
             prompt_cache_key=ids.prompt_cache_key if ids else None)).encode("utf-8")
-        headers = _build_headers(cred, is_subscription=is_subscription, ids=ids, turn_state=turn_token)
+        headers = backend.build_headers(cred, is_subscription=is_subscription, ids=ids,
+                                        turn_state=turn_token, turn_index=turn)
         headers["Content-Length"] = str(len(payload))
 
         try:
@@ -579,7 +584,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             raise OpenAIBridgeError(f"Could not reach {parts.hostname}: {exc}") from exc
 
         if resp.status < 400:
-            _remember_substitution(target.model, model)
+            _remember_substitution(parts.hostname, target.model, model)
             served_model = model
             break
 
@@ -625,7 +630,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             message = raw.decode("utf-8", errors="replace")[:2000]
             yield json.dumps({"type": "error", "error": {"type": "api_error", "message": message}}).encode("utf-8")
 
-        return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks())
+        return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks(),
+                                  error_text=text)
 
     assert resp is not None and conn is not None  # candidates is never empty
     response_headers = dict(resp.getheaders())

@@ -36,7 +36,8 @@ from . import hud as hud_installer
 from . import i18n
 from . import updater
 from . import profiles as profile_repo
-from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, ensure_app_dir, load_pool
+from . import responses_backend
+from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
 # The escalation ladder for stopping a process. SIGKILL is Unix-only — even
@@ -157,6 +158,10 @@ def doctor() -> int:
         state = "on" if pool.settings.codex_cli_serving else "off (Settings → Routing → Codex CLI)"
         found = "codex found on PATH" if shutil.which("codex") else "codex NOT found on PATH"
         print(f"Codex CLI serving: {state} — {found}")
+    if pool.settings.grok_cli_serving or shutil.which("grok"):
+        state = "on" if pool.settings.grok_cli_serving else "off (Settings → Routing → Grok CLI)"
+        found = "grok found on PATH" if shutil.which("grok") else "grok NOT found on PATH"
+        print(f"Grok CLI serving: {state} — {found}")
 
     if hud_installer.is_supported():
         # Also the least surprising place to repair it: someone running
@@ -492,6 +497,26 @@ _MIXED_MODEL_LABELS = {
 }
 
 
+_GROK_MODEL_LABELS = {
+    "FABLE": ("Fable 5.2 | Grok 4.7", "Served by Grok · reasoning: xhigh"),
+    "OPUS": ("Opus 5.5 | Grok 4.7", "Served by Grok · reasoning: high"),
+    "SONNET": ("Sonnet 5.5 | Grok 4.7", "Served by Grok · reasoning: medium"),
+    "HAIKU": ("Haiku 5.5 | Grok 4.7 Build Fast", "Served by Grok · reasoning: low"),
+}
+_GROK_MIXED_LABELS = {
+    tier: (name, desc.replace("Served by Grok", "Whichever account is active · Grok"))
+    for tier, (name, desc) in _GROK_MODEL_LABELS.items()
+}
+
+# kind -> (labels when pinned to it, labels on a rotated mixed pool, the word
+# the description leads with). A kind not listed (oauth, api) keeps Claude Code's
+# own native labels.
+_PICKER_LABELS = {
+    "codex": (_CODEX_MODEL_LABELS, _MIXED_MODEL_LABELS, "Codex"),
+    "grok": (_GROK_MODEL_LABELS, _GROK_MIXED_LABELS, "Grok"),
+}
+
+
 def _fetch_parity_labels(host: str, port: int, token: str, timeout: float = 2.0) -> dict:
     """`{claude_id: (name, effort)}` from the daemon's own parity list.
 
@@ -549,17 +574,19 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
     The env mechanism has only four tier slots (FABLE/OPUS/SONNET/HAIKU); a
     parity list with extra rows advertises them via /v1/models but Claude
     Code's picker can relabel at most these four — see the README note."""
-    kind = getattr(forced_profile, "kind", None)
     if forced_profile is not None:
-        labels = _CODEX_MODEL_LABELS if kind == "codex" else None
-        codex_pinned = kind == "codex"
+        kind = getattr(forced_profile, "kind", None)
     else:
-        has_codex = any(getattr(p, "kind", None) == "codex" for p in (enabled_profiles or []))
-        # An all-Claude pool never mislabels anything; leave it native.
-        labels = _MIXED_MODEL_LABELS if has_codex else None
-        codex_pinned = False
-    if labels is None:
+        kinds = {getattr(p, "kind", None) for p in (enabled_profiles or [])}
+        # An all-Claude pool never mislabels anything; leave it native. With
+        # both providers in the pool, Codex's names are the ones shown.
+        kind = "codex" if "codex" in kinds else "grok" if "grok" in kinds else None
+    entry = _PICKER_LABELS.get(kind)
+    if entry is None:
         return
+    codex_pinned = forced_profile is not None   # (the name predates Grok: "pinned to one provider")
+    pinned_labels, mixed_labels, provider_word = entry
+    labels = pinned_labels if codex_pinned else mixed_labels
 
     live = _fetch_parity_labels(host, port, token) if (host and port and token) else {}
     fable_id = _newest_fable_id()
@@ -572,7 +599,8 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
         if match is not None:
             name, effort = match
             name = _relead_newer_tier(live, tier_id, _MODEL_TIER_FAMILY[tier], name)
-            lead = "Served by Codex" if codex_pinned else "Whichever account is active · Codex"
+            lead = (f"Served by {provider_word}" if codex_pinned
+                    else f"Whichever account is active · {provider_word}")
             description = f"{lead} · reasoning: {effort}" if effort else lead
         elif live:
             # Fetch succeeded but the user's parity list has no row for this
@@ -1062,11 +1090,11 @@ def _codex_guard_lines(pool, enabled_profiles, forced_profile) -> list:
     codex = codex_profiles_in_route(enabled_profiles, forced_profile)
     if not codex:
         return []
-    from . import openai_models
-    parity = getattr(getattr(pool, "settings", None), "model_parity", None)
+    settings = getattr(pool, "settings", None)
     lines = []
     for p in codex:
-        summary = openai_models.codex_profile_windows(p, parity)
+        backend = responses_backend.for_profile(p)
+        summary = backend.profile_windows(p, responses_backend.parity_for(backend, settings))
         assumed = " (window assumed — not in gpt_windows.py)" if summary["assumed"] else ""
         lines.append(f"  {p.name}: up to ~{summary['budget'] // 1000}K estimated tokens per turn on "
                      f"{'/'.join(summary['models'])}{assumed}; longer turns go to a Claude account, "
@@ -1746,6 +1774,82 @@ def codex(port: int, codex_args: list[str], profile_arg: Optional[str] = None) -
     return 0  # unreachable: execvp replaces this process on success
 
 
+def grok(port: int, grok_args: list[str], profile_arg: Optional[str] = None) -> int:
+    """Launch the real `grok` CLI served from the pool's Grok accounts.
+
+    Everything is per invocation, in this process's environment (see
+    grok_cli.launch_env): an app-owned GROK_HOME (never the user's ~/.grok),
+    the chat proxy pointed at the daemon, and a token command that prints the
+    local credential. Plain `grok` keeps using the user's own login."""
+    from . import config as config_module
+    from . import grok_cli
+
+    if not shutil.which("grok"):
+        print(f"The Grok CLI (`grok`) was not found on PATH. {GROK_INSTALL_HINT}", file=sys.stderr)
+        return 1
+    ensure_app_dir()
+    pool = load_pool()
+    if not pool.settings.grok_cli_serving:
+        print("Serving the grok CLI is turned off. Turn it on in the Dashboard under "
+              "Settings → Routing → Grok CLI — read the note there about xAI's terms first.", file=sys.stderr)
+        return 1
+    candidates = [p for p in pool.enabled_profiles() if p.kind == "grok" and p.auth_mode == "grok_subscription"]
+    if not candidates:
+        print("No enabled Grok-subscription account in the pool. Add one with "
+              "`claude-unlimited add-grok-account`, or enable one in the Dashboard.", file=sys.stderr)
+        return 1
+    if not _ensure_daemon(port):
+        return 1
+
+    forced_profile = None
+    if profile_arg:
+        forced_profile = _match_profile(candidates, profile_arg)
+        if forced_profile is None:
+            print(f"No enabled Grok account matches --profile {profile_arg!r}.", file=sys.stderr)
+            print("Available: " + ", ".join(p.name for p in candidates), file=sys.stderr)
+            return 1
+    elif len(candidates) > 1 and sys.stdin.isatty():
+        try:
+            forced_profile = _prompt_profile_choice(candidates)
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.", file=sys.stderr)
+            return 1
+
+    try:
+        token = (_fetch_session_token(LOOPBACK_HOST, port, forced_profile.id) if forced_profile is not None
+                 else _fetch_placeholder_token(LOOPBACK_HOST, port))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as exc:
+        print(f"Could not fetch the local credential from the daemon: {exc}", file=sys.stderr)
+        return 1
+
+    home = grok_cli.home_dir(config_module.APP_DIR)
+    grok_cli.seed_home(home)
+    os.environ.update(grok_cli.launch_env(port, home, token))
+    where = f"pinned to {forced_profile.name}" if forced_profile is not None else "rotating Grok accounts"
+    print(f"Routing grok through Claude Unlimited at {LOOPBACK_HOST}:{port}, {where} — launching grok…\n")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    argv = ["grok", *grok_args]
+    if os.name == "nt":
+        return _run_tool(argv).returncode  # see code(): no real exec on Windows
+    os.execvp(_resolve_launcher("grok"), argv)
+    return 0  # unreachable: execvp replaces this process on success
+
+
+def grok_token() -> int:
+    """`claude-unlimited grok-token`: what the launched grok runs to get its
+    token (GROK_AUTH_PROVIDER_COMMAND). Prints the local credential `grok`
+    put in the environment; never a real xAI credential."""
+    from . import grok_cli
+
+    token = os.environ.get(grok_cli.TOKEN_ENV, "")
+    if not token:
+        print("This command is run by `claude-unlimited grok`; start grok with that.", file=sys.stderr)
+        return 1
+    print(token)
+    return 0
+
+
 def install(port: int) -> int:
     _banner()
 
@@ -2028,6 +2132,69 @@ def add_codex_account() -> int:
     return 0
 
 
+GROK_INSTALL_HINT = "Install Grok Build first (https://x.ai/cli), then run this command again."
+
+
+def add_grok_account(device_auth: bool = False) -> int:
+    """`claude-unlimited add-grok-account`: logs into a Grok (SuperGrok /
+    Grok Build) subscription via `grok login`, under a throwaway GROK_HOME so
+    it never touches the `~/.grok` login on this machine.
+
+    Mirrors add_codex_account(): one interactive step, then the credential is
+    moved into secret_store (openai_credential's shape) and the plaintext
+    auth.json goes with the whole directory, which is removed on every exit,
+    success or not. The daemon never shells out to `grok` again: requests and
+    refreshes use grok_backend.py's direct HTTPS calls."""
+    _banner()
+    if not shutil.which("grok"):
+        print(f"The Grok CLI (`grok`) was not found on PATH. {GROK_INSTALL_HINT}", file=sys.stderr)
+        return 1
+
+    GROK_ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+    home = GROK_ACCOUNTS_DIR / secrets.token_hex(8)
+    home.mkdir()
+    try:
+        home.chmod(0o700)
+    except OSError:
+        pass
+    try:
+        return _add_grok_account_in(home, device_auth)
+    finally:
+        _discard_login_dir(home)   # also the plaintext auth.json `grok login` wrote
+
+
+def _add_grok_account_in(home: Path, device_auth: bool) -> int:
+    from . import grok_backend, openai_credential
+
+    print("Signing in to the Grok account you want to add — this uses an isolated GROK_HOME, so it")
+    print("will NOT affect the `grok` login in ~/.grok.\n")
+    login_proc = _run_tool(["grok", "login", "--device-auth" if device_auth else "--oauth"],
+                           env={**os.environ, "GROK_HOME": str(home)})
+    if login_proc.returncode != 0:
+        print("\n`grok login` did not complete successfully.", file=sys.stderr)
+        return 1
+
+    try:
+        login = grok_backend.read_login(home / "auth.json")
+    except grok_backend.GrokAuthError as exc:
+        print(f"Logged in, but could not read the new account's credentials: {exc}", file=sys.stderr)
+        return 1
+
+    encoded = openai_credential.encode(grok_backend.credential_from_login(login))
+    try:
+        profile, reused = profile_repo.upsert_grok_profile(
+            name=login.email or "Grok account", user_id=login.user_id, encoded_credential=encoded)
+    except (profile_repo.ValidationError, profile_repo.ProfileRepositoryError) as exc:
+        print(f"Logged in, but could not save the profile: {exc}", file=sys.stderr)
+        return 1
+
+    if not reused:
+        _prime_via_daemon(profile.id)
+    print(f"\n{'Refreshed existing profile' if reused else 'Added profile'}: {profile.name}")
+    print("\nManage priority, threshold, and everything else for it from the Dashboard.")
+    return 0
+
+
 def _drop_plaintext_login(config_dir: Path, filename: str) -> None:
     """Deletes the plaintext token file a login tool wrote, once its contents
     are in the OS keystore.
@@ -2072,7 +2239,7 @@ def _prime_via_daemon(profile_id: str, port: int = DEFAULT_PORT, timeout: float 
         if not token:
             return
         req = urllib.request.Request(
-            f"http://{LOOPBACK_HOST}:{port}/api/profiles/{profile_id}/test",
+            f"http://{LOOPBACK_HOST}:{port}/api/profiles/{profile_id}/refresh",
             data=b"{}", method="POST",
             headers={"Content-Type": "application/json", "X-CSRF-Token": token},
         )
@@ -2242,6 +2409,10 @@ def main(argv=None) -> int:
     sub.add_parser("add-account", aliases=["ac"],
                     help="log into a Claude account via an isolated Claude Code session "
                          "(doesn't affect other logged-in accounts) and add it as a Profile")
+    grok_acct = sub.add_parser("add-grok-account", help="log into a Grok (xAI SuperGrok) subscription via an "
+                                                        "isolated `grok login` and add it as a grok-kind Profile")
+    grok_acct.add_argument("--device-auth", action="store_true",
+                           help="sign in with a device code instead of opening a browser")
     sub.add_parser("add-codex-account", aliases=["aca"],
                     help="log into a ChatGPT/Codex subscription via an isolated "
                          "session and add it as a codex-kind Profile")
@@ -2274,6 +2445,12 @@ def main(argv=None) -> int:
     codex_p.add_argument("--profile", metavar="NAME_OR_ID", default=None,
                          help="pin this codex session to one ChatGPT account by name or id")
     # Like `code`: unrecognised arguments go to codex untouched (parse_known_args).
+    grok_p = sub.add_parser("grok", help="launch the `grok` CLI served from the pool's Grok accounts "
+                                         "(turn it on in Settings first)")
+    grok_p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    grok_p.add_argument("--profile", metavar="NAME_OR_ID", default=None,
+                        help="pin this grok session to one Grok account by name or id")
+    sub.add_parser("grok-token", help=argparse.SUPPRESS)   # run by the launched grok, not by a person
     install_p = sub.add_parser("install", help="register the daemon to start automatically on login")
     install_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("uninstall", help="stop the daemon from starting automatically on login")
@@ -2299,6 +2476,8 @@ def main(argv=None) -> int:
         return doctor()
     if args.cmd in ("add-account", "ac"):
         return add_account()
+    if args.cmd == "add-grok-account":
+        return add_grok_account(device_auth=args.device_auth)
     if args.cmd in ("add-codex-account", "aca"):
         return add_codex_account()
     if args.cmd == "reauth":
@@ -2307,6 +2486,10 @@ def main(argv=None) -> int:
         return code(args.port, unknown, profile_arg=args.profile, distribute=args.distribute)
     if args.cmd == "codex":
         return codex(args.port, unknown, profile_arg=args.profile)
+    if args.cmd == "grok":
+        return grok(args.port, unknown, profile_arg=args.profile)
+    if args.cmd == "grok-token":
+        return grok_token()
     if args.cmd == "desktop":
         return desktop_revert() if args.revert else desktop(args.port)
     if args.cmd == "install":

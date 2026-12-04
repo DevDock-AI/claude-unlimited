@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, net_scope, oauth_credential, openai_credential, secret_store
+from . import activity, connectors, grok_models, net_scope, oauth_credential, openai_credential, secret_store
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -48,12 +48,19 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
         raise ValidationError("Profile name is too long (max 80 characters).")
     if kind not in _VALID_KINDS:
         raise ValidationError(f"Unknown Profile kind {kind!r}; must be one of {_VALID_KINDS}.")
-    if kind in ("api", "codex") and auth_mode not in _VALID_AUTH_MODES:
+    if connectors.get(kind).auth_modes and auth_mode not in _VALID_AUTH_MODES:
         raise ValidationError(f"Unknown auth_mode {auth_mode!r}; must be one of {_VALID_AUTH_MODES}.")
     if base_url:
         _validate_base_url(base_url, kind)
     if tag_color is not None and tag_color not in _TAG_COLORS:
         raise ValidationError(f"Unknown tag_color; must be one of {_TAG_COLORS}.")
+
+
+def _validate_effort_for_kind(kind: str, effort: Optional[str]) -> None:
+    """Grok takes fewer effort tiers than the shared validator allows (no
+    `none`, no `max`); a Profile that pinned one would 400 on every request."""
+    if kind == "grok" and effort is not None and effort not in grok_models.EFFORTS:
+        raise ValidationError(f"The reasoning effort of a Grok profile must be one of {list(grok_models.EFFORTS)}.")
 
 
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
@@ -247,6 +254,7 @@ def create_profile(
 ) -> Profile:
     _validate(name, kind, base_url, auth_mode, tag_color)
     codex_reasoning_effort = upgrade_reasoning_effort(codex_reasoning_effort)
+    _validate_effort_for_kind(kind, codex_reasoning_effort)
     # Same reachable-from-HTTP surface as update_profile: POST /api/profiles
     # hands this a decoded JSON body. `priority` is excluded because None is
     # legitimate here and means "compute the next free slot" just below.
@@ -408,6 +416,23 @@ def upsert_codex_profile(*, name: str, account_id: str, encoded_credential: str,
     return profile, False
 
 
+def upsert_grok_profile(*, name: str, user_id: str, encoded_credential: str,
+                        plan: Optional[str] = None) -> tuple[Profile, bool]:
+    """The grok-kind analogue of upsert_codex_profile(), deduped on the xAI
+    user id scoped to kind grok, so an identifier that happens to equal a
+    Claude or ChatGPT account id can never overwrite that account's credential."""
+    existing = find_by_account_uuid(user_id, kind="grok")
+    if existing is not None:
+        update_credential_raw(existing.id, encoded_credential)
+        if plan is not None and plan != existing.plan:
+            return update_profile(existing.id, plan=plan), True
+        return existing, True
+    profile = create_profile(name=name, kind="grok", credential=encoded_credential,
+                             auth_mode="grok_subscription", account_uuid=user_id,
+                             plan=plan, credential_already_encoded=True)
+    return profile, False
+
+
 def _same_chatgpt_user(p: Profile, cred: openai_credential.StoredOpenAICredential) -> bool:
     """Whether a legacy workspace-keyed row is this login's user: by the user
     id in its stored id_token, else by email (stored claim or the default
@@ -486,6 +511,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
 
         updated = replace(existing, **changes)
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
+        _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
         released: list[Profile] = []
         if updated.forced_for_subagents:
             others, released = _claim_forced_subagents(

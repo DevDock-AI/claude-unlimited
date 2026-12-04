@@ -51,6 +51,8 @@ from . import connection_test
 from . import context_window
 from . import daemon_installer
 from . import export_import
+from . import grok_cli
+from . import grok_models
 from . import hud
 from . import i18n
 from . import model_catalogue
@@ -58,6 +60,7 @@ from . import notifications
 from . import openai_models
 from . import openai_observation
 from . import placeholder_token
+from . import responses_backend
 from . import pricing
 from . import profiles as profile_repo
 from . import project_attribution
@@ -257,7 +260,7 @@ def _window_label_for_display(p, runtime, label_attr: str, resets_attr: str):
     if runtime is None:
         return None
     recorded = getattr(runtime, label_attr, None)
-    if recorded or p.kind != "codex":
+    if recorded or responses_backend.for_profile(p) is None:
         return recorded
     return openai_observation.label_from_reset_distance(
         getattr(runtime, resets_attr, None), datetime.now(timezone.utc))
@@ -309,7 +312,8 @@ def _context_1m_preview(pool) -> dict:
     if codex:
         entries = []
         for p in codex:
-            summary = openai_models.codex_profile_windows(p, pool.settings.model_parity)
+            backend = responses_backend.for_profile(p)
+            summary = backend.profile_windows(p, responses_backend.parity_for(backend, pool.settings))
             entries.append({"id": p.id, "name": p.name, **summary})
         preview["guard"] = {"profiles": entries, "assumed": any(e["assumed"] for e in entries)}
     return preview
@@ -514,6 +518,10 @@ _FORCED_PROFILE_ERROR_MESSAGES = {
 
 def _is_codex_cli_path(path: str) -> bool:
     return path == codex_cli.BASE_PATH or path.startswith(codex_cli.BASE_PATH + "/")
+
+
+def _is_grok_cli_path(path: str) -> bool:
+    return path == grok_cli.BASE_PATH or path.startswith(grok_cli.BASE_PATH + "/")
 
 
 def _wants_event_stream(method: str, path: str, body: bytes) -> bool:
@@ -811,6 +819,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api/grok/model-map":
+            # The Grok counterpart of /api/codex/model-map: the saved rows (the
+            # defaults when unset), what a Reset would restore, and the
+            # dropdown contents, so the page never carries its own copy.
+            self._send_json(200, {
+                "mapping": grok_models.automatic_mapping(load_pool().settings.grok_model_parity),
+                "selectable_models": grok_models.selectable_models(),
+                "claude_selectable_models": openai_models.selectable_claude_models(),
+                "reasoning_efforts": list(grok_models.EFFORTS),
+                "defaults": grok_models.default_parity_rows(),
+            })
+            return
+
         if path == "/api/branch-pins":
             # Which agent sits on which account. gateway already keeps this as
             # a read-only view (TTL-filtered); it had no consumer until now, so
@@ -1059,6 +1080,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         if _is_codex_cli_path(path):
             self._handle_codex_cli_request("GET", path)
             return
+        if _is_grok_cli_path(path):
+            self._handle_grok_cli_request("GET", path)
+            return
         if not path.startswith("/api/"):
             self._handle_proxy_request("GET", path)
             return
@@ -1077,6 +1101,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # Never falls through to the Claude Code path below: an OpenAI
             # body sent there would be relayed to whichever account is current.
             self._handle_codex_cli_request("POST", path)
+            return
+        if _is_grok_cli_path(path):
+            self._handle_grok_cli_request("POST", path)
             return
         if not path.startswith("/api/"):
             self._handle_proxy_request("POST", path)
@@ -1407,9 +1434,17 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # Synchronous, unlike the one on profile creation: this one was
                 # asked for, so the caller waits and gets the refreshed Profile
                 # back rather than having to guess when it landed.
-                result = connection_test.test_connection(
-                    profile_id, credential=_resolved_credential(profile))
-                _record_ping(profile, result)
+                if _reads_usage_instead_of_pinging(profile):
+                    connection_test.throttle(profile_id)
+                    probe = _probe_usage(profile)
+                    if probe.status is None:
+                        raise connection_test.ConnectionTestError("Could not reach xAI — network error.")
+                    result = {"ok": probe.status == 200 and bool(probe.headers), "status": probe.status,
+                              "message": probe.note}
+                else:
+                    result = connection_test.test_connection(
+                        profile_id, credential=_resolved_credential(profile))
+                    _record_ping(profile, result)
                 # Report what actually happened. Announcing "fetched" after a
                 # 401 told people the account was fine while the Dashboard
                 # showed nothing new — the two together read as a broken
@@ -1419,7 +1454,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                                      meta=f"status={result.get('status')}")
                 else:
                     activity.record("error", f"Couldn't fetch info for {profile.name}",
-                                     meta=f"status={result.get('status')}")
+                                     meta=result.get("message") or f"status={result.get('status')}")
             except connection_test.ConnectionTestThrottled as exc:
                 self._send_json(429, {"error": "throttled", "message": str(exc),
                                        "retry_after_seconds": exc.retry_after_seconds})
@@ -1591,12 +1626,12 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
         self._write_proxy_result(serve())
 
-    def _handle_codex_cli_request(self, method: str, path: str) -> None:
-        """The official `codex` CLI, served from the pool (codex_cli.py).
-        Same local credential as Claude Code — `claude-unlimited codex` passes
-        the placeholder (or a `--profile` session token) as codex's provider
-        key — but errors go back in OpenAI's shape, which is what codex reads."""
-        _note_user_activity()
+    def _read_cli_request(self, tool: str):
+        """What `codex` and `grok` requests have in common: the local
+        credential (the placeholder, or a `--profile` session token) and the
+        body, with the same oversize guard as the proxy path. Returns
+        (grant, body), or None after answering the request itself. Errors go
+        back in OpenAI's shape, which both CLIs read."""
         auth = self.headers.get("Authorization", "")
         presented = auth[len("Bearer "):] if auth.startswith("Bearer ") else auth
         if placeholder_token.matches(presented):
@@ -1605,20 +1640,31 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             grant = session_tokens.resolve_grant(presented)
             if grant.forced_profile_id is None and not grant.distribute:
                 self._send_raw_json(401, codex_cli.error_body(
-                    "Invalid local credential — start codex with `claude-unlimited codex`.",
+                    f"Invalid local credential — start {tool} with `claude-unlimited {tool}`.",
                     error_type="invalid_api_key"))
-                return
+                return None
         length = int(self.headers.get("Content-Length", 0) or 0)
         if length > MAX_REQUEST_BYTES:
-            # Same guard as the proxy path: never buffer it, drain it so codex
-            # sees the answer, and answer 413 (codex retries any 5xx).
+            # Same guard as the proxy path: never buffer it, drain it so the
+            # CLI sees the answer, and answer 413 (both retry any 5xx).
             self._discard_body(length)
-            activity.record("error", "codex CLI: request too large — rejected", meta=f"{length:,} bytes")
+            activity.record("error", f"{tool} CLI: request too large — rejected", meta=f"{length:,} bytes")
             self._send_raw_json(REQUEST_TOO_LARGE_STATUS, codex_cli.error_body(
                 f"The request body is {length:,} bytes; the limit is {MAX_REQUEST_BYTES:,}.",
                 error_type="request_too_large"))
+            return None
+        return grant, (self.rfile.read(length) if length > 0 else b"")
+
+    def _handle_codex_cli_request(self, method: str, path: str) -> None:
+        """The official `codex` CLI, served from the pool (codex_cli.py).
+        Same local credential as Claude Code — `claude-unlimited codex` passes
+        the placeholder (or a `--profile` session token) as codex's provider
+        key — but errors go back in OpenAI's shape, which is what codex reads."""
+        _note_user_activity()
+        request = self._read_cli_request("codex")
+        if request is None:
             return
-        body = self.rfile.read(length) if length > 0 else b""
+        grant, body = request
         if method == "GET" and path.rstrip("/") == codex_cli.MODELS_PATH:
             self._write_proxy_result(_gateway.handle_codex_cli_models(
                 {k: v for k, v in self.headers.items()}, urlparse(self.path).query,
@@ -1631,6 +1677,18 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         inbound_headers = {k: v for k, v in self.headers.items()}
         self._write_proxy_result(_gateway.handle_codex_cli(inbound_headers, body,
                                                            forced_profile_id=grant.forced_profile_id))
+
+    def _handle_grok_cli_request(self, method: str, path: str) -> None:
+        """The official `grok` CLI, served from the pool (grok_cli.py): the
+        paths it calls on xAI's chat proxy, relayed with the credential swapped."""
+        _note_user_activity()
+        request = self._read_cli_request("grok")
+        if request is None:
+            return
+        grant, body = request
+        self._write_proxy_result(_gateway.handle_grok_cli(
+            method, path, urlparse(self.path).query, {k: v for k, v in self.headers.items()}, body,
+            forced_profile_id=grant.forced_profile_id))
 
     def _write_proxy_result(self, result) -> None:
         """The ordinary response: whatever the gateway decided, as-is."""
@@ -1761,7 +1819,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 s = update_settings(**body)
-                if "model_parity" in body:
+                if "model_parity" in body or "grok_model_parity" in body:
                     from . import openai_bridge
                     openai_bridge.forget_model_substitutions()
                 self._send_json(200, {"settings": asdict(s)})
@@ -1960,7 +2018,7 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
 
     now = datetime.now(timezone.utc)
     try:
-        if profile.kind == "codex":
+        if responses_backend.for_profile(profile) is not None:
             observation = openai_observation.classify(status, _filter_openai_headers(headers), now)
             # The plan a codex credential's JWT claims can disagree with what
             # the backend reports; the header is the authority.
@@ -1994,6 +2052,8 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
             from dataclasses import replace as _replace_snapshot
             observation = _replace_snapshot(observation, model_windows=tuple(model_windows))
 
+        if profile.id not in _gateway._runtime:
+            _gateway.runtime_snapshot()   # a Profile added since the last sync: observe() would drop the reading
         with _gateway._lock:
             _gateway._observe(profile.id, observation, now)
         _gateway._persist()
@@ -2017,12 +2077,21 @@ def _prime_profile(profile_id: str) -> None:
         profile = next((p for p in profile_repo.list_profiles() if p.id == profile_id), None)
         if profile is None or not profile.enabled:
             return
+        if _reads_usage_instead_of_pinging(profile):
+            _probe_usage(profile)
+            return
         result = connection_test.test_connection(
             profile_id, credential=_resolved_credential(profile))
     except Exception:  # noqa: BLE001 - priming is best-effort by design
         return
 
     _record_ping(profile, result)
+
+
+def _reads_usage_instead_of_pinging(profile) -> bool:
+    """A Grok subscription's /responses reply carries no usage and no tier, so
+    a ping tells the Dashboard nothing; its read-only billing read carries both."""
+    return usage_probe.provider_for(profile) == usage_probe.PROVIDER_XAI
 
 
 def _prime_profile_async(profile_id: str) -> None:
@@ -2186,7 +2255,7 @@ def _usage_probe_candidates(pool) -> list:
     return candidates
 
 
-def _probe_usage(profile) -> None:
+def _probe_usage(profile) -> "usage_probe.ProbeResult":
     provider = usage_probe.provider_for(profile)
     try:
         stored = profile_repo.secret_store.get_token(profile.id)
@@ -2196,16 +2265,27 @@ def _probe_usage(profile) -> None:
             result = usage_probe.fetch_anthropic_usage(_gateway._maybe_refresh_credential(profile, stored))
         else:
             from . import openai_bridge, openai_credential
+            fetch = {usage_probe.PROVIDER_OPENAI: usage_probe.fetch_codex_usage,
+                     usage_probe.PROVIDER_XAI: usage_probe.fetch_grok_usage}.get(provider)
+            if fetch is None:
+                raise RuntimeError(f"no usage reader for provider {provider!r}")   # counted as a failed read
             credential = openai_bridge._refresh_if_needed(profile, openai_credential.decode(stored))
-            result = usage_probe.fetch_codex_usage(credential)
-    except Exception:  # noqa: BLE001 - counted as a failure, with backoff
-        result = usage_probe.ProbeResult(status=None)
+            result = fetch(credential)
+    except Exception as exc:  # noqa: BLE001 - counted as a failure, with backoff
+        result = usage_probe.ProbeResult(status=None, note=f"usage read failed before any request: {type(exc).__name__}")
     message = _usage_probe.record(profile.id, provider, result)
+    if result.note and not result.headers:
+        activity.record("error", f"{profile.name} — usage read returned nothing", meta=result.note)
     if result.status == 200 and result.headers:
         _record_ping(profile, {"status": 200, "headers": result.headers},
                      model_windows=result.model_windows)
+        # A read that only carried the tier is still a read: without this the
+        # next tick, 30s on, would read again (only a percent marks it otherwise).
+        with _gateway._lock:
+            _gateway._usage_observed_at[profile.id] = time.time()
     if message:
         activity.record("error", f"{profile.name} — usage check paused", meta=message)
+    return result
 
 
 # The plan backfill's one network call; the suite refuses it by default.

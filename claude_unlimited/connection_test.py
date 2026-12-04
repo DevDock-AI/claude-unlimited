@@ -16,7 +16,7 @@ import uuid
 from typing import Optional
 from urllib.parse import urlsplit
 
-from . import oauth_credential, proxy, secret_store, upstream
+from . import oauth_credential, proxy, responses_backend, secret_store, upstream
 from .config import load_pool
 
 TEST_MODEL = "claude-haiku-4-5-20251001"
@@ -54,17 +54,23 @@ class ConnectionTestThrottled(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
+def throttle(profile_id: str) -> None:
+    """Claims this Profile's test slot, or raises ConnectionTestThrottled. Also
+    used by a Fetch info that reads usage instead of sending a test request."""
+    now = time.monotonic()
+    last = _last_test_at.get(profile_id)
+    if last is not None and now - last < MIN_TEST_INTERVAL_SECONDS:
+        raise ConnectionTestThrottled(MIN_TEST_INTERVAL_SECONDS - (now - last))
+    _last_test_at[profile_id] = now
+
+
 def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
     """`credential`, when given, is an already-resolved bare access token —
     the caller refreshed it through the Gateway, which owns the one shared
     per-Profile refresh backoff clock. Without it this falls back to decoding
     whatever is stored, which is correct but cannot refresh an expired token.
     """
-    now = time.monotonic()
-    last = _last_test_at.get(profile_id)
-    if last is not None and now - last < MIN_TEST_INTERVAL_SECONDS:
-        raise ConnectionTestThrottled(MIN_TEST_INTERVAL_SECONDS - (now - last))
-    _last_test_at[profile_id] = now
+    throttle(profile_id)
 
     pool = load_pool()
     profile = pool.get(profile_id)
@@ -76,9 +82,10 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
     except Exception as exc:  # noqa: BLE001 - surface any backend failure uniformly
         raise ConnectionTestError("Could not read the stored credential from Keychain.", str(exc)) from exc
 
-    if profile.kind == "codex":
+    backend = responses_backend.for_profile(profile)
+    if backend is not None:
         # openai_bridge.run() decodes and refreshes its own credential shape.
-        return _test_codex_connection(profile, stored)
+        return _test_responses_connection(profile, stored, backend, pool.settings)
 
     if credential is None:
         # An oauth Profile with a refresh_token stores a JSON blob, not a bare
@@ -147,8 +154,8 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
             "headers": dict(resp.headers)}
 
 
-def _test_codex_connection(profile, credential: str) -> dict:
-    """A codex-kind Profile has no Anthropic-compatible upstream to build a
+def _test_responses_connection(profile, credential: str, backend, settings) -> dict:
+    """A Responses-API Profile (codex, grok) has no Anthropic-compatible upstream to build a
     proxy.UpstreamRequest for. openai_bridge.run() owns its own HTTP call
     and response translation, so this bypasses proxy.py and upstream.py."""
     from . import openai_bridge
@@ -161,10 +168,12 @@ def _test_codex_connection(profile, credential: str) -> dict:
 
     started = time.monotonic()
     try:
-        result = openai_bridge.run(profile, credential, body, timeout=TEST_TIMEOUT_SECONDS)
+        result = openai_bridge.run(profile, credential, body, timeout=TEST_TIMEOUT_SECONDS,
+                                   parity=responses_backend.parity_for(backend, settings))
         raw = b"".join(result.body_chunks)
     except openai_bridge.OpenAIBridgeError as exc:
-        raise ConnectionTestError("Could not reach OpenAI — network error.", str(exc)) from exc
+        raise ConnectionTestError(f"Could not reach {backend.provider} — network error.",
+                                  str(exc)) from exc
     elapsed_ms = round((time.monotonic() - started) * 1000)
 
     if result.status == 200:

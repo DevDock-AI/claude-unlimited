@@ -168,7 +168,7 @@ def test_codex_gets_it_through_the_same_body_it_translates():
 def test_speech_is_applied_before_the_kind_branch():
     import inspect
     src = inspect.getsource(Gateway.handle)
-    assert src.index("_speech_apply(") < src.index('if profile.kind == "codex"')
+    assert src.index("_speech_apply(") < src.index('if responses_backend.for_profile(profile) is not None')
 
 
 def test_the_level_is_recorded_on_the_usage_row():
@@ -246,7 +246,8 @@ def test_every_setting_survives_a_save_and_load(pool_env):
                    "distribute_sessions_default": True, "keep_usage_fresh": False,
                    "model_parity": {"rows": []}, "eco_tier": "light", "speech_level": "ultra",
                    "codex_spend_credits": True, "return_to_preferred": True, "codex_cli_serving": True,
-                   "fable_limit_all_profiles": True, "context_1m": "prefer_200k"}
+                   "fable_limit_all_profiles": True, "context_1m": "prefer_200k",
+                   "grok_model_parity": [{"claude_model": "claude-opus-5-5"}], "grok_cli_serving": True}
     assert set(non_default) == {f.name for f in fields(Settings)}, "add the new field to this test"
     save_pool(Pool(profiles=[], settings=Settings(**non_default)))
     loaded = load_pool().settings

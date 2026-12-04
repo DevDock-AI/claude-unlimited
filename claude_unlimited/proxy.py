@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
 
-from . import observation
+from . import observation, responses_backend
 from .config import Profile
 
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -47,7 +47,7 @@ ANTHROPIC_VERSION_HEADER = "anthropic-version"
 # its own 413, which is relayed. The reverse (cap below the real limit) is
 # what kills sessions, so round up.
 MESSAGES_MAX_REQUEST_BYTES = 32 * 1024 * 1024
-CODEX_MAX_REQUEST_BYTES = 50 * 1024 * 1024
+CODEX_MAX_REQUEST_BYTES = responses_backend.RESPONSES_MAX_REQUEST_BYTES
 # Above this the daemon will not even buffer a body (Content-Length is
 # refused up front, before a Profile is chosen): 256 MB is Anthropic's largest
 # endpoint (the Batch API), so nothing a Profile could take is larger. It is
@@ -77,7 +77,8 @@ class RequestTooLarge(ValueError):
 
 def max_request_bytes(profile: Profile) -> int:
     """The largest request body this Profile's upstream accepts."""
-    return CODEX_MAX_REQUEST_BYTES if profile.kind == "codex" else MESSAGES_MAX_REQUEST_BYTES
+    backend = responses_backend.for_profile(profile)
+    return backend.max_request_bytes if backend else MESSAGES_MAX_REQUEST_BYTES
 
 
 def check_request_size(profile: Profile, body: bytes) -> None:

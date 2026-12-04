@@ -236,6 +236,10 @@ function refreshCodexSelectOptions() {
     const el = document.getElementById(id);
     if (el && el._cuRenderValue) { el._cuOptions = CODEX_REASONING_OPTIONS(); el._cuRenderValue(); }
   });
+  const grokModel = document.getElementById('pd_grok_model');
+  if (grokModel && grokModel._cuRenderValue) { grokModel._cuOptions = GROK_MODEL_OPTIONS(); grokModel._cuRenderValue(); }
+  const grokEffort = document.getElementById('pd_grok_reasoning');
+  if (grokEffort && grokEffort._cuRenderValue) { grokEffort._cuOptions = GROK_REASONING_OPTIONS(); grokEffort._cuRenderValue(); }
 }
 
 async function api(path, opts = {}) {
@@ -834,7 +838,7 @@ function renderStatsRank(rows, { valueOf, metaOf }) {
 
 // One colour per provider kind, from the theme tokens — the same mapping the
 // dock uses, so a Codex line is teal in both places.
-const STATS_KIND_COLOR = { codex: 'var(--codex)', oauth: 'var(--accent)', api: 'var(--text-dim)', other: 'var(--warn)' };
+const STATS_KIND_COLOR = { codex: 'var(--codex)', grok: 'var(--grok)', oauth: 'var(--accent)', api: 'var(--text-dim)', other: 'var(--warn)' };
 
 // The chart is drawn by a small vendored chart library (served from /vendor). Hand-rolled
 // SVG got us a shape but no cursor, no hit-testing and no per-point readout;
@@ -961,12 +965,12 @@ function statsCssVar(name) {
 /// CSS var() string means nothing.
 /// "oauth" is our internal kind, not a product. Users see Claude / Codex / API.
 function kindLabel(kind) {
-  const names = { oauth: 'Claude', codex: 'Codex', api: 'API', other: 'Other' };
+  const names = { oauth: 'Claude', codex: 'Codex', grok: 'Grok', api: 'API', other: 'Other' };
   return names[kind] || (kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : '');
 }
 
 function statsKindColor(kind) {
-  const map = { codex: '--codex', oauth: '--accent', api: '--text-dim' };
+  const map = { codex: '--codex', grok: '--grok', oauth: '--accent', api: '--text-dim' };
   return statsCssVar(map[kind] || '--warn');
 }
 
@@ -1244,9 +1248,13 @@ const API_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 // without it.
 const CODEX_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>';
 
+// GROK: a plain ring-and-slash mark, not a vendor logo.
+const GROK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8 16 16 8"/></svg>';
+
 function kindIcon(p) {
   if (p.kind === 'oauth') return OAUTH_ICON;
   if (p.kind === 'codex') return CODEX_ICON;
+  if (p.kind === 'grok') return GROK_ICON;
   return API_ICON;
 }
 
@@ -1308,6 +1316,12 @@ function liveAgentsPill(p) {
 }
 
 function planBadge(p) {
+  if (p.kind === 'grok') {
+    // p.plan is xAI's own tier name ("SuperGrok Lite"), shown as reported; an
+    // api_key Profile has no subscription tier.
+    const grokLabel = p.auth_mode === 'api_key' ? t('profiles.kind_codex_api_key_badge') : (p.plan || t('profiles.kind_grok_badge'));
+    return `<span class="plan-badge grok">${GROK_ICON}<span>${esc(grokLabel)}</span></span>`;
+  }
   if (p.kind === 'codex') {
     // An api_key codex Profile is a raw OpenAI API key — there's no ChatGPT
     // plan tier to show for it at all, so it gets its own label instead of
@@ -1623,6 +1637,7 @@ function renderProfileCard(p) {
   // like oauth.
   const kindLabel = p.kind === 'oauth' ? '' :
     p.kind === 'codex' ? (p.auth_mode === 'api_key' ? esc(p.base_url || 'api.openai.com') : '') :
+    p.kind === 'grok' ? (p.auth_mode === 'api_key' ? esc(p.base_url || 'api.x.ai') : '') :
     esc(p.base_url || 'api.anthropic.com');
 
   const has5h = p.usage_5h_percent !== null && p.usage_5h_percent !== undefined;
@@ -1659,7 +1674,7 @@ function renderProfileCard(p) {
   return `
     <div class="p-card ${isActive ? 'active-card' : ''}${tagClass}" data-id="${esc(p.id)}"${tagStyle}>
       <div class="p-top">
-        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}">${kindIcon(p)}</div>
+        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}">${kindIcon(p)}</div>
         <span class="p-name">${esc(p.name)}</span>
         ${planBadge(p)}${tokenExpiryTag(p)}${subagentTag(p)}${fableLeaveTag(p)}${loadSharePill(p)}${liveAgentsPill(p)}
         ${p.in_use_now ? `<span class="used-now-pill"><span class="used-now-dot"></span>${esc(t('profiles.used_now_tag'))}</span>` : ''}
@@ -1739,6 +1754,11 @@ let _profileStatusFilter = 'all';
 let _profileSort = 'priority';
 
 function oauthKindLabel(p) {
+  if (p.kind === 'grok') {
+    return p.auth_mode === 'api_key'
+      ? `${t('profiles.kind_grok_api')} · ${esc(p.base_url || 'api.x.ai')}`
+      : t('profiles.kind_grok_subscription');
+  }
   if (p.kind === 'codex') {
     return p.auth_mode === 'chatgpt_subscription'
       ? t('profiles.kind_codex_chatgpt')
@@ -1803,7 +1823,7 @@ function renderProfileTableRow(p) {
         <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>
       </div>
       <div class="row-name-cell">
-        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}">${kindIcon(p)}</div>
+        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}">${kindIcon(p)}</div>
         <div class="row-name-text">
           <div class="p-name">${esc(p.name)} ${planBadge(p)}${tokenExpiryTag(p)}${subagentTag(p)}${fableLeaveTag(p)}${loadSharePill(p)}${liveAgentsPill(p)}${p.in_use_now ? `<span class="used-now-pill"><span class="used-now-dot"></span>${esc(t('profiles.used_now_tag'))}</span>` : ''}${creditsPill(p)}${paymentRequiredBadge(p)}</div>
           <div class="p-kind">${kindLabel}</div>${modelUsageChips(p)}
@@ -2172,6 +2192,7 @@ function openProfileDetailModal(profileId) {
   pdIcon.innerHTML = kindIcon(p);
   pdIcon.classList.toggle('has-tag', !!p.tag_color);
   pdIcon.classList.toggle('kind-codex', p.kind === 'codex');
+  pdIcon.classList.toggle('kind-grok', p.kind === 'grok');
   pdIcon.style.setProperty('--tag-color', p.tag_color || '');
   document.getElementById('pd_name').firstChild.textContent = p.name + ' ';
   document.getElementById('pd_name_input').value = p.name;
@@ -2194,6 +2215,7 @@ function openProfileDetailModal(profileId) {
   // only), a read-only codex_home, and the model/reasoning-effort overrides.
   const isApi = p.kind === 'api';
   const isCodex = p.kind === 'codex';
+  const isGrok = p.kind === 'grok';
   const codexIsApiKey = isCodex && p.auth_mode === 'api_key';
   document.getElementById('pd_api_fields').style.display = isApi ? '' : 'none';
   document.getElementById('pd_base_url_input').value = p.base_url || '';
@@ -2219,6 +2241,19 @@ function openProfileDetailModal(profileId) {
     const reasoningSelect = document.getElementById('pd_codex_reasoning');
     reasoningSelect.dataset.value = p.codex_reasoning_effort || '';
     reasoningSelect._cuRenderValue();
+  }
+
+  // A grok Profile keeps its overrides in the same codex_model /
+  // codex_reasoning_effort fields; only the option lists differ.
+  document.getElementById('pd_grok_fields').style.display = isGrok ? '' : 'none';
+  if (isGrok) {
+    const grokModelSelect = document.getElementById('pd_grok_model');
+    grokModelSelect.dataset.value = p.codex_model || '';
+    grokModelSelect._cuRenderValue();
+    updateCodexModelHelp('pd', 'grok');
+    const grokEffortSelect = document.getElementById('pd_grok_reasoning');
+    grokEffortSelect.dataset.value = p.codex_reasoning_effort || '';
+    grokEffortSelect._cuRenderValue();
   }
 
   document.getElementById('pd_bars').style.display = isApi ? 'none' : '';
@@ -2318,6 +2353,10 @@ async function saveProfileDetail() {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
     payload.codex_reasoning_effort = document.getElementById('pd_codex_reasoning').dataset.value || null;
     if (codexIsApiKey) payload.base_url = document.getElementById('pd_codex_base_url_input').value.trim() || null;
+  }
+  if (p.kind === 'grok') {
+    payload.codex_model = document.getElementById('pd_grok_model').dataset.value || null;
+    payload.codex_reasoning_effort = document.getElementById('pd_grok_reasoning').dataset.value || null;
   }
 
   try {
@@ -2552,7 +2591,8 @@ function renderCostRow(profiles, costByProfile) {
   setLiveHtml(el, profiles.map((p) => {
     // A chatgpt_subscription codex Profile is flat-fee, like oauth. Only an
     // api-kind Profile, or a codex Profile in api_key auth_mode, is metered.
-    const isFlatFee = p.kind === 'oauth' || (p.kind === 'codex' && p.auth_mode === 'chatgpt_subscription');
+    const isFlatFee = p.kind === 'oauth' || (p.kind === 'codex' && p.auth_mode === 'chatgpt_subscription')
+      || (p.kind === 'grok' && p.auth_mode === 'grok_subscription');
     if (isFlatFee) {
       const hasPct = p.usage_5h_percent !== null && p.usage_5h_percent !== undefined;
       const pct = hasPct ? `${p.usage_5h_percent}%` : '—';
@@ -3158,6 +3198,7 @@ async function loadSettings() {
     setToggleState(document.getElementById('usageFreshToggle'), settings.keep_usage_fresh);
     setToggleState(document.getElementById('codexSpendCreditsToggle'), settings.codex_spend_credits);
     setToggleState(document.getElementById('codexCliToggle'), settings.codex_cli_serving);
+    setToggleState(document.getElementById('grokCliToggle'), settings.grok_cli_serving);
     setToggleState(document.getElementById('returnPreferredToggle'), settings.return_to_preferred);
     setToggleState(document.getElementById('fableLimitAllToggle'), settings.fable_limit_all_profiles);
     refreshCodexCreditsVisibility();
@@ -3310,6 +3351,11 @@ async function refreshCodexCreditsVisibility(opts = {}) {
     cliSection.style.display = profiles.some(
       (p) => p.kind === 'codex' && p.auth_mode === 'chatgpt_subscription') ? '' : 'none';
   }
+  // The Grok settings only make sense once a Grok account exists; only a
+  // subscription account can serve the grok CLI.
+  const grokCli = document.getElementById('grokCliSection');
+  if (grokCli) grokCli.style.display = profiles.some((p) => p.kind === 'grok' && p.auth_mode === 'grok_subscription') ? '' : 'none';
+  if (_hasGrokProfile() !== _parityGrokShown) renderParityRows();   // the model table's Grok columns follow
 }
 
 // What a session launched right now would actually get, and why. The decision
@@ -3365,6 +3411,11 @@ async function toggleReturnPreferred() {
 async function toggleCodexCli() {
   const el = document.getElementById('codexCliToggle');
   await patchSettingToggle(el, 'codex_cli_serving', el.classList.contains('off'));
+}
+
+async function toggleGrokCli() {
+  const el = document.getElementById('grokCliToggle');
+  await patchSettingToggle(el, 'grok_cli_serving', el.classList.contains('off'));
 }
 
 async function toggleCodexSpendCredits() {
@@ -3615,6 +3666,8 @@ function selectType(type) {
   const codexChatgpt = type === 'codex' && _selectedCodexAuthMode === 'chatgpt_subscription';
   const codexApiKey = type === 'codex' && _selectedCodexAuthMode === 'api_key';
   document.getElementById('codexAddAccountPane').style.display = codexChatgpt ? '' : 'none';
+  // Grok accounts are CLI-created (cu add-grok-account), like Claude's: a pane with the command, no form.
+  document.getElementById('grokAddAccountPane').style.display = type === 'grok' ? '' : 'none';
 
   // manualPane (name + credential + advanced settings) covers 'api' and
   // codex's api_key sub-choice. A chatgpt_subscription codex account is
@@ -3644,7 +3697,7 @@ function selectType(type) {
   // An API key reports no Fable limit, so "leave when it is spent" has
   // nothing to act on there.
   document.getElementById('f_leave_fable_wrap').style.display = type === 'api' ? 'none' : '';
-  document.getElementById('saveBtn').style.display = (type === 'import' || (type === 'oauth' && !oauthToken) || codexChatgpt) ? 'none' : '';
+  document.getElementById('saveBtn').style.display = (type === 'import' || (type === 'oauth' && !oauthToken) || codexChatgpt || type === 'grok') ? 'none' : '';
 }
 
 // Closes a modal on a genuine backdrop click, but not when the click is the
@@ -4344,6 +4397,7 @@ document.getElementById('returnPreferredToggle').addEventListener('click', toggl
 document.getElementById('fableLimitAllToggle').addEventListener('click', toggleFableLimitAll);
 document.getElementById('codexSpendCreditsToggle').addEventListener('click', toggleCodexSpendCredits);
 document.getElementById('codexCliToggle').addEventListener('click', toggleCodexCli);
+document.getElementById('grokCliToggle').addEventListener('click', toggleGrokCli);
 document.getElementById('autostartToggle').addEventListener('click', toggleAutostart);
 document.getElementById('regenTokenBtn').addEventListener('click', regeneratePlaceholderToken);
 document.getElementById('killProcessBtn').addEventListener('click', killProcess);
@@ -4516,14 +4570,14 @@ document.querySelectorAll('.seg-btn[data-codex-auth-mode]').forEach((btn) => {
 // it states that the chosen model is always used regardless of what Claude
 // Code requests. Called from setupSelectInput's onChange plus every place a
 // select's value is set programmatically (modal open/reset, language change).
-function updateCodexModelHelp(prefix) {
-  const help = document.getElementById(`${prefix}_codex_model_help`);
-  const select = document.getElementById(`${prefix}_codex_model`);
+function updateCodexModelHelp(prefix, kind = 'codex') {
+  const help = document.getElementById(`${prefix}_${kind}_model_help`);
+  const select = document.getElementById(`${prefix}_${kind}_model`);
   if (!help || !select) return;
   const model = select.dataset.value;
   help.innerHTML = model
     ? `${esc(t('modal.add_profile.codex_model_help_manual_prefix'))} <code class="mono">${esc(model)}</code> ${esc(t('modal.add_profile.codex_model_help_manual_suffix'))}`
-    : esc(t('modal.add_profile.codex_model_help_auto'));
+    : esc(t(kind === 'grok' ? 'modal.detail.grok_model_help_auto' : 'modal.add_profile.codex_model_help_auto'));
 }
 
 // ---- Models parity (Settings) ----
@@ -4535,11 +4589,15 @@ function updateCodexModelHelp(prefix) {
 // by index (not Claude id), because the Claude model of a row is itself
 // editable and rows can be added/removed. The row set and the dropdown option
 // lists still come from /api/codex/model-map, never hardcoded here.
-let _parityRows = [];   // working list: {claude_model, model, effort, claude_effort}
+// working list: {claude_model, model, effort, claude_effort, grok_model, grok_effort}.
+// The Codex and Grok lists are two settings merged by claude_model for display;
+// a row with no `model` exists only in the Grok list, one with no `grok_model`
+// only in the Codex list, and Save writes each list back without the other's rows.
+let _parityRows = [];
 let _parityMeta = { defaults: [], claude_selectable: [], claude_efforts: [] };
 
-function _claudeModelOptionsFor(current) {
-  const opts = _parityMeta.claude_selectable.map((m) => ({ value: m.id, label: m.label }));
+function _claudeModelOptionsFor(current, list = _parityMeta.claude_selectable) {
+  const opts = list.map((m) => ({ value: m.id, label: m.label }));
   if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current });
   return opts;  // catalogue order = most expensive/capable first
 }
@@ -4564,7 +4622,7 @@ function _claudeEffortOptions() {
 // The whole list, in visual order — the saved list IS the advertised set.
 function collectParity() {
   return _parityRows
-    .filter((r) => r.claude_model)
+    .filter((r) => r.claude_model && r.model)
     .map((r) => {
       const entry = { claude_model: r.claude_model, model: r.model, effort: r.effort };
       if (r.claude_effort) entry.claude_effort = r.claude_effort;
@@ -4578,12 +4636,19 @@ function renderParityRows() {
   const body = document.getElementById('parityRows');
   if (!body) return;
   const sel = (id, val) => `<div class="select-input" id="${id}" data-value="${esc(val || '')}"><span class="select-value"></span>${_CHEVRON}</div>`;
+  const grok = _hasGrokProfile();
+  _parityGrokShown = grok;
+  ['parityGrokModelTh', 'parityGrokEffortTh', 'parityGrokNote'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = grok ? '' : 'none';
+  });
   body.innerHTML = _parityRows.map((r, i) => `
     <tr>
       <td>${sel(`parity_claude_${i}`, r.claude_model)}</td>
       <td>${sel(`parity_ceffort_${i}`, r.claude_effort || '')}</td>
       <td>${sel(`parity_model_${i}`, r.model)}</td>
       <td>${sel(`parity_effort_${i}`, r.effort)}</td>
+      ${grok ? `<td>${sel(`parity_gmodel_${i}`, r.grok_model)}</td><td>${sel(`parity_geffort_${i}`, r.grok_effort)}</td>` : ''}
       <td><button class="parity-del" data-row="${i}" title="${esc(t('settings.parity.delete_row'))}" aria-label="${esc(t('settings.parity.delete_row'))}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
       </button></td>
@@ -4593,6 +4658,9 @@ function renderParityRows() {
     setupSelectInput(document.getElementById(`parity_ceffort_${i}`), _claudeEffortOptions(), (v) => { _parityRows[i].claude_effort = v || null; });
     setupSelectInput(document.getElementById(`parity_model_${i}`), _codexModelOptionsFor(r.model), (v) => { _parityRows[i].model = v; });
     setupSelectInput(document.getElementById(`parity_effort_${i}`), _codexEffortOptions(), (v) => { _parityRows[i].effort = v; });
+    if (!grok) return;
+    setupSelectInput(document.getElementById(`parity_gmodel_${i}`), _grokModelOptionsFor(r.grok_model), (v) => { _parityRows[i].grok_model = v; });
+    setupSelectInput(document.getElementById(`parity_geffort_${i}`), _grokEfforts.map((e) => ({ value: e, label: e })), (v) => { _parityRows[i].grok_effort = v; });
   });
   body.querySelectorAll('.parity-del').forEach((btn) => {
     btn.addEventListener('click', () => onDeleteParityRow(Number(btn.dataset.row)));
@@ -4650,8 +4718,10 @@ function onAddParityRow() {
     seed = { claude_model: claude ? claude.id : '', model: (_selectableModels[0] || ''),
              effort: (_reasoningEfforts[0] || 'medium'), claude_effort: null };
   }
+  const grokSeed = _grokMeta.defaults.find((d) => _baseId(d.claude_model) === _baseId(seed.claude_model));
   _parityRows.push({ claude_model: seed.claude_model, model: seed.model,
-                     effort: seed.effort, claude_effort: seed.claude_effort || null });
+                     effort: seed.effort, claude_effort: seed.claude_effort || null,
+                     grok_model: grokSeed && grokSeed.model, grok_effort: grokSeed && grokSeed.effort });
   renderParityRows();
 }
 
@@ -4677,6 +4747,7 @@ async function loadModelParity() {
     claude_model: r.claude_model, model: r.openai_model,
     effort: r.reasoning_effort, claude_effort: r.claude_effort || null,
   }));
+  await loadGrokModelMap();
   _parityUnmapped = data.unmapped || [];
   refreshCodexSelectOptions();
   section.style.display = '';
@@ -4686,7 +4757,9 @@ async function loadModelParity() {
 
 async function saveModelParity() {
   try {
-    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ model_parity: collectParity() }) });
+    const patch = { model_parity: collectParity() };
+    if (_hasGrokProfile()) patch.grok_model_parity = collectGrokMap();
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
     showToast('success', t('toast.parity_saved'), t('toast.parity_saved_sub'));
     await loadModelParity();
   } catch (e) {
@@ -4697,11 +4770,68 @@ async function saveModelParity() {
 async function resetModelParity() {
   try {
     // [] means "the default rows" — never "advertise nothing".
-    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ model_parity: [] }) });
+    const patch = { model_parity: [] };
+    if (_hasGrokProfile()) patch.grok_model_parity = [];
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
     showToast('success', t('toast.parity_reset'), '');
     await loadModelParity();
   } catch (e) {
     showToast('error', t('toast.parity_failed'), e.message);
+  }
+}
+
+// ---- Grok columns of the model table (Settings) ----
+// The Grok half of the Models parity table, from /api/grok/model-map: a Grok
+// model and effort per Claude model. Model ids come from the endpoint, never
+// from this file.
+let _grokMeta = { claude_selectable: [], defaults: [] };
+let _grokModels = [];   // [{id, label}], most capable first
+let _grokEfforts = [];
+let _grokLoaded = false;
+let _parityGrokShown = false;
+
+const GROK_MODEL_OPTIONS = () => [
+  { value: '', label: t('modal.add_profile.automatic_option') },
+  ..._grokModels.map((m) => ({ value: m.id, label: m.label })),
+];
+const GROK_REASONING_OPTIONS = () => [
+  { value: '', label: t('modal.add_profile.automatic_option') },
+  ..._grokEfforts.map((e) => ({ value: e, label: e })),
+];
+
+function _grokModelOptionsFor(current) {
+  const opts = _grokModels.map((m) => ({ value: m.id, label: m.label }));
+  if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current });
+  return opts;
+}
+
+// The columns only exist once a Grok account does (and the daemon knows Grok).
+function _hasGrokProfile() {
+  return _grokLoaded && (_lastProfiles || []).some((p) => p.kind === 'grok');
+}
+
+function collectGrokMap() {
+  return _parityRows.filter((r) => r.claude_model && r.grok_model)
+    .map((r) => ({ claude_model: r.claude_model, model: r.grok_model, effort: r.grok_effort || _grokEfforts[0] || 'medium' }));
+}
+
+// Folds the Grok list into _parityRows by claude_model; a Grok-only row is kept.
+async function loadGrokModelMap() {
+  let data;
+  try {
+    data = await api('/api/grok/model-map');
+  } catch (e) {
+    _grokLoaded = false;   // an older daemon without Grok: no columns
+    return;
+  }
+  _grokLoaded = true;
+  _grokModels = data.selectable_models || [];
+  _grokEfforts = data.reasoning_efforts || [];
+  _grokMeta = { claude_selectable: data.claude_selectable_models || [], defaults: data.defaults || [] };
+  for (const g of data.mapping || []) {
+    const row = _parityRows.find((r) => r.claude_model === g.claude_model);
+    if (row) { row.grok_model = g.model; row.grok_effort = g.reasoning_effort; }
+    else _parityRows.push({ claude_model: g.claude_model, claude_effort: null, grok_model: g.model, grok_effort: g.reasoning_effort });
   }
 }
 
@@ -4727,8 +4857,11 @@ setupSelectInput(document.getElementById('f_codex_model'), CODEX_MODEL_OPTIONS()
 setupSelectInput(document.getElementById('f_codex_reasoning'), CODEX_REASONING_OPTIONS(), () => {});
 setupSelectInput(document.getElementById('pd_codex_model'), CODEX_MODEL_OPTIONS(), () => updateCodexModelHelp('pd'));
 setupSelectInput(document.getElementById('pd_codex_reasoning'), CODEX_REASONING_OPTIONS(), () => {});
+setupSelectInput(document.getElementById('pd_grok_model'), GROK_MODEL_OPTIONS(), () => updateCodexModelHelp('pd', 'grok'));
+setupSelectInput(document.getElementById('pd_grok_reasoning'), GROK_REASONING_OPTIONS(), () => {});
 updateCodexModelHelp('f');
 updateCodexModelHelp('pd');
+updateCodexModelHelp('pd', 'grok');
 document.querySelectorAll('.stepper-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetId = btn.dataset.step;

@@ -27,6 +27,12 @@ def _codex_models(parity: Optional[dict] = None) -> list[tuple[str, str]]:
     return openai_models.advertised_models(parity)
 
 
+def _grok_models(parity: Optional[list] = None) -> list[tuple[str, str]]:
+    from . import grok_models
+
+    return grok_models.advertised_models(parity)
+
+
 @dataclass(frozen=True)
 class ConnectorSpec:
     kind: str
@@ -41,6 +47,9 @@ class ConnectorSpec:
     # (model_id, display_name) pairs the daemon answers with locally, for a
     # kind whose backend speaks a different protocol.
     models_provider: Optional[Callable[[], list[tuple[str, str]]]] = None
+    # Served through openai_bridge, with the per-kind details in
+    # responses_backend.BACKENDS (which must list exactly the kinds flagged here).
+    responses_backend: bool = False
 
 
 CONNECTORS: dict[str, ConnectorSpec] = {
@@ -66,6 +75,19 @@ CONNECTORS: dict[str, ConnectorSpec] = {
         profile_fields=("codex_home", "codex_model", "codex_reasoning_effort"),
         quota_style="percent",
         models_provider=_codex_models,
+        responses_backend=True,
+    ),
+    "grok": ConnectorSpec(
+        kind="grok",
+        display_name="Grok (xAI)",
+        auth_modes=("api_key", "grok_subscription"),
+        # Shares the Responses-API fields with codex: the Profile model keeps
+        # their historical `codex_*` names (docs/adr/0011), they mean "this
+        # Profile's own backend model / effort override".
+        profile_fields=("codex_model", "codex_reasoning_effort"),
+        quota_style="percent",
+        models_provider=_grok_models,
+        responses_backend=True,
     ),
 }
 
