@@ -508,12 +508,24 @@ _GROK_MIXED_LABELS = {
     for tier, (name, desc) in _GROK_MODEL_LABELS.items()
 }
 
+_GEMINI_MODEL_LABELS = {
+    "FABLE": ("Fable 5.2 | Gemini 4 Carbon", "Served by Gemini · reasoning: high"),
+    "OPUS": ("Opus 5.5 | Gemini 4 Neon", "Served by Gemini · reasoning: high"),
+    "SONNET": ("Sonnet 5.5 | Gemini 4 Hydrogen", "Served by Gemini · reasoning: medium"),
+    "HAIKU": ("Haiku 5.5 | Gemini 3.8 Flash", "Served by Gemini · reasoning: low"),
+}
+_GEMINI_MIXED_LABELS = {
+    tier: (name, desc.replace("Served by Gemini", "Whichever account is active · Gemini"))
+    for tier, (name, desc) in _GEMINI_MODEL_LABELS.items()
+}
+
 # kind -> (labels when pinned to it, labels on a rotated mixed pool, the word
 # the description leads with). A kind not listed (oauth, api) keeps Claude Code's
 # own native labels.
 _PICKER_LABELS = {
     "codex": (_CODEX_MODEL_LABELS, _MIXED_MODEL_LABELS, "Codex"),
     "grok": (_GROK_MODEL_LABELS, _GROK_MIXED_LABELS, "Grok"),
+    "gemini": (_GEMINI_MODEL_LABELS, _GEMINI_MIXED_LABELS, "Gemini"),
 }
 
 
@@ -580,7 +592,7 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
         kinds = {getattr(p, "kind", None) for p in (enabled_profiles or [])}
         # An all-Claude pool never mislabels anything; leave it native. With
         # both providers in the pool, Codex's names are the ones shown.
-        kind = "codex" if "codex" in kinds else "grok" if "grok" in kinds else None
+        kind = "codex" if "codex" in kinds else "grok" if "grok" in kinds else "gemini" if "gemini" in kinds else None
     entry = _PICKER_LABELS.get(kind)
     if entry is None:
         return
