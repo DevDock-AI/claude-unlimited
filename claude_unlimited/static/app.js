@@ -811,7 +811,7 @@ function refreshCurrentView() {
   const activeItem = document.querySelector('.rail-item.active');
   const view = activeItem ? activeItem.dataset.view : 'overview';
   window.scrollTo(0, 0);   // a new view starts at its top, not where the last one was
-  if (view === 'overview') { loadStatus().then(() => loadProfiles()); loadProjectUsage(); loadUsageSummary(); loadActivityPreview(); }
+  if (view === 'overview') { loadStatus().then(() => loadProfiles()); loadAntigravityStatus(); loadProjectUsage(); loadUsageSummary(); loadActivityPreview(); }
   if (view === 'profiles') loadProfilesTable();
   if (view === 'activity') loadActivity();
   if (view === 'settings') loadSettings();
@@ -3471,8 +3471,83 @@ function setAntigravityBusy(busy) {
   _antigravityBusy = busy;
   const mcpEl = document.getElementById('antigravityMcpToggle');
   const bidirEl = document.getElementById('antigravityBidirToggle');
+  const overviewEl = document.getElementById('antigravityOverviewToggle');
   if (mcpEl) mcpEl.classList.toggle('busy', busy);
   if (bidirEl) bidirEl.classList.toggle('busy', busy);
+  if (overviewEl) overviewEl.classList.toggle('busy', busy);
+}
+
+function renderAntigravityOverviewCard(status) {
+  const slot = document.getElementById('antigravityOverviewSlot');
+  if (!slot) return;
+  const visible = Boolean(status && (status.installed || status.claude_registered || status.agy_registered));
+  if (!visible) {
+    slot.style.display = 'none';
+    slot.innerHTML = '';
+    return;
+  }
+  const active = Boolean(status.claude_registered);
+  const agents = Array.isArray(status.agents) ? status.agents : [];
+  const usage = status.usage && typeof status.usage === 'object' ? status.usage : {};
+  const todayCalls = Number(usage.today_calls) || 0;
+  const todayTokens = Number(usage.today_tokens) || 0;
+  const totalCalls = Number(usage.total_calls) || 0;
+  const totalTokens = Number(usage.total_tokens) || 0;
+  const thinkingTokens = Number(usage.thinking_tokens) || 0;
+  const lastUsed = usage.last_used_at ? formatPastRelative(usage.last_used_at) : t('antigravity.overview.never');
+
+  const todaySummary = t('antigravity.overview.calls_tokens')
+    .replace('{calls}', String(todayCalls))
+    .replace('{tokens}', formatTokenCount(todayTokens));
+  const totalSummary = t('antigravity.overview.calls_tokens')
+    .replace('{calls}', String(totalCalls))
+    .replace('{tokens}', formatTokenCount(totalTokens));
+  const agentsHtml = agents.length > 0
+    ? `<span class="p-kind">${esc(t('antigravity.overview.agents_count').replace('{n}', String(agents.length)))}</span>`
+    : '';
+  const bidirHtml = status.agy_registered
+    ? `<span class="p-kind">${esc(t('antigravity.overview.bidir_badge'))}</span>`
+    : '';
+  const statusPill = active
+    ? `<span class="p-status-word" style="color:var(--good);background:var(--good-soft)">${esc(t('antigravity.overview.status_active'))}</span>`
+    : `<span class="p-disabled-badge">${esc(t('antigravity.overview.status_disabled'))}</span>`;
+
+  slot.style.display = '';
+  slot.innerHTML = `
+    <div class="p-card ${active ? 'active-card' : ''}" data-antigravity-card="1">
+      <div class="p-top">
+        <div class="p-icon kind-gemini">${GEMINI_ICON}</div>
+        <span class="p-name">${esc(t('antigravity.overview.title'))}</span>
+        <span class="plan-badge gemini"><span>${esc(t('antigravity.overview.badge'))}</span></span>
+        ${agentsHtml}${bidirHtml}
+        ${statusPill}
+      </div>
+      <div class="agy-metrics">
+        <div class="agy-metric">
+          <span class="agy-metric-label">${esc(t('antigravity.overview.today_label'))}</span>
+          <span class="agy-metric-val mono-num">${esc(todaySummary)}</span>
+        </div>
+        <div class="agy-metric">
+          <span class="agy-metric-label">${esc(t('antigravity.overview.total_label'))}</span>
+          <span class="agy-metric-val mono-num">${esc(totalSummary)}</span>
+        </div>
+        <div class="agy-metric">
+          <span class="agy-metric-label">${esc(t('antigravity.overview.thinking_label'))}</span>
+          <span class="agy-metric-val mono-num">${esc(formatTokenCount(thinkingTokens))}</span>
+        </div>
+        <div class="agy-metric">
+          <span class="agy-metric-label">${esc(t('antigravity.overview.last_used_label'))}</span>
+          <span class="agy-metric-val mono-num">${esc(lastUsed)}</span>
+        </div>
+      </div>
+      <div class="agy-quota-note">${esc(t('antigravity.overview.quota_note'))}</div>
+      <div class="p-foot">
+        <div class="p-foot-spacer"></div>
+        <span>${esc(t('antigravity.overview.mcp_bridge'))}</span>
+        <div class="toggle ${active ? '' : 'off'}${_antigravityBusy ? ' busy' : ''}" id="antigravityOverviewToggle"><div class="toggle-knob"></div></div>
+      </div>
+    </div>
+  `;
 }
 
 function renderAntigravityStatus(status) {
@@ -3483,6 +3558,7 @@ function renderAntigravityStatus(status) {
   const bidirEl = document.getElementById('antigravityBidirToggle');
   if (mcpEl) setToggleState(mcpEl, Boolean(status.claude_registered));
   if (bidirEl) setToggleState(bidirEl, Boolean(status.agy_registered));
+  renderAntigravityOverviewCard(status);
   if (!line) return;
   const parts = [];
   if (status.installed) {
@@ -4380,7 +4456,7 @@ function switchView(view, { history = 'push' } = {}) {
     el.style.display = el.dataset.viewPanel === view ? '' : 'none';
   });
 
-  if (view === 'overview') { loadStatus().then(() => loadProfiles()); loadProjectUsage(); loadUsageSummary(); loadActivityPreview(); }
+  if (view === 'overview') { loadStatus().then(() => loadProfiles()); loadAntigravityStatus(); loadProjectUsage(); loadUsageSummary(); loadActivityPreview(); }
   if (view === 'profiles') loadProfilesTable();
   if (view === 'stats') loadStats();
   if (view === 'activity') { renderActivityFilters(); loadActivity(); }
@@ -4606,6 +4682,12 @@ document.getElementById('codexCliToggle').addEventListener('click', toggleCodexC
 document.getElementById('grokCliToggle').addEventListener('click', toggleGrokCli);
 document.getElementById('antigravityMcpToggle').addEventListener('click', toggleAntigravityMcp);
 document.getElementById('antigravityBidirToggle').addEventListener('click', toggleAntigravityBidir);
+const _agyOverviewSlot = document.getElementById('antigravityOverviewSlot');
+if (_agyOverviewSlot) {
+  _agyOverviewSlot.addEventListener('click', (e) => {
+    if (e.target.closest('#antigravityOverviewToggle')) toggleAntigravityMcp();
+  });
+}
 document.getElementById('autostartToggle').addEventListener('click', toggleAutostart);
 document.getElementById('regenTokenBtn').addEventListener('click', regeneratePlaceholderToken);
 document.getElementById('killProcessBtn').addEventListener('click', killProcess);
@@ -4651,7 +4733,7 @@ document.querySelectorAll('.mini-metric-opt').forEach((el) => {
 document.getElementById('refreshBtn').addEventListener('click', async () => {
   const btn = document.getElementById('refreshBtn');
   btn.classList.add('spinning');
-  await Promise.all([loadStatus().then(() => loadProfiles()), loadProjectUsage(), loadUsageSummary(), loadActivityPreview()]);
+  await Promise.all([loadStatus().then(() => loadProfiles()), loadAntigravityStatus(), loadProjectUsage(), loadUsageSummary(), loadActivityPreview()]);
   setTimeout(() => btn.classList.remove('spinning'), 400);
   showToast('success', t('toast.refreshed'), '');
 });
@@ -5269,6 +5351,7 @@ initSettingsNav();
 initWidgetButton();
 loadLocales().then(() => {
   loadStatus().then(() => loadProfiles());
+  loadAntigravityStatus();
   loadProjectUsage();
   loadUsageSummary();
   // Restore whatever the URL asks for instead of always opening Overview.

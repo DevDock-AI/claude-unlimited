@@ -122,6 +122,7 @@ def test_is_agy_mcp_registered_parses_mcp_list():
 
 def test_is_agy_mcp_registered_handles_missing_and_non_matching(monkeypatch):
     monkeypatch.setattr(agy_bridge.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(agy_bridge, "_default_extra_bin_dirs", lambda: ())
     assert agy_bridge.is_agy_mcp_registered() is False
 
     def other_runner(cmd, **kwargs):
@@ -152,9 +153,11 @@ def test_bridge_status_combines_agy_agents_and_registrations(tmp_path: Path):
             )
         raise AssertionError(f"unexpected command: {cmd}")
 
+    usage_file = tmp_path / "antigravity_usage.json"
     status = agy_bridge.bridge_status(
         binary="/opt/bin/agy",
         claude_json_path=cfg,
+        usage_path=usage_file,
         runner=fake_runner,
     )
     assert status == {
@@ -163,18 +166,25 @@ def test_bridge_status_combines_agy_agents_and_registrations(tmp_path: Path):
         "agents": ["default", "architect"],
         "claude_registered": True,
         "agy_registered": True,
+        "usage": agy_bridge.read_usage(usage_path=usage_file),
     }
 
 
 def test_bridge_status_when_agy_not_installed(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(agy_bridge.shutil, "which", lambda _name: None)
-    status = agy_bridge.bridge_status(claude_json_path=tmp_path / "missing.json")
+    monkeypatch.setattr(agy_bridge, "_default_extra_bin_dirs", lambda: ())
+    usage_file = tmp_path / "antigravity_usage.json"
+    status = agy_bridge.bridge_status(
+        claude_json_path=tmp_path / "missing.json",
+        usage_path=usage_file,
+    )
     assert status == {
         "installed": False,
         "binary_path": None,
         "agents": [],
         "claude_registered": False,
         "agy_registered": False,
+        "usage": agy_bridge.read_usage(usage_path=usage_file),
     }
 
 
@@ -293,10 +303,12 @@ def test_configure_mcp_enable_and_disable_bidirectional(tmp_path: Path):
 
 def test_configure_mcp_reports_missing_claude_binary(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(agy_bridge.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(agy_bridge, "_default_extra_bin_dirs", lambda: ())
     res = agy_bridge.configure_mcp(
         enabled=True,
         bidirectional=False,
         claude_json_path=tmp_path / "missing.json",
+        usage_path=tmp_path / "antigravity_usage.json",
     )
     assert res["ok"] is False
     assert any("claude" in err.lower() for err in res["errors"])
@@ -313,12 +325,60 @@ def test_api_antigravity_status_returns_bridge_status(running_server, monkeypatc
         "agents": ["default", "reviewer"],
         "claude_registered": True,
         "agy_registered": False,
+        "usage": {
+            "total_calls": 3,
+            "failed_calls": 0,
+            "input_tokens": 3000,
+            "output_tokens": 500,
+            "thinking_tokens": 120,
+            "cache_read_tokens": 0,
+            "total_tokens": 3620,
+            "last_used_at": "2026-05-01T12:00:00Z",
+            "last_model": "gemini-4-neon",
+            "today_calls": 1,
+            "today_tokens": 1200,
+            "daily": {},
+        },
     }
     monkeypatch.setattr(daemon.antigravity_bridge, "bridge_status", lambda: expected)
 
     code, body = _get(base, "/api/antigravity/status")
     assert code == 200
     assert body == expected
+
+
+def test_api_antigravity_status_includes_persisted_usage(running_server, monkeypatch):
+    base, _ = running_server
+    monkeypatch.setattr(
+        agy_bridge,
+        "detect_agy",
+        lambda binary=None, runner=None: agy_bridge.AgyStatus(
+            installed=True, binary_path="/fake/agy", agents=("default",)
+        ),
+    )
+    monkeypatch.setattr(agy_bridge, "is_claude_mcp_registered", lambda claude_json_path=None: True)
+    monkeypatch.setattr(agy_bridge, "is_agy_mcp_registered", lambda binary=None, runner=None: False)
+
+    agy_bridge.record_usage(
+        agy_bridge.AgyRunResult(
+            ok=True,
+            response="ok",
+            conversation_id="c1",
+            status="SUCCESS",
+            exit_code=0,
+            usage={"input_tokens": 400, "output_tokens": 50, "thinking_tokens": 25, "total_tokens": 475},
+        ),
+        model="gemini-4-neon",
+    )
+
+    code, body = _get(base, "/api/antigravity/status")
+    assert code == 200
+    assert body["installed"] is True
+    assert body["usage"]["total_calls"] == 1
+    assert body["usage"]["today_calls"] == 1
+    assert body["usage"]["total_tokens"] == 475
+    assert body["usage"]["thinking_tokens"] == 25
+    assert body["usage"]["last_model"] == "gemini-4-neon"
 
 
 def test_api_antigravity_setup_requires_csrf(running_server):
@@ -417,7 +477,12 @@ def test_every_antigravity_i18n_key_exists_in_all_locales():
     page = (pkg / "static" / "index.html").read_text(encoding="utf-8") + (
         pkg / "static" / "app.js"
     ).read_text(encoding="utf-8")
-    used = set(re.findall(r"""['"](settings\.antigravity\.[a-z0-9_]+)['"]""", page))
+    used = set(
+        re.findall(
+            r"""['"]((?:settings\.antigravity|antigravity\.overview)\.[a-z0-9_]+)['"]""",
+            page,
+        )
+    )
     assert used
     for code in ("en", "de", "es", "ro"):
         data = json.loads((pkg / "locales" / f"{code}.json").read_text(encoding="utf-8"))

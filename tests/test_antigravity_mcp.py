@@ -61,7 +61,8 @@ class TestMcpHandshakeAndDiscovery:
 
 
 class TestMcpToolCalls:
-    def test_antigravity_run_and_continue_and_status(self):
+    def test_antigravity_run_and_continue_and_status(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
         seen_cfgs = []
 
         def fake_run_agy(cfg: bridge.AgyRunConfig) -> bridge.AgyRunResult:
@@ -73,6 +74,13 @@ class TestMcpToolCalls:
                 status="SUCCESS",
                 exit_code=0,
                 duration_seconds=2.5,
+                usage={
+                    "input_tokens": 500,
+                    "output_tokens": 100,
+                    "thinking_tokens": 40,
+                    "cache_read_tokens": 0,
+                    "total_tokens": 640,
+                },
             )
 
         def fake_detect_agy() -> bridge.AgyStatus:
@@ -130,6 +138,13 @@ class TestMcpToolCalls:
         assert cont_resp["result"]["isError"] is False
         assert seen_cfgs[1].conversation_id == "conv-new-1"
 
+        recorded = bridge.read_usage(usage_path=tmp_path / "antigravity_usage.json")
+        assert recorded["total_calls"] == 2
+        assert recorded["today_calls"] == 2
+        assert recorded["total_tokens"] == 1280
+        assert recorded["thinking_tokens"] == 80
+        assert recorded["last_model"] == "gemini-4-neon"
+
         st_resp = mcp.handle_request(
             {
                 "jsonrpc": "2.0",
@@ -147,6 +162,36 @@ class TestMcpToolCalls:
             "binary_path": "/usr/local/bin/agy",
             "agents": ["default", "coder"],
         }
+
+    def test_usage_recording_error_does_not_break_tool_response(self):
+        def fake_run_agy(cfg: bridge.AgyRunConfig) -> bridge.AgyRunResult:
+            return bridge.AgyRunResult(
+                ok=True,
+                response="Still works",
+                conversation_id="conv-1",
+                status="SUCCESS",
+                exit_code=0,
+            )
+
+        def broken_record(*args, **kwargs):
+            raise OSError("disk full")
+
+        resp = mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {
+                    "name": "antigravity_run",
+                    "arguments": {"prompt": "hi"},
+                },
+            },
+            direction="antigravity",
+            executors={"run_agy": fake_run_agy, "record_usage": broken_record},
+        )
+        assert resp["result"]["isError"] is False
+        payload = json.loads(resp["result"]["content"][1]["text"])
+        assert payload["response"] == "Still works"
 
     def test_claude_unlimited_run_in_claude_direction(self):
         captured = {}

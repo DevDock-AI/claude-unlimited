@@ -256,6 +256,11 @@ def _call_tool(
             bridge.build_agy_command(cfg)
             run_fn = exec_map.get("run_agy", bridge.run_agy)
             res = run_fn(cfg)
+            try:
+                record_fn = exec_map.get("record_usage", bridge.record_usage)
+                record_fn(res, model=cfg.model)
+            except Exception:
+                pass
             return _tool_result_payload(
                 _format_run_summary(res), res.to_dict(), is_error=not res.ok
             ), None
@@ -279,6 +284,11 @@ def _call_tool(
             bridge.build_agy_command(cfg)
             run_fn = exec_map.get("run_agy", bridge.run_agy)
             res = run_fn(cfg)
+            try:
+                record_fn = exec_map.get("record_usage", bridge.record_usage)
+                record_fn(res, model=cfg.model)
+            except Exception:
+                pass
             return _tool_result_payload(
                 _format_run_summary(res), res.to_dict(), is_error=not res.ok
             ), None

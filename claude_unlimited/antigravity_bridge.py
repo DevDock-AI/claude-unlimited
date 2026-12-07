@@ -9,14 +9,51 @@ extracts, or handles Antigravity OAuth credentials or private tokens.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import config
+
 VALID_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 VALID_MODES: tuple[str, ...] = ("plan", "accept-edits", "auto")
+USAGE_FILENAME = "antigravity_usage.json"
+USAGE_RETENTION_DAYS = 30
+_USAGE_LOCK = threading.Lock()
+
+
+def _default_extra_bin_dirs() -> tuple[Path, ...]:
+    return (
+        Path.home() / ".local" / "bin",
+        Path("/opt/homebrew/bin"),
+        Path("/usr/local/bin"),
+    )
+
+
+def _resolve_binary(
+    name: str, *, extra_dirs: Optional[tuple[Path, ...]] = None
+) -> Optional[str]:
+    """Locate an executable on PATH, falling back to user/Homebrew bin dirs.
+
+    macOS LaunchAgent daemons inherit a minimal PATH that strips `~/.local/bin`
+    and `/opt/homebrew/bin`.
+    """
+    found = shutil.which(name)
+    if found:
+        return found
+    if "/" in name or os.sep in name:
+        return None
+    dirs = _default_extra_bin_dirs() if extra_dirs is None else extra_dirs
+    for directory in dirs:
+        candidate = directory / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
 
 
 @dataclass(frozen=True)
@@ -386,12 +423,7 @@ def detect_agy(
     binary: Optional[str] = None, *, runner: Optional[SubprocessRunner] = None
 ) -> AgyStatus:
     """Detect whether the official `agy` CLI is installed and list its agents."""
-    if binary is None:
-        resolved = shutil.which("agy")
-    else:
-        resolved = shutil.which(binary) or (
-            binary if (runner is not None or Path(binary).exists()) else None
-        )
+    resolved = _resolve_cli_binary(binary, "agy", has_runner=runner is not None)
 
     if not resolved:
         return AgyStatus(installed=False, binary_path=None, agents=())
@@ -417,7 +449,7 @@ def run_agy(
     runner: Optional[SubprocessRunner] = None,
 ) -> AgyRunResult:
     """Execute an `agy` task via the official CLI and parse its stream-json output."""
-    resolved = binary if binary is not None else shutil.which("agy")
+    resolved = binary if binary is not None else _resolve_binary("agy")
     if not resolved:
         if runner is not None:
             resolved = "agy"
@@ -473,7 +505,7 @@ def run_claude_delegate(
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
 
-    resolved = binary if binary is not None else shutil.which("claude-unlimited")
+    resolved = binary if binary is not None else _resolve_binary("claude-unlimited")
     if not resolved:
         if runner is not None:
             resolved = "claude-unlimited"
@@ -521,15 +553,213 @@ def run_claude_delegate(
 
 
 def _resolve_cli_binary(
-    binary: Optional[str], default_name: str, *, has_runner: bool
+    binary: Optional[str],
+    default_name: str,
+    *,
+    has_runner: bool,
+    extra_dirs: Optional[tuple[Path, ...]] = None,
 ) -> Optional[str]:
     if binary == "":
         return None
     if binary is None:
-        return shutil.which(default_name)
-    return shutil.which(binary) or (
+        return _resolve_binary(default_name, extra_dirs=extra_dirs)
+    return _resolve_binary(binary, extra_dirs=extra_dirs) or (
         binary if (has_runner or Path(binary).exists()) else None
     )
+
+
+def _nonneg_int(val: Any) -> int:
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)) and val > 0:
+        return int(val)
+    return 0
+
+
+def _default_usage_path() -> Path:
+    return config.APP_DIR / USAGE_FILENAME
+
+
+def _empty_usage_state() -> dict[str, Any]:
+    return {
+        "total_calls": 0,
+        "failed_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0,
+        "last_used_at": None,
+        "last_model": None,
+        "today_calls": 0,
+        "today_tokens": 0,
+        "daily": {},
+    }
+
+
+def _normalize_usage(raw: Any, *, today_iso: str) -> dict[str, Any]:
+    out = _empty_usage_state()
+    if not isinstance(raw, dict):
+        return out
+    for key in (
+        "total_calls",
+        "failed_calls",
+        "input_tokens",
+        "output_tokens",
+        "thinking_tokens",
+        "cache_read_tokens",
+        "total_tokens",
+    ):
+        out[key] = _nonneg_int(raw.get(key))
+    last_used = raw.get("last_used_at")
+    out["last_used_at"] = last_used if isinstance(last_used, str) and last_used else None
+    last_model = raw.get("last_model")
+    out["last_model"] = last_model if isinstance(last_model, str) and last_model else None
+
+    daily_out: dict[str, dict[str, int]] = {}
+    raw_daily = raw.get("daily")
+    if isinstance(raw_daily, dict):
+        for day_key, entry in raw_daily.items():
+            if not isinstance(day_key, str) or not isinstance(entry, dict):
+                continue
+            daily_out[day_key] = {
+                "calls": _nonneg_int(entry.get("calls")),
+                "failed_calls": _nonneg_int(entry.get("failed_calls")),
+                "input_tokens": _nonneg_int(entry.get("input_tokens")),
+                "output_tokens": _nonneg_int(entry.get("output_tokens")),
+                "thinking_tokens": _nonneg_int(entry.get("thinking_tokens")),
+                "cache_read_tokens": _nonneg_int(entry.get("cache_read_tokens")),
+                "total_tokens": _nonneg_int(entry.get("total_tokens")),
+            }
+    out["daily"] = daily_out
+    today_entry = daily_out.get(today_iso)
+    if today_entry is not None:
+        out["today_calls"] = today_entry["calls"]
+        out["today_tokens"] = today_entry["total_tokens"]
+    return out
+
+
+def read_usage(
+    usage_path: Optional[Path] = None, *, now: Optional[datetime] = None
+) -> dict[str, Any]:
+    """Read local Antigravity CLI call and token usage, returning clean defaults on any error."""
+    path = usage_path if usage_path is not None else _default_usage_path()
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    today_iso = ts.date().isoformat()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        return _empty_usage_state()
+    return _normalize_usage(raw, today_iso=today_iso)
+
+
+def _prune_daily(daily: dict[str, dict[str, int]], *, today: date) -> dict[str, dict[str, int]]:
+    cutoff = today - timedelta(days=USAGE_RETENTION_DAYS)
+    kept: dict[str, dict[str, int]] = {}
+    for day_key, entry in daily.items():
+        try:
+            parsed = date.fromisoformat(day_key)
+        except ValueError:
+            continue
+        if parsed >= cutoff:
+            kept[day_key] = entry
+    return kept
+
+
+def record_usage(
+    result: AgyRunResult,
+    *,
+    model: Optional[str] = None,
+    usage_path: Optional[Path] = None,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Atomically record one Antigravity CLI run in `antigravity_usage.json`."""
+    path = usage_path if usage_path is not None else _default_usage_path()
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    today = ts.date()
+    today_iso = today.isoformat()
+    iso_ts = ts.isoformat().replace("+00:00", "Z")
+
+    usage = result.usage if isinstance(result.usage, dict) else {}
+    in_tok = _nonneg_int(usage.get("input_tokens"))
+    out_tok = _nonneg_int(usage.get("output_tokens"))
+    think_tok = _nonneg_int(usage.get("thinking_tokens"))
+    cache_tok = _nonneg_int(usage.get("cache_read_tokens"))
+    raw_total = usage.get("total_tokens")
+    if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool) and raw_total >= 0:
+        tot_tok = int(raw_total)
+    else:
+        tot_tok = in_tok + out_tok + think_tok
+
+    with _USAGE_LOCK:
+        state = read_usage(usage_path=path, now=ts)
+        state["total_calls"] += 1
+        if not result.ok:
+            state["failed_calls"] += 1
+        state["input_tokens"] += in_tok
+        state["output_tokens"] += out_tok
+        state["thinking_tokens"] += think_tok
+        state["cache_read_tokens"] += cache_tok
+        state["total_tokens"] += tot_tok
+        state["last_used_at"] = iso_ts
+        if isinstance(model, str) and model.strip():
+            state["last_model"] = model.strip()
+
+        daily = dict(state["daily"])
+        day_entry = dict(
+            daily.get(
+                today_iso,
+                {
+                    "calls": 0,
+                    "failed_calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "thinking_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "total_tokens": 0,
+                },
+            )
+        )
+        day_entry["calls"] += 1
+        if not result.ok:
+            day_entry["failed_calls"] += 1
+        day_entry["input_tokens"] += in_tok
+        day_entry["output_tokens"] += out_tok
+        day_entry["thinking_tokens"] += think_tok
+        day_entry["cache_read_tokens"] += cache_tok
+        day_entry["total_tokens"] += tot_tok
+        daily[today_iso] = day_entry
+        daily = _prune_daily(daily, today=today)
+        state["daily"] = daily
+        state["today_calls"] = daily[today_iso]["calls"]
+        state["today_tokens"] = daily[today_iso]["total_tokens"]
+
+        persisted = {
+            "total_calls": state["total_calls"],
+            "failed_calls": state["failed_calls"],
+            "input_tokens": state["input_tokens"],
+            "output_tokens": state["output_tokens"],
+            "thinking_tokens": state["thinking_tokens"],
+            "cache_read_tokens": state["cache_read_tokens"],
+            "total_tokens": state["total_tokens"],
+            "last_used_at": state["last_used_at"],
+            "last_model": state["last_model"],
+            "daily": state["daily"],
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            tmp_path.write_text(
+                json.dumps(persisted, indent=2, sort_keys=True), encoding="utf-8"
+            )
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return state
 
 
 def is_claude_mcp_registered(claude_json_path: Optional[Path] = None) -> bool:
@@ -572,9 +802,10 @@ def bridge_status(
     *,
     binary: Optional[str] = None,
     claude_json_path: Optional[Path] = None,
+    usage_path: Optional[Path] = None,
     runner: Optional[SubprocessRunner] = None,
 ) -> dict[str, Any]:
-    """Inspect `agy` availability, agents, and Claude Code / `agy` MCP registration."""
+    """Inspect `agy` availability, agents, MCP registration, and local usage."""
     agy_status = detect_agy(binary=binary, runner=runner)
     claude_registered = is_claude_mcp_registered(claude_json_path=claude_json_path)
     agy_registered = (
@@ -588,6 +819,7 @@ def bridge_status(
         "agents": list(agy_status.agents),
         "claude_registered": claude_registered,
         "agy_registered": agy_registered,
+        "usage": read_usage(usage_path=usage_path),
     }
 
 
@@ -600,10 +832,16 @@ def configure_mcp(
     claude_unlimited_bin: str = "claude-unlimited",
     runner: Optional[SubprocessRunner] = None,
     claude_json_path: Optional[Path] = None,
+    usage_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Register or unregister the Antigravity MCP bridge in Claude Code (and optionally `agy`)."""
     run_fn = runner or _default_runner
     errors: list[str] = []
+    resolved_cu = (
+        _resolve_binary("claude-unlimited") or claude_unlimited_bin
+        if (runner is None and claude_unlimited_bin == "claude-unlimited")
+        else claude_unlimited_bin
+    )
 
     resolved_claude = _resolve_cli_binary(
         claude_bin, "claude", has_runner=runner is not None
@@ -620,7 +858,7 @@ def configure_mcp(
                 "user",
                 "antigravity",
                 "--",
-                claude_unlimited_bin,
+                resolved_cu,
                 "antigravity-mcp",
             ]
         else:
@@ -655,7 +893,7 @@ def configure_mcp(
                 "add",
                 "claude-unlimited",
                 "--",
-                claude_unlimited_bin,
+                resolved_cu,
                 "antigravity-mcp",
                 "--direction",
                 "claude",
@@ -677,6 +915,7 @@ def configure_mcp(
     status = bridge_status(
         binary=agy_bin,
         claude_json_path=claude_json_path,
+        usage_path=usage_path,
         runner=runner,
     )
     return {

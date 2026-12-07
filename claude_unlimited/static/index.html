@@ -235,6 +235,13 @@
      needs neither rule: one card per row, height driven by its own content. */
   .profiles.cells-view .p-card { display: flex; flex-direction: column; }
   .profiles.cells-view .p-foot { margin-top: auto; padding-top: 8px; gap: 8px; }
+  .agy-overview-slot { margin-top: 8px; }
+  .agy-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 6px 0 4px; }
+  @media (max-width: 640px) { .agy-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .agy-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .agy-metric-label { font-size: var(--fs-micro); color: var(--text-faint); }
+  .agy-metric-val { font-size: var(--fs-small); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agy-quota-note { font-size: var(--fs-micro); color: var(--text-faint); margin-top: 4px; }
   .p-card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px;
             position: relative; overflow: hidden; animation: fade-up 400ms ease-out both;
             transition: border-color 250ms ease; }
@@ -1182,6 +1189,7 @@
           </div>
         </div>
         <div class="profiles" id="profiles"><div class="empty" data-i18n="empty.loading">Loading…</div></div>
+        <div class="agy-overview-slot" id="antigravityOverviewSlot" style="display:none;"></div>
 
 
         <div class="panel-title">

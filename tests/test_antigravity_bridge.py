@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
 import pytest
 
 from claude_unlimited import antigravity_bridge as bridge
@@ -308,6 +312,7 @@ class TestRunnerBoundaries:
 
     def test_detect_agy_missing(self, monkeypatch):
         monkeypatch.setattr(bridge.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(bridge, "_default_extra_bin_dirs", lambda: ())
         st = bridge.detect_agy()
         assert st == bridge.AgyStatus(installed=False, binary_path=None, agents=())
 
@@ -374,3 +379,110 @@ class TestRunnerBoundaries:
         assert res_to.ok is False
         assert res_to.status == "TIMEOUT"
         assert res_to.exit_code == 124
+
+
+class TestResolveBinaryFallback:
+    def test_falls_back_to_extra_dirs_when_which_returns_none(self, monkeypatch, tmp_path: Path):
+        monkeypatch.setattr(bridge.shutil, "which", lambda _name: None)
+        non_exec_dir = tmp_path / "nonexec"
+        exec_dir = tmp_path / "exec"
+        non_exec_dir.mkdir()
+        exec_dir.mkdir()
+
+        non_exec = non_exec_dir / "agy"
+        non_exec.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(non_exec, 0o644)
+
+        executable = exec_dir / "agy"
+        executable.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(executable, 0o755)
+
+        resolved = bridge._resolve_binary("agy", extra_dirs=(non_exec_dir, exec_dir))
+        assert resolved == str(executable)
+        assert bridge._resolve_binary("agy", extra_dirs=(non_exec_dir,)) is None
+        assert bridge._resolve_binary("agy", extra_dirs=()) is None
+
+    def test_prefers_path_over_extra_dirs(self, monkeypatch, tmp_path: Path):
+        monkeypatch.setattr(bridge.shutil, "which", lambda name: f"/path/bin/{name}")
+        assert bridge._resolve_binary("agy", extra_dirs=(tmp_path,)) == "/path/bin/agy"
+
+
+class TestUsageTracking:
+    def test_read_usage_tolerates_missing_and_corrupt_files(self, tmp_path: Path):
+        missing = tmp_path / "antigravity_usage.json"
+        default = bridge.read_usage(usage_path=missing)
+        assert default == {
+            "total_calls": 0,
+            "failed_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+            "cache_read_tokens": 0,
+            "total_tokens": 0,
+            "last_used_at": None,
+            "last_model": None,
+            "today_calls": 0,
+            "today_tokens": 0,
+            "daily": {},
+        }
+
+        missing.write_text("{corrupt json", encoding="utf-8")
+        assert bridge.read_usage(usage_path=missing) == default
+
+        missing.write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
+        assert bridge.read_usage(usage_path=missing) == default
+
+    def test_record_usage_persists_accumulates_and_prunes(self, tmp_path: Path):
+        usage_file = tmp_path / "antigravity_usage.json"
+        day1 = datetime(2026, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
+        day2 = datetime(2026, 5, 10, 12, 30, 0, tzinfo=timezone.utc)
+
+        res1 = bridge.AgyRunResult(
+            ok=True,
+            response="ok",
+            conversation_id="c1",
+            status="SUCCESS",
+            exit_code=0,
+            usage={
+                "input_tokens": 1000,
+                "output_tokens": 200,
+                "thinking_tokens": 50,
+                "cache_read_tokens": 300,
+                "total_tokens": 1250,
+            },
+        )
+        st1 = bridge.record_usage(res1, model="gemini-4-neon", usage_path=usage_file, now=day1)
+        assert st1["total_calls"] == 1
+        assert st1["failed_calls"] == 0
+        assert st1["total_tokens"] == 1250
+        assert st1["thinking_tokens"] == 50
+        assert st1["today_calls"] == 1
+        assert st1["today_tokens"] == 1250
+        assert st1["last_model"] == "gemini-4-neon"
+        assert st1["last_used_at"] == "2026-04-01T10:00:00Z"
+
+        # On a later date (>30 days later), old daily entry is pruned on write
+        # and today_calls/today_tokens reflect only day2.
+        res2 = bridge.AgyRunResult(
+            ok=False,
+            response="",
+            conversation_id="c2",
+            status="ERROR",
+            exit_code=1,
+            usage={"input_tokens": 100, "output_tokens": 10, "thinking_tokens": 5},
+        )
+        st2 = bridge.record_usage(res2, model=None, usage_path=usage_file, now=day2)
+        assert st2["total_calls"] == 2
+        assert st2["failed_calls"] == 1
+        assert st2["input_tokens"] == 1100
+        assert st2["output_tokens"] == 210
+        assert st2["thinking_tokens"] == 55
+        assert st2["total_tokens"] == 1365
+        assert st2["today_calls"] == 1
+        assert st2["today_tokens"] == 115
+        assert st2["last_model"] == "gemini-4-neon"
+        assert "2026-04-01" not in st2["daily"]
+        assert "2026-05-10" in st2["daily"]
+
+        reloaded = bridge.read_usage(usage_path=usage_file, now=day2)
+        assert reloaded == st2
