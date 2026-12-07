@@ -812,7 +812,7 @@ function refreshCurrentView() {
   const view = activeItem ? activeItem.dataset.view : 'overview';
   window.scrollTo(0, 0);   // a new view starts at its top, not where the last one was
   if (view === 'overview') { loadStatus().then(() => loadProfiles()); loadAntigravityStatus(); loadProjectUsage(); loadUsageSummary(); loadActivityPreview(); }
-  if (view === 'profiles') loadProfilesTable();
+  if (view === 'profiles') { loadProfilesTable(); loadAntigravityStatus(); }
   if (view === 'activity') loadActivity();
   if (view === 'settings') loadSettings();
 }
@@ -3471,19 +3471,23 @@ function setAntigravityBusy(busy) {
   _antigravityBusy = busy;
   const mcpEl = document.getElementById('antigravityMcpToggle');
   const bidirEl = document.getElementById('antigravityBidirToggle');
-  const overviewEl = document.getElementById('antigravityOverviewToggle');
   if (mcpEl) mcpEl.classList.toggle('busy', busy);
   if (bidirEl) bidirEl.classList.toggle('busy', busy);
-  if (overviewEl) overviewEl.classList.toggle('busy', busy);
+  document.querySelectorAll('[data-antigravity-toggle="1"]').forEach((el) => el.classList.toggle('busy', busy));
 }
 
 function renderAntigravityOverviewCard(status) {
-  const slot = document.getElementById('antigravityOverviewSlot');
-  if (!slot) return;
+  const slots = [
+    document.getElementById('antigravityOverviewSlot'),
+    document.getElementById('antigravityProfilesSlot'),
+  ].filter(Boolean);
+  if (!slots.length) return;
   const visible = Boolean(status && (status.installed || status.claude_registered || status.agy_registered));
   if (!visible) {
-    slot.style.display = 'none';
-    slot.innerHTML = '';
+    slots.forEach((slot) => {
+      slot.style.display = 'none';
+      slot.innerHTML = '';
+    });
     return;
   }
   const active = Boolean(status.claude_registered);
@@ -3512,8 +3516,7 @@ function renderAntigravityOverviewCard(status) {
     ? `<span class="p-status-word" style="color:var(--good);background:var(--good-soft)">${esc(t('antigravity.overview.status_active'))}</span>`
     : `<span class="p-disabled-badge">${esc(t('antigravity.overview.status_disabled'))}</span>`;
 
-  slot.style.display = '';
-  slot.innerHTML = `
+  const cardHtml = `
     <div class="p-card ${active ? 'active-card' : ''}" data-antigravity-card="1">
       <div class="p-top">
         <div class="p-icon kind-gemini">${GEMINI_ICON}</div>
@@ -3544,10 +3547,14 @@ function renderAntigravityOverviewCard(status) {
       <div class="p-foot">
         <div class="p-foot-spacer"></div>
         <span>${esc(t('antigravity.overview.mcp_bridge'))}</span>
-        <div class="toggle ${active ? '' : 'off'}${_antigravityBusy ? ' busy' : ''}" id="antigravityOverviewToggle"><div class="toggle-knob"></div></div>
+        <div class="toggle ${active ? '' : 'off'}${_antigravityBusy ? ' busy' : ''}" data-antigravity-toggle="1"><div class="toggle-knob"></div></div>
       </div>
     </div>
   `;
+  slots.forEach((slot) => {
+    slot.style.display = '';
+    slot.innerHTML = cardHtml;
+  });
 }
 
 function renderAntigravityStatus(status) {
@@ -4457,7 +4464,7 @@ function switchView(view, { history = 'push' } = {}) {
   });
 
   if (view === 'overview') { loadStatus().then(() => loadProfiles()); loadAntigravityStatus(); loadProjectUsage(); loadUsageSummary(); loadActivityPreview(); }
-  if (view === 'profiles') loadProfilesTable();
+  if (view === 'profiles') { loadProfilesTable(); loadAntigravityStatus(); }
   if (view === 'stats') loadStats();
   if (view === 'activity') { renderActivityFilters(); loadActivity(); }
   if (view === 'settings') { setSettingsGroup(_settingsGroup, { sync: false }); loadSettings(); loadModelParity(); }
@@ -4682,12 +4689,14 @@ document.getElementById('codexCliToggle').addEventListener('click', toggleCodexC
 document.getElementById('grokCliToggle').addEventListener('click', toggleGrokCli);
 document.getElementById('antigravityMcpToggle').addEventListener('click', toggleAntigravityMcp);
 document.getElementById('antigravityBidirToggle').addEventListener('click', toggleAntigravityBidir);
-const _agyOverviewSlot = document.getElementById('antigravityOverviewSlot');
-if (_agyOverviewSlot) {
-  _agyOverviewSlot.addEventListener('click', (e) => {
-    if (e.target.closest('#antigravityOverviewToggle')) toggleAntigravityMcp();
-  });
-}
+['antigravityOverviewSlot', 'antigravityProfilesSlot'].forEach((slotId) => {
+  const slot = document.getElementById(slotId);
+  if (slot) {
+    slot.addEventListener('click', (e) => {
+      if (e.target.closest('[data-antigravity-toggle="1"]')) toggleAntigravityMcp();
+    });
+  }
+});
 document.getElementById('autostartToggle').addEventListener('click', toggleAutostart);
 document.getElementById('regenTokenBtn').addEventListener('click', regeneratePlaceholderToken);
 document.getElementById('killProcessBtn').addEventListener('click', killProcess);
