@@ -2396,6 +2396,120 @@ def reauth(port: int) -> int:
     return 0
 
 
+def antigravity_mcp_cmd(direction: str = "antigravity") -> int:
+    """Run the stdlib MCP stdio bridge server for Google Antigravity."""
+    from . import antigravity_mcp
+
+    return antigravity_mcp.serve_stdio(direction=direction)
+
+
+def setup_antigravity(
+    *,
+    bidirectional: bool = False,
+    dry_run: bool = False,
+    uninstall: bool = False,
+    detect_fn=None,
+    runner=None,
+    which_fn=None,
+) -> int:
+    """Wire (or remove) the Antigravity MCP server in Claude Code and optionally `agy`."""
+    from . import antigravity_bridge
+
+    detect = detect_fn or antigravity_bridge.detect_agy
+    run_cmd = runner or _run_tool
+    which = which_fn or shutil.which
+
+    agy_status = detect()
+    if agy_status.installed:
+        agents_note = (
+            f" (agents: {', '.join(agy_status.agents)})" if agy_status.agents else ""
+        )
+        print(f"Google Antigravity (`agy`): found at {agy_status.binary_path}{agents_note}")
+    else:
+        print("Google Antigravity (`agy`): not found on PATH")
+
+    commands: list[list[str]] = []
+    if uninstall:
+        commands.append(["claude", "mcp", "remove", "--scope", "user", "antigravity"])
+        if bidirectional:
+            commands.append(["agy", "mcp", "remove", "claude-unlimited"])
+    else:
+        commands.append(
+            [
+                "claude",
+                "mcp",
+                "add",
+                "--scope",
+                "user",
+                "antigravity",
+                "--",
+                "claude-unlimited",
+                "antigravity-mcp",
+            ]
+        )
+        if bidirectional:
+            commands.append(
+                [
+                    "agy",
+                    "mcp",
+                    "add",
+                    "claude-unlimited",
+                    "--",
+                    "claude-unlimited",
+                    "antigravity-mcp",
+                    "--direction",
+                    "claude",
+                ]
+            )
+
+    if dry_run:
+        print("\nDry run — commands that would be executed:")
+        for cmd in commands:
+            print(f"  {shlex.join(cmd)}")
+        if not uninstall:
+            print(
+                "\nExample usage in Claude Code:\n"
+                "  Use the `antigravity_run`, `antigravity_continue`, and `antigravity_status` MCP tools."
+            )
+            if bidirectional:
+                print(
+                    "Example usage in Antigravity (`agy`):\n"
+                    "  Use the `claude_unlimited_run` MCP tool to delegate back to your Claude Unlimited pool."
+                )
+        return 0
+
+    ok = True
+    for cmd in commands:
+        if runner is None and not which(cmd[0]):
+            print(f"Error: `{cmd[0]}` was not found on PATH.", file=sys.stderr)
+            ok = False
+            continue
+        print(f"Running: {shlex.join(cmd)}")
+        proc = run_cmd(cmd)
+        if proc.returncode != 0:
+            print(
+                f"Command failed (exit {proc.returncode}): {shlex.join(cmd)}",
+                file=sys.stderr,
+            )
+            ok = False
+
+    if ok and not uninstall:
+        print(
+            "\nAntigravity MCP bridge configured.\n"
+            "In Claude Code, delegate tasks with `antigravity_run`, follow up with "
+            "`antigravity_continue`, or check setup with `antigravity_status`."
+        )
+        if bidirectional:
+            print(
+                "In Antigravity (`agy`), delegate back to your Claude Unlimited pool "
+                "with `claude_unlimited_run`."
+            )
+    elif ok and uninstall:
+        print("\nAntigravity MCP bridge removed.")
+
+    return 0 if ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="claude-unlimited", add_help=True,
@@ -2467,6 +2581,26 @@ def main(argv=None) -> int:
                                help="skip the confirmation prompt")
     purge_parser.add_argument("--port", type=int, default=DEFAULT_PORT)
 
+    agy_mcp_p = sub.add_parser(
+        "antigravity-mcp",
+        help="run the stdio MCP server bridging Claude Code and Google Antigravity (`agy`)")
+    agy_mcp_p.add_argument(
+        "--direction", choices=("antigravity", "claude"), default="antigravity",
+        help="tool direction: 'antigravity' exposes agy to Claude Code; 'claude' exposes claude-unlimited to agy")
+
+    setup_agy_p = sub.add_parser(
+        "setup-antigravity",
+        help="wire the Antigravity MCP bridge in Claude Code (and optionally inside `agy`)")
+    setup_agy_p.add_argument(
+        "--bidirectional", action="store_true",
+        help="also register the `claude-unlimited` MCP server inside `agy`")
+    setup_agy_p.add_argument(
+        "--dry-run", action="store_true",
+        help="print the registration commands without executing them")
+    setup_agy_p.add_argument(
+        "--uninstall", action="store_true",
+        help="remove the registered Antigravity MCP server(s)")
+
     args, unknown = parser.parse_known_args(argv)
     if args.cmd == "start":
         return start(args.port)
@@ -2506,6 +2640,14 @@ def main(argv=None) -> int:
         return restart(args.port)
     if args.cmd == "purge":
         return purge(args.port, assume_yes=args.yes)
+    if args.cmd == "antigravity-mcp":
+        return antigravity_mcp_cmd(direction=args.direction)
+    if args.cmd == "setup-antigravity":
+        return setup_antigravity(
+            bidirectional=args.bidirectional,
+            dry_run=args.dry_run,
+            uninstall=args.uninstall,
+        )
 
     parser.print_help()
     return 0
