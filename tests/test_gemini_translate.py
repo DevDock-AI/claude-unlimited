@@ -1,0 +1,220 @@
+"""Tests for claude_unlimited.gemini_translate (request & SSE response)."""
+
+from __future__ import annotations
+
+import json
+
+from claude_unlimited import codex_state, gemini_translate
+from claude_unlimited.openai_models import OpenAIModelTarget
+from claude_unlimited.openai_translate import assemble_message_from_sse
+
+
+def _parse_sse(chunks: list[bytes]) -> list[tuple[str, dict]]:
+    raw = b"".join(chunks).decode("utf-8")
+    events = []
+    for frame in raw.strip().split("\n\n"):
+        if not frame.strip():
+            continue
+        ev_name, data_obj = "", {}
+        for line in frame.splitlines():
+            if line.startswith("event: "):
+                ev_name = line[len("event: "):]
+            elif line.startswith("data: "):
+                data_obj = json.loads(line[len("data: "):])
+        events.append((ev_name, data_obj))
+    return events
+
+
+def test_request_system_messages_images_and_generation_config():
+    body = {
+        "model": "claude-opus-5-5",
+        "system": [{"type": "text", "text": "Be concise."}],
+        "max_tokens": 1024,
+        "temperature": 0.3,
+        "top_p": 0.9,
+        "stop_sequences": ["END"],
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Look at this"},
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="},
+                    },
+                ],
+            },
+            {"role": "assistant", "content": "Got it."},
+        ],
+    }
+    out = gemini_translate.anthropic_request_to_gemini(body, OpenAIModelTarget("gemini-4-neon", "high"))
+    assert out["systemInstruction"] == {"parts": [{"text": "Be concise."}]}
+    # Consecutive user messages merged into one entry
+    assert len(out["contents"]) == 2
+    assert out["contents"][0]["role"] == "user"
+    assert len(out["contents"][0]["parts"]) == 3
+    assert out["contents"][0]["parts"][2] == {"inlineData": {"mimeType": "image/png", "data": "iVBORw=="}}
+    assert out["contents"][1] == {"role": "model", "parts": [{"text": "Got it."}]}
+    assert out["generationConfig"] == {
+        "maxOutputTokens": 1024,
+        "temperature": 0.3,
+        "topP": 0.9,
+        "stopSequences": ["END"],
+        "thinkingConfig": {"thinkingLevel": "HIGH", "includeThoughts": True},
+    }
+
+
+def test_request_effort_none_sets_thinking_budget_zero():
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    out = gemini_translate.anthropic_request_to_gemini(body, OpenAIModelTarget("gemini-3.8-flash", "none"))
+    assert out["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_request_sanitizes_tool_schemas_and_maps_tool_choice():
+    body = {
+        "messages": [{"role": "user", "content": "run"}],
+        "tools": [
+            {
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "title": "ReadFile",
+                    "type": "object",
+                    "additionalProperties": False,
+                    "$defs": {"X": {"type": "string"}},
+                    "properties": {
+                        "path": {"type": "string", "default": "a.txt", "examples": ["b.txt"]},
+                        "encoding": {"type": ["string", "null"]},
+                        "limit": {"type": "integer", "exclusiveMinimum": 0},
+                    },
+                    "required": ["path", "missing_field"],
+                },
+            }
+        ],
+        "tool_choice": {"type": "tool", "name": "read_file"},
+    }
+    out = gemini_translate.anthropic_request_to_gemini(body, OpenAIModelTarget("gemini-4-neon", "medium"))
+    decl = out["tools"][0]["functionDeclarations"][0]
+    params = decl["parameters"]
+    for forbidden in ("$schema", "title", "additionalProperties", "$defs"):
+        assert forbidden not in params
+    assert params["properties"]["path"] == {"type": "string"}
+    assert params["properties"]["encoding"] == {"type": "string", "nullable": True}
+    assert params["properties"]["limit"] == {"type": "integer"}
+    assert params["required"] == ["path"]
+    assert out["toolConfig"] == {
+        "functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["read_file"]}
+    }
+
+
+def test_request_replays_thought_signature_and_maps_tool_result():
+    body = {
+        "messages": [
+            {"role": "user", "content": "check"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_gem_123", "name": "bash", "input": {"cmd": "ls"}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_gem_123", "content": "file.py"},
+                ],
+            },
+        ]
+    }
+    def lookup(anchors):
+        assert codex_state.anchor_for_call("toolu_gem_123") in anchors
+        return [{"type": "gemini_thought_signature", "call_id": "toolu_gem_123", "encrypted_content": "sig-abc"}]
+
+    out = gemini_translate.anthropic_request_to_gemini(
+        body, OpenAIModelTarget("gemini-4-neon", "high"), reasoning_lookup=lookup
+    )
+    model_part = out["contents"][1]["parts"][0]
+    assert model_part["functionCall"] == {"name": "bash", "args": {"cmd": "ls"}}
+    assert model_part["thoughtSignature"] == "sig-abc"
+
+    user_resp = out["contents"][2]["parts"][0]
+    assert user_resp == {"functionResponse": {"name": "bash", "response": {"result": "file.py"}}}
+
+
+def test_response_translator_thinking_text_tool_use_and_usage():
+    tr = gemini_translate.GeminiResponseTranslator()
+    chunks = []
+    chunks.extend(tr.feed({
+        "modelVersion": "gemini-4-neon",
+        "candidates": [{
+            "content": {
+                "role": "model",
+                "parts": [
+                    {"thought": True, "text": "Let me think..."},
+                    {"text": "Checking now."},
+                    {
+                        "functionCall": {"name": "bash", "args": {"cmd": "pwd"}},
+                        "thoughtSignature": "sig-xyz",
+                    },
+                ],
+            },
+            "finishReason": "STOP",
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 200,
+            "cachedContentTokenCount": 50,
+            "candidatesTokenCount": 30,
+            "thoughtsTokenCount": 40,
+        },
+    }))
+    assert tr.finished is True
+    events = _parse_sse(chunks)
+    names = [e[0] for e in events]
+    assert names[0] == "message_start"
+    assert names[-2] == "message_delta"
+    assert names[-1] == "message_stop"
+
+    msg = assemble_message_from_sse(iter(chunks))
+    assert msg["model"] == "gemini-4-neon"
+    assert msg["stop_reason"] == "tool_use"
+    assert msg["usage"]["input_tokens"] == 150
+    assert msg["usage"]["cache_read_input_tokens"] == 50
+    assert msg["usage"]["output_tokens"] == 70
+    assert msg["content"][0] == {"type": "thinking", "thinking": "Let me think..."}
+    assert msg["content"][1] == {"type": "text", "text": "Checking now."}
+    assert msg["content"][2]["type"] == "tool_use"
+    assert msg["content"][2]["name"] == "bash"
+    assert msg["content"][2]["input"] == {"cmd": "pwd"}
+    assert msg["content"][2]["id"].startswith("toolu_gem_")
+
+    anchors, items = tr.drain_reasoning()
+    assert codex_state.anchor_for_call(msg["content"][2]["id"]) in anchors
+    assert items == [{
+        "type": "gemini_thought_signature",
+        "call_id": msg["content"][2]["id"],
+        "encrypted_content": "sig-xyz",
+    }]
+
+
+def test_response_translator_finish_closes_stream_without_finish_reason():
+    tr = gemini_translate.GeminiResponseTranslator()
+    chunks = list(tr.feed({
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "partial"}]}}],
+    }))
+    assert tr.finished is False
+    chunks.extend(tr.finish())
+    assert tr.finished is True
+    msg = assemble_message_from_sse(iter(chunks))
+    assert msg["stop_reason"] == "end_turn"
+    assert msg["content"] == [{"type": "text", "text": "partial"}]
+
+
+def test_response_translator_maps_max_tokens_and_safety():
+    for reason, expected in (("MAX_TOKENS", "max_tokens"), ("SAFETY", "refusal"), ("RECITATION", "refusal")):
+        tr = gemini_translate.GeminiResponseTranslator()
+        chunks = list(tr.feed({
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "x"}]}, "finishReason": reason}],
+        }))
+        msg = assemble_message_from_sse(iter(chunks))
+        assert msg["stop_reason"] == expected
