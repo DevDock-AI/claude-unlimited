@@ -343,6 +343,7 @@
      as --accent-ink. */
   .toggle-knob { position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--knob-on); }
   .toggle.off .toggle-knob { right: auto; left: 2px; background: var(--text-faint); }
+  .toggle.busy { opacity: 0.45; pointer-events: none; cursor: progress; }
 
   .empty { color: var(--text-faint); font-size: var(--fs-body); padding: 24px; text-align: center;
            border: 1px dashed var(--border); border-radius: 12px; }
@@ -1615,6 +1616,30 @@
         </div>
         <div class="routing-explainer">
           <div data-i18n="settings.grok_cli.terms">Read this before turning it on: serving a Grok subscription through a third-party proxy is your responsibility under xAI's terms. xAI has not said whether moving one person's work between several subscriptions is allowed. Each account stays subject to its own plan's terms, and the risk to those accounts is yours.</div>
+        </div>
+      </div>
+    </div>
+
+    <div data-sgroup="routing" class="section" id="antigravityMcpSection">
+      <div class="section-head">
+        <div class="section-title" data-i18n="settings.antigravity.title">Antigravity MCP bridge</div>
+        <div class="section-sub" data-i18n="settings.antigravity.sub">Let Claude Code delegate subagents to your official agy CLI (Google AI Ultra, no API key needed)</div>
+      </div>
+      <div class="section-body">
+        <div class="field-sub" id="antigravityStatusLine" data-i18n="settings.antigravity.checking">Checking Antigravity CLI status…</div>
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.antigravity.enable_label">Enable Antigravity MCP bridge</div>
+            <div class="field-sub" data-i18n="settings.antigravity.enable_sub">Registers the antigravity MCP server in Claude Code so it can delegate tasks to agy.</div>
+          </div>
+          <div class="toggle off" id="antigravityMcpToggle"><div class="toggle-knob"></div></div>
+        </div>
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.antigravity.bidir_label">Bidirectional mode (agy → Claude Unlimited)</div>
+            <div class="field-sub" data-i18n="settings.antigravity.bidir_sub">Also registers claude-unlimited as an MCP server in agy so Antigravity agents can delegate back to your Claude pool.</div>
+          </div>
+          <div class="toggle off" id="antigravityBidirToggle"><div class="toggle-knob"></div></div>
         </div>
       </div>
     </div>

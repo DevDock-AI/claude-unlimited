@@ -171,6 +171,7 @@ function applyTranslations() {
   });
   // Built in JS from a placeholder string, so data-i18n can't retranslate it.
   renderParityBanner();
+  if (_lastAntigravityStatus) renderAntigravityStatus(_lastAntigravityStatus);
 }
 
 async function loadLocales() {
@@ -3271,6 +3272,7 @@ async function loadSettings() {
     setSettingsLoadFailed(e);
   }
   await loadDaemonServiceStatus();
+  await loadAntigravityStatus();
   await loadProcessStats();
   await loadPlaceholderToken();
   const hostsLine = document.getElementById('hostsLine');
@@ -3460,6 +3462,140 @@ async function toggleCodexCli() {
 async function toggleGrokCli() {
   const el = document.getElementById('grokCliToggle');
   await patchSettingToggle(el, 'grok_cli_serving', el.classList.contains('off'));
+}
+
+let _lastAntigravityStatus = null;
+let _antigravityBusy = false;
+
+function setAntigravityBusy(busy) {
+  _antigravityBusy = busy;
+  const mcpEl = document.getElementById('antigravityMcpToggle');
+  const bidirEl = document.getElementById('antigravityBidirToggle');
+  if (mcpEl) mcpEl.classList.toggle('busy', busy);
+  if (bidirEl) bidirEl.classList.toggle('busy', busy);
+}
+
+function renderAntigravityStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  _lastAntigravityStatus = status;
+  const line = document.getElementById('antigravityStatusLine');
+  const mcpEl = document.getElementById('antigravityMcpToggle');
+  const bidirEl = document.getElementById('antigravityBidirToggle');
+  if (mcpEl) setToggleState(mcpEl, Boolean(status.claude_registered));
+  if (bidirEl) setToggleState(bidirEl, Boolean(status.agy_registered));
+  if (!line) return;
+  const parts = [];
+  if (status.installed) {
+    parts.push(t('settings.antigravity.status_found'));
+    const count = Array.isArray(status.agents) ? status.agents.length : 0;
+    if (count > 0) {
+      parts.push(t('settings.antigravity.status_agents').replace('{n}', String(count)));
+    }
+  } else {
+    parts.push(t('settings.antigravity.status_not_found'));
+  }
+  parts.push(
+    status.claude_registered
+      ? t('settings.antigravity.status_claude_on')
+      : t('settings.antigravity.status_claude_off')
+  );
+  if (status.installed || status.agy_registered) {
+    parts.push(
+      status.agy_registered
+        ? t('settings.antigravity.status_agy_on')
+        : t('settings.antigravity.status_agy_off')
+    );
+  }
+  line.textContent = parts.join(' · ');
+}
+
+async function loadAntigravityStatus() {
+  try {
+    const status = await api('/api/antigravity/status');
+    renderAntigravityStatus(status);
+  } catch (e) {
+    // Older daemons or unreachable endpoints fail silently.
+  }
+}
+
+async function applyAntigravitySetup(enabled, bidirectional) {
+  setAntigravityBusy(true);
+  try {
+    const res = await api('/api/antigravity/setup', {
+      method: 'POST',
+      body: JSON.stringify({ enabled, bidirectional }),
+    });
+    if (res && res.status) {
+      renderAntigravityStatus(res.status);
+    } else {
+      await loadAntigravityStatus();
+    }
+    showToast(
+      'success',
+      enabled ? t('settings.antigravity.toast_enabled') : t('settings.antigravity.toast_disabled')
+    );
+  } catch (err) {
+    showToast('error', t('settings.antigravity.toast_failed'), err.message);
+    await loadAntigravityStatus();
+  } finally {
+    setAntigravityBusy(false);
+  }
+}
+
+async function toggleAntigravityMcp() {
+  if (_antigravityBusy) return;
+  const mcpEl = document.getElementById('antigravityMcpToggle');
+  const bidirEl = document.getElementById('antigravityBidirToggle');
+  if (!mcpEl) return;
+  const nextEnabled = mcpEl.classList.contains('off');
+  const bidirOn = bidirEl ? !bidirEl.classList.contains('off') : false;
+  const bidirectional = nextEnabled
+    ? bidirOn
+    : Boolean(bidirOn || (_lastAntigravityStatus && _lastAntigravityStatus.agy_registered));
+  await applyAntigravitySetup(nextEnabled, bidirectional);
+}
+
+async function toggleAntigravityBidir() {
+  if (_antigravityBusy) return;
+  const mcpEl = document.getElementById('antigravityMcpToggle');
+  const bidirEl = document.getElementById('antigravityBidirToggle');
+  if (!bidirEl) return;
+  const nextBidir = bidirEl.classList.contains('off');
+  const primaryOn = mcpEl ? !mcpEl.classList.contains('off') : false;
+  if (nextBidir) {
+    await applyAntigravitySetup(true, true);
+    return;
+  }
+  if (!primaryOn) {
+    setToggleState(bidirEl, false);
+    return;
+  }
+  if (_lastAntigravityStatus && _lastAntigravityStatus.agy_registered) {
+    setAntigravityBusy(true);
+    try {
+      await api('/api/antigravity/setup', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: false, bidirectional: true }),
+      });
+      const res = await api('/api/antigravity/setup', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: true, bidirectional: false }),
+      });
+      if (res && res.status) {
+        renderAntigravityStatus(res.status);
+      } else {
+        await loadAntigravityStatus();
+      }
+      showToast('success', t('settings.antigravity.toast_enabled'));
+    } catch (err) {
+      showToast('error', t('settings.antigravity.toast_failed'), err.message);
+      await loadAntigravityStatus();
+    } finally {
+      setAntigravityBusy(false);
+    }
+    return;
+  }
+  setToggleState(bidirEl, false);
 }
 
 async function toggleCodexSpendCredits() {
@@ -4468,6 +4604,8 @@ document.getElementById('fableLimitAllToggle').addEventListener('click', toggleF
 document.getElementById('codexSpendCreditsToggle').addEventListener('click', toggleCodexSpendCredits);
 document.getElementById('codexCliToggle').addEventListener('click', toggleCodexCli);
 document.getElementById('grokCliToggle').addEventListener('click', toggleGrokCli);
+document.getElementById('antigravityMcpToggle').addEventListener('click', toggleAntigravityMcp);
+document.getElementById('antigravityBidirToggle').addEventListener('click', toggleAntigravityBidir);
 document.getElementById('autostartToggle').addEventListener('click', toggleAutostart);
 document.getElementById('regenTokenBtn').addEventListener('click', regeneratePlaceholderToken);
 document.getElementById('killProcessBtn').addEventListener('click', killProcess);

@@ -46,6 +46,7 @@ from . import db
 from . import usage_probe
 from . import activity
 from . import anthropic_oauth, oauth_credential
+from . import antigravity_bridge
 from . import codex_cli
 from . import connection_test
 from . import context_window
@@ -865,6 +866,10 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, _widget_state())
             return
 
+        if path == "/api/antigravity/status":
+            self._send_json(200, antigravity_bridge.bridge_status())
+            return
+
         if path == "/api/settings":
             pool = load_pool()
             self._send_json(200, {
@@ -1165,6 +1170,36 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # Keeps background usage checks running while someone is here.
             _note_user_activity()
             self._send_json(200, {"active": True})
+            return
+
+        if path == "/api/antigravity/setup":
+            try:
+                body = self._read_json_body()
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(400, {"error": "invalid_json", "message": str(exc)})
+                return
+            if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+                self._send_json(
+                    400,
+                    {"error": "validation", "message": "enabled must be a boolean"},
+                )
+                return
+            bidirectional = body.get("bidirectional", False)
+            if not isinstance(bidirectional, bool):
+                self._send_json(
+                    400,
+                    {"error": "validation", "message": "bidirectional must be a boolean"},
+                )
+                return
+            result = antigravity_bridge.configure_mcp(
+                enabled=body["enabled"],
+                bidirectional=bidirectional,
+            )
+            if not result.get("ok"):
+                msg = "; ".join(result.get("errors") or []) or "Antigravity MCP setup failed"
+                self._send_json(500, {"error": msg, **result})
+                return
+            self._send_json(200, result)
             return
 
         if path == "/api/profiles":

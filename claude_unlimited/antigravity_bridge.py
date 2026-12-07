@@ -518,3 +518,169 @@ def run_claude_delegate(
     return parse_claude_json_output(
         proc.stdout or "", exit_code=proc.returncode, raw_stderr=proc.stderr or ""
     )
+
+
+def _resolve_cli_binary(
+    binary: Optional[str], default_name: str, *, has_runner: bool
+) -> Optional[str]:
+    if binary == "":
+        return None
+    if binary is None:
+        return shutil.which(default_name)
+    return shutil.which(binary) or (
+        binary if (has_runner or Path(binary).exists()) else None
+    )
+
+
+def is_claude_mcp_registered(claude_json_path: Optional[Path] = None) -> bool:
+    """Return True if `mcpServers.antigravity` is present in `~/.claude.json`."""
+    path = claude_json_path if claude_json_path is not None else Path.home() / ".claude.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    return servers.get("antigravity") is not None
+
+
+def is_agy_mcp_registered(
+    *, binary: Optional[str] = None, runner: Optional[SubprocessRunner] = None
+) -> bool:
+    """Return True if `agy mcp list` includes a `claude-unlimited` entry."""
+    resolved = _resolve_cli_binary(binary, "agy", has_runner=runner is not None)
+    if not resolved:
+        return False
+    run_fn = runner or _default_runner
+    try:
+        proc = run_fn([resolved, "mcp", "list"], timeout=10.0)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0 or not proc.stdout:
+        return False
+    for raw_line in proc.stdout.splitlines():
+        parts = raw_line.strip().split()
+        if parts and parts[0] == "claude-unlimited":
+            return True
+    return False
+
+
+def bridge_status(
+    *,
+    binary: Optional[str] = None,
+    claude_json_path: Optional[Path] = None,
+    runner: Optional[SubprocessRunner] = None,
+) -> dict[str, Any]:
+    """Inspect `agy` availability, agents, and Claude Code / `agy` MCP registration."""
+    agy_status = detect_agy(binary=binary, runner=runner)
+    claude_registered = is_claude_mcp_registered(claude_json_path=claude_json_path)
+    agy_registered = (
+        is_agy_mcp_registered(binary=agy_status.binary_path, runner=runner)
+        if agy_status.installed
+        else False
+    )
+    return {
+        "installed": agy_status.installed,
+        "binary_path": agy_status.binary_path,
+        "agents": list(agy_status.agents),
+        "claude_registered": claude_registered,
+        "agy_registered": agy_registered,
+    }
+
+
+def configure_mcp(
+    *,
+    enabled: bool,
+    bidirectional: bool = False,
+    claude_bin: Optional[str] = None,
+    agy_bin: Optional[str] = None,
+    claude_unlimited_bin: str = "claude-unlimited",
+    runner: Optional[SubprocessRunner] = None,
+    claude_json_path: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Register or unregister the Antigravity MCP bridge in Claude Code (and optionally `agy`)."""
+    run_fn = runner or _default_runner
+    errors: list[str] = []
+
+    resolved_claude = _resolve_cli_binary(
+        claude_bin, "claude", has_runner=runner is not None
+    )
+    if not resolved_claude:
+        errors.append("claude CLI not found on PATH")
+    else:
+        if enabled:
+            claude_cmd = [
+                resolved_claude,
+                "mcp",
+                "add",
+                "--scope",
+                "user",
+                "antigravity",
+                "--",
+                claude_unlimited_bin,
+                "antigravity-mcp",
+            ]
+        else:
+            claude_cmd = [
+                resolved_claude,
+                "mcp",
+                "remove",
+                "--scope",
+                "user",
+                "antigravity",
+            ]
+        try:
+            proc = run_fn(claude_cmd, timeout=30.0)
+            if proc.returncode != 0:
+                detail = (
+                    (proc.stderr or "").strip()
+                    or (proc.stdout or "").strip()
+                    or f"claude mcp command exited with code {proc.returncode}"
+                )
+                errors.append(detail)
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(str(exc))
+
+    resolved_agy = _resolve_cli_binary(
+        agy_bin, "agy", has_runner=runner is not None
+    )
+    if bidirectional and resolved_agy:
+        if enabled:
+            agy_cmd = [
+                resolved_agy,
+                "mcp",
+                "add",
+                "claude-unlimited",
+                "--",
+                claude_unlimited_bin,
+                "antigravity-mcp",
+                "--direction",
+                "claude",
+            ]
+        else:
+            agy_cmd = [resolved_agy, "mcp", "remove", "claude-unlimited"]
+        try:
+            proc = run_fn(agy_cmd, timeout=30.0)
+            if proc.returncode != 0:
+                detail = (
+                    (proc.stderr or "").strip()
+                    or (proc.stdout or "").strip()
+                    or f"agy mcp command exited with code {proc.returncode}"
+                )
+                errors.append(detail)
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(str(exc))
+
+    status = bridge_status(
+        binary=agy_bin,
+        claude_json_path=claude_json_path,
+        runner=runner,
+    )
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "status": status,
+    }
