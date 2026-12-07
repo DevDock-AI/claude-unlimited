@@ -736,5 +736,17 @@
   "settings.grok_parity.col_model": "Grok model",
   "settings.grok_parity.col_effort": "Grok effort",
   "settings.grok_parity.cost_note": "Higher tiers and higher effort use more of a Grok plan's weekly limit.",
-  "modal.detail.grok_model_help_auto": "Currently mapped from whichever Claude model is requested — see Grok model mapping in Settings"
+  "modal.detail.grok_model_help_auto": "Currently mapped from whichever Claude model is requested — see Grok model mapping in Settings",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Route through Gemini models via a Google AI Studio API key",
+  "modal.add_profile.gemini_base_url_label": "Base URL (blank = generativelanguage.googleapis.com; https:// only)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Gemini API key",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Currently mapped from whichever Claude model is requested — see Gemini model mapping in Settings",
+  "profiles.kind_gemini_api": "Gemini API",
+  "profiles.kind_gemini_badge": "Gemini API",
+  "settings.gemini_parity.col_model": "Gemini model",
+  "settings.gemini_parity.col_effort": "Gemini effort",
+  "settings.gemini_parity.cost_note": "Higher tiers and higher thinking effort increase Gemini token usage."
 }

@@ -736,5 +736,17 @@
   "settings.grok_parity.col_model": "Grok-Modell",
   "settings.grok_parity.col_effort": "Grok-Stufe",
   "settings.grok_parity.cost_note": "Höhere Modellstufen und höhere Denkstufen verbrauchen mehr vom Wochenlimit eines Grok-Tarifs.",
-  "modal.detail.grok_model_help_auto": "Wird derzeit aus dem jeweils angefragten Claude-Modell abgeleitet — siehe Grok-Modellzuordnung in den Einstellungen"
+  "modal.detail.grok_model_help_auto": "Wird derzeit aus dem jeweils angefragten Claude-Modell abgeleitet — siehe Grok-Modellzuordnung in den Einstellungen",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Über Gemini-Modelle mit einem Google AI Studio API-Schlüssel weiterleiten",
+  "modal.add_profile.gemini_base_url_label": "Basis-URL (leer = generativelanguage.googleapis.com; nur https://)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Gemini API-Schlüssel",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Wird derzeit aus dem jeweils angefragten Claude-Modell abgeleitet — siehe Gemini-Modellzuordnung in den Einstellungen",
+  "profiles.kind_gemini_api": "Gemini API",
+  "profiles.kind_gemini_badge": "Gemini API",
+  "settings.gemini_parity.col_model": "Gemini-Modell",
+  "settings.gemini_parity.col_effort": "Gemini-Stufe",
+  "settings.gemini_parity.cost_note": "Höhere Modellstufen und höhere Denkstufen erhöhen den Gemini-Tokenverbrauch."
 }

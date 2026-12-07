@@ -240,6 +240,14 @@ function refreshCodexSelectOptions() {
   if (grokModel && grokModel._cuRenderValue) { grokModel._cuOptions = GROK_MODEL_OPTIONS(); grokModel._cuRenderValue(); }
   const grokEffort = document.getElementById('pd_grok_reasoning');
   if (grokEffort && grokEffort._cuRenderValue) { grokEffort._cuOptions = GROK_REASONING_OPTIONS(); grokEffort._cuRenderValue(); }
+  ['f_gemini_model', 'pd_gemini_model'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && el._cuRenderValue) { el._cuOptions = GEMINI_MODEL_OPTIONS(); el._cuRenderValue(); }
+  });
+  ['f_gemini_reasoning', 'pd_gemini_reasoning'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && el._cuRenderValue) { el._cuOptions = GEMINI_REASONING_OPTIONS(); el._cuRenderValue(); }
+  });
 }
 
 async function api(path, opts = {}) {
@@ -838,7 +846,7 @@ function renderStatsRank(rows, { valueOf, metaOf }) {
 
 // One colour per provider kind, from the theme tokens — the same mapping the
 // dock uses, so a Codex line is teal in both places.
-const STATS_KIND_COLOR = { codex: 'var(--codex)', grok: 'var(--grok)', oauth: 'var(--accent)', api: 'var(--text-dim)', other: 'var(--warn)' };
+const STATS_KIND_COLOR = { codex: 'var(--codex)', grok: 'var(--grok)', gemini: 'var(--gemini)', oauth: 'var(--accent)', api: 'var(--text-dim)', other: 'var(--warn)' };
 
 // The chart is drawn by a small vendored chart library (served from /vendor). Hand-rolled
 // SVG got us a shape but no cursor, no hit-testing and no per-point readout;
@@ -965,12 +973,12 @@ function statsCssVar(name) {
 /// CSS var() string means nothing.
 /// "oauth" is our internal kind, not a product. Users see Claude / Codex / API.
 function kindLabel(kind) {
-  const names = { oauth: 'Claude', codex: 'Codex', grok: 'Grok', api: 'API', other: 'Other' };
+  const names = { oauth: 'Claude', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', api: 'API', other: 'Other' };
   return names[kind] || (kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : '');
 }
 
 function statsKindColor(kind) {
-  const map = { codex: '--codex', grok: '--grok', oauth: '--accent', api: '--text-dim' };
+  const map = { codex: '--codex', grok: '--grok', gemini: '--gemini', oauth: '--accent', api: '--text-dim' };
   return statsCssVar(map[kind] || '--warn');
 }
 
@@ -1250,11 +1258,14 @@ const CODEX_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="even
 
 // GROK: a plain ring-and-slash mark, not a vendor logo.
 const GROK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8 16 16 8"/></svg>';
+// GEMINI: four-point star sparkle mark.
+const GEMINI_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z"/></svg>';
 
 function kindIcon(p) {
   if (p.kind === 'oauth') return OAUTH_ICON;
   if (p.kind === 'codex') return CODEX_ICON;
   if (p.kind === 'grok') return GROK_ICON;
+  if (p.kind === 'gemini') return GEMINI_ICON;
   return API_ICON;
 }
 
@@ -1316,6 +1327,9 @@ function liveAgentsPill(p) {
 }
 
 function planBadge(p) {
+  if (p.kind === 'gemini') {
+    return `<span class="plan-badge gemini">${GEMINI_ICON}<span>${esc(t('profiles.kind_gemini_badge'))}</span></span>`;
+  }
   if (p.kind === 'grok') {
     // p.plan is xAI's own tier name ("SuperGrok Lite"), shown as reported; an
     // api_key Profile has no subscription tier.
@@ -1638,6 +1652,7 @@ function renderProfileCard(p) {
   const kindLabel = p.kind === 'oauth' ? '' :
     p.kind === 'codex' ? (p.auth_mode === 'api_key' ? esc(p.base_url || 'api.openai.com') : '') :
     p.kind === 'grok' ? (p.auth_mode === 'api_key' ? esc(p.base_url || 'api.x.ai') : '') :
+    p.kind === 'gemini' ? esc(p.base_url || 'generativelanguage.googleapis.com') :
     esc(p.base_url || 'api.anthropic.com');
 
   const has5h = p.usage_5h_percent !== null && p.usage_5h_percent !== undefined;
@@ -1662,7 +1677,7 @@ function renderProfileCard(p) {
       </div>`;
   // codex uses switch_threshold like oauth (its backend returns
   // percentage-based quota headers); only api kind gets the token budget.
-  const usageBlock = p.kind !== 'api' ? `${bar5h}${bar7d}${modelUsageBars(p)}` : `
+  const usageBlock = (p.kind !== 'api' && p.kind !== 'gemini') ? `${bar5h}${bar7d}${modelUsageBars(p)}` : `
     ${tokensRow}
     <div class="bar-group">
       <div class="bar-label-row"><span>${esc(t('profile.cost_estimated'))}</span><span class="mono-num">${p.cost_usd_total !== null ? '$' + p.cost_usd_total.toFixed(2) : '—'}</span></div>
@@ -1674,7 +1689,7 @@ function renderProfileCard(p) {
   return `
     <div class="p-card ${isActive ? 'active-card' : ''}${tagClass}" data-id="${esc(p.id)}"${tagStyle}>
       <div class="p-top">
-        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}">${kindIcon(p)}</div>
+        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}${p.kind === 'gemini' ? ' kind-gemini' : ''}">${kindIcon(p)}</div>
         <span class="p-name">${esc(p.name)}</span>
         ${planBadge(p)}${tokenExpiryTag(p)}${subagentTag(p)}${fableLeaveTag(p)}${loadSharePill(p)}${liveAgentsPill(p)}
         ${p.in_use_now ? `<span class="used-now-pill"><span class="used-now-dot"></span>${esc(t('profiles.used_now_tag'))}</span>` : ''}
@@ -1754,6 +1769,9 @@ let _profileStatusFilter = 'all';
 let _profileSort = 'priority';
 
 function oauthKindLabel(p) {
+  if (p.kind === 'gemini') {
+    return `${t('profiles.kind_gemini_api')} · ${esc(p.base_url || 'generativelanguage.googleapis.com')}`;
+  }
   if (p.kind === 'grok') {
     return p.auth_mode === 'api_key'
       ? `${t('profiles.kind_grok_api')} · ${esc(p.base_url || 'api.x.ai')}`
@@ -1823,7 +1841,7 @@ function renderProfileTableRow(p) {
         <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>
       </div>
       <div class="row-name-cell">
-        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}">${kindIcon(p)}</div>
+        <div class="p-icon${tagClass}${p.kind === 'codex' ? ' kind-codex' : ''}${p.kind === 'grok' ? ' kind-grok' : ''}${p.kind === 'gemini' ? ' kind-gemini' : ''}">${kindIcon(p)}</div>
         <div class="row-name-text">
           <div class="p-name">${esc(p.name)} ${planBadge(p)}${tokenExpiryTag(p)}${subagentTag(p)}${fableLeaveTag(p)}${loadSharePill(p)}${liveAgentsPill(p)}${p.in_use_now ? `<span class="used-now-pill"><span class="used-now-dot"></span>${esc(t('profiles.used_now_tag'))}</span>` : ''}${creditsPill(p)}${paymentRequiredBadge(p)}</div>
           <div class="p-kind">${kindLabel}</div>${modelUsageChips(p)}
@@ -2193,6 +2211,7 @@ function openProfileDetailModal(profileId) {
   pdIcon.classList.toggle('has-tag', !!p.tag_color);
   pdIcon.classList.toggle('kind-codex', p.kind === 'codex');
   pdIcon.classList.toggle('kind-grok', p.kind === 'grok');
+  pdIcon.classList.toggle('kind-gemini', p.kind === 'gemini');
   pdIcon.style.setProperty('--tag-color', p.tag_color || '');
   document.getElementById('pd_name').firstChild.textContent = p.name + ' ';
   document.getElementById('pd_name_input').value = p.name;
@@ -2216,6 +2235,8 @@ function openProfileDetailModal(profileId) {
   const isApi = p.kind === 'api';
   const isCodex = p.kind === 'codex';
   const isGrok = p.kind === 'grok';
+  const isGemini = p.kind === 'gemini';
+  const isTokenBudget = isApi || isGemini;
   const codexIsApiKey = isCodex && p.auth_mode === 'api_key';
   document.getElementById('pd_api_fields').style.display = isApi ? '' : 'none';
   document.getElementById('pd_base_url_input').value = p.base_url || '';
@@ -2256,12 +2277,25 @@ function openProfileDetailModal(profileId) {
     grokEffortSelect._cuRenderValue();
   }
 
-  document.getElementById('pd_bars').style.display = isApi ? 'none' : '';
-  document.getElementById('pd_api_usage').style.display = isApi ? '' : 'none';
-  document.getElementById('pd_threshold_row_oauth').style.display = isApi ? 'none' : '';
-  document.getElementById('pd_threshold_row_api').style.display = isApi ? '' : 'none';
+  document.getElementById('pd_gemini_fields').style.display = isGemini ? '' : 'none';
+  if (isGemini) {
+    document.getElementById('pd_gemini_base_url_input').value = p.base_url || '';
+    document.getElementById('pd_gemini_credential_input').value = '';
+    const geminiModelSelect = document.getElementById('pd_gemini_model');
+    geminiModelSelect.dataset.value = p.codex_model || '';
+    geminiModelSelect._cuRenderValue();
+    updateCodexModelHelp('pd', 'gemini');
+    const geminiEffortSelect = document.getElementById('pd_gemini_reasoning');
+    geminiEffortSelect.dataset.value = p.codex_reasoning_effort || '';
+    geminiEffortSelect._cuRenderValue();
+  }
 
-  if (isApi) {
+  document.getElementById('pd_bars').style.display = isTokenBudget ? 'none' : '';
+  document.getElementById('pd_api_usage').style.display = isTokenBudget ? '' : 'none';
+  document.getElementById('pd_threshold_row_oauth').style.display = isTokenBudget ? 'none' : '';
+  document.getElementById('pd_threshold_row_api').style.display = isTokenBudget ? '' : 'none';
+
+  if (isTokenBudget) {
     const tokensRow = p.token_threshold
       ? renderTokenBudgetBar(t('profile.tokens_used'), p.tokens_total, p.token_threshold,
           barColor(p.status_word, Math.min(100, (p.tokens_total / p.token_threshold) * 100), 100))
@@ -2303,7 +2337,7 @@ function openProfileDetailModal(profileId) {
   setForcedSubagentsToggle('pd', !!p.forced_for_subagents);
   // An API key never reports a Fable limit, so the switch is meaningless
   // there and hidden; the value still round-trips untouched.
-  document.getElementById('pd_leave_fable_row').style.display = isApi ? 'none' : '';
+  document.getElementById('pd_leave_fable_row').style.display = isTokenBudget ? 'none' : '';
   document.getElementById('pd_leave_fable_toggle').classList.toggle('off', !p.leave_on_fable_limit);
   document.getElementById('pd_automatic_sub').textContent = p.automatic ? t('profiles.automatic_on_sub') : t('profiles.automatic_off_sub');
   _pdSelectedTagColor = p.tag_color || null;
@@ -2329,6 +2363,8 @@ async function saveProfileDetail() {
   }
   const isApi = p.kind === 'api';
   const isCodex = p.kind === 'codex';
+  const isGemini = p.kind === 'gemini';
+  const isTokenBudget = isApi || isGemini;
   const codexIsApiKey = isCodex && p.auth_mode === 'api_key';
   const payload = {
     name,
@@ -2338,16 +2374,18 @@ async function saveProfileDetail() {
     leave_on_fable_limit: !document.getElementById('pd_leave_fable_toggle').classList.contains('off'),
     tag_color: _pdSelectedTagColor,
   };
-  if (isApi) {
+  if (isTokenBudget) {
     const rawThreshold = document.getElementById('pd_token_threshold_input').value.trim();
     payload.token_threshold = rawThreshold === '' ? null : Number(rawThreshold);
+  } else {
+    payload.switch_threshold = Number(document.getElementById('pd_threshold_val').textContent);
+  }
+  if (isApi) {
     payload.base_url = document.getElementById('pd_base_url_input').value.trim() || null;
     payload.force_model = document.getElementById('pd_force_model_input').value.trim() || null;
     payload.default_model = document.getElementById('pd_default_model_input').value.trim() || null;
     const rawBudget = document.getElementById('pd_budget_input').value.replace(/[^0-9.]/g, '');
     payload.monthly_budget_cap = rawBudget === '' ? null : Number(rawBudget);
-  } else {
-    payload.switch_threshold = Number(document.getElementById('pd_threshold_val').textContent);
   }
   if (isCodex) {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
@@ -2358,6 +2396,11 @@ async function saveProfileDetail() {
     payload.codex_model = document.getElementById('pd_grok_model').dataset.value || null;
     payload.codex_reasoning_effort = document.getElementById('pd_grok_reasoning').dataset.value || null;
   }
+  if (isGemini) {
+    payload.base_url = document.getElementById('pd_gemini_base_url_input').value.trim() || null;
+    payload.codex_model = document.getElementById('pd_gemini_model').dataset.value || null;
+    payload.codex_reasoning_effort = document.getElementById('pd_gemini_reasoning').dataset.value || null;
+  }
 
   try {
     await api(`/api/profiles/${_pdProfileId}`, { method: 'PATCH', body: JSON.stringify(payload) });
@@ -2367,7 +2410,8 @@ async function saveProfileDetail() {
   }
 
   const newCredential = isApi ? document.getElementById('pd_credential_input').value.trim()
-    : codexIsApiKey ? document.getElementById('pd_codex_credential_input').value.trim() : '';
+    : codexIsApiKey ? document.getElementById('pd_codex_credential_input').value.trim()
+    : isGemini ? document.getElementById('pd_gemini_credential_input').value.trim() : '';
   if (newCredential) {
     try {
       await api(`/api/profiles/${_pdProfileId}/credential`, { method: 'POST', body: JSON.stringify({ credential: newCredential }) });
@@ -3355,7 +3399,7 @@ async function refreshCodexCreditsVisibility(opts = {}) {
   // subscription account can serve the grok CLI.
   const grokCli = document.getElementById('grokCliSection');
   if (grokCli) grokCli.style.display = profiles.some((p) => p.kind === 'grok' && p.auth_mode === 'grok_subscription') ? '' : 'none';
-  if (_hasGrokProfile() !== _parityGrokShown) renderParityRows();   // the model table's Grok columns follow
+  if (_hasGrokProfile() !== _parityGrokShown || _hasGeminiProfile() !== _parityGeminiShown) renderParityRows();   // the model table's Grok/Gemini columns follow
 }
 
 // What a session launched right now would actually get, and why. The decision
@@ -3669,34 +3713,38 @@ function selectType(type) {
   // Grok accounts are CLI-created (cu add-grok-account), like Claude's: a pane with the command, no form.
   document.getElementById('grokAddAccountPane').style.display = type === 'grok' ? '' : 'none';
 
-  // manualPane (name + credential + advanced settings) covers 'api' and
-  // codex's api_key sub-choice. A chatgpt_subscription codex account is
-  // CLI-only, like oauth's add-account flow (see codexAddAccountPane), so it
-  // never uses this form.
-  document.getElementById('manualPane').style.display = (type === 'api' || codexApiKey) ? '' : 'none';
+  // manualPane (name + credential + advanced settings) covers 'api',
+  // codex's api_key sub-choice, and 'gemini'.
+  const isGemini = type === 'gemini';
+  document.getElementById('manualPane').style.display = (type === 'api' || codexApiKey || isGemini) ? '' : 'none';
   document.getElementById('f_base_url_wrap').style.display = type === 'api' ? '' : 'none';
   document.getElementById('f_codex_base_url_wrap').style.display = codexApiKey ? '' : 'none';
+  document.getElementById('f_gemini_base_url_wrap').style.display = isGemini ? '' : 'none';
   document.getElementById('f_authmode_wrap').style.display = type === 'api' ? '' : 'none';
   document.getElementById('f_credential_wrap').style.display = type === 'api' ? '' : 'none';
   document.getElementById('f_codex_credential_wrap').style.display = codexApiKey ? '' : 'none';
+  document.getElementById('f_gemini_credential_wrap').style.display = isGemini ? '' : 'none';
   document.getElementById('f_default_model_wrap').style.display = type === 'api' ? '' : 'none';
   document.getElementById('f_force_model_wrap').style.display = type === 'api' ? '' : 'none';
-  document.getElementById('f_budget_wrap').style.display = type === 'api' ? '' : 'none';
+  document.getElementById('f_budget_wrap').style.display = (type === 'api' || isGemini) ? '' : 'none';
   // Shown for both codex sub-choices, since the model mapping is relevant
   // either way, but codexChatgpt's parent (manualPane) stays hidden — that
   // account is CLI-created with no submit path here, so its overrides are
   // set afterward from the Edit menu.
   document.getElementById('f_codex_model_wrap').style.display = type === 'codex' ? '' : 'none';
+  document.getElementById('f_gemini_model_wrap').style.display = isGemini ? '' : 'none';
   document.getElementById('f_codex_mapping_wrap').style.display = type === 'codex' ? '' : 'none';
   if (type === 'codex') loadCodexMapping();
+  if (isGemini && !_geminiLoaded) loadGeminiModelMap().then(refreshCodexSelectOptions);
   // API keys have no session-% concept, so an absolute token budget takes
   // switch_threshold's slot — the same swap as the Profile Detail modal and
   // the Profiles table chip. codex uses switch_threshold like oauth.
-  document.getElementById('f_threshold_wrap').style.display = type === 'api' ? 'none' : '';
-  document.getElementById('f_token_threshold_wrap').style.display = type === 'api' ? '' : 'none';
+  const isTokenBudget = type === 'api' || isGemini;
+  document.getElementById('f_threshold_wrap').style.display = isTokenBudget ? 'none' : '';
+  document.getElementById('f_token_threshold_wrap').style.display = isTokenBudget ? '' : 'none';
   // An API key reports no Fable limit, so "leave when it is spent" has
   // nothing to act on there.
-  document.getElementById('f_leave_fable_wrap').style.display = type === 'api' ? 'none' : '';
+  document.getElementById('f_leave_fable_wrap').style.display = isTokenBudget ? 'none' : '';
   document.getElementById('saveBtn').style.display = (type === 'import' || (type === 'oauth' && !oauthToken) || codexChatgpt || type === 'grok') ? 'none' : '';
 }
 
@@ -3751,6 +3799,8 @@ function openModal() {
   document.getElementById('f_credential').value = '';
   document.getElementById('f_codex_base_url').value = '';
   document.getElementById('f_codex_credential').value = '';
+  document.getElementById('f_gemini_base_url').value = '';
+  document.getElementById('f_gemini_credential').value = '';
   document.getElementById('f_default_model').value = '';
   document.getElementById('f_force_model').value = '';
   document.getElementById('f_budget').value = '';
@@ -3761,6 +3811,11 @@ function openModal() {
   updateCodexModelHelp('f');
   document.getElementById('f_codex_reasoning').dataset.value = '';
   document.getElementById('f_codex_reasoning')._cuRenderValue();
+  document.getElementById('f_gemini_model').dataset.value = '';
+  document.getElementById('f_gemini_model')._cuRenderValue();
+  updateCodexModelHelp('f', 'gemini');
+  document.getElementById('f_gemini_reasoning').dataset.value = '';
+  document.getElementById('f_gemini_reasoning')._cuRenderValue();
   _selectedCodexAuthMode = 'chatgpt_subscription';
   document.querySelectorAll('.seg-btn[data-codex-auth-mode]').forEach((b) => b.classList.toggle('on', b.dataset.codexAuthMode === 'chatgpt_subscription'));
   // Next free slot in the rotation order, not a hardcoded '1': a new Profile
@@ -3796,11 +3851,13 @@ async function submitProfile() {
   }
   // codex's chatgpt_subscription sub-choice never reaches here: saveBtn is
   // hidden for it (see selectType) because that account is CLI-only.
-  const kind = _selectedType === 'api' ? 'api' : _selectedType === 'codex' ? 'codex' : 'oauth';
+  const kind = _selectedType === 'api' ? 'api' : _selectedType === 'codex' ? 'codex' : _selectedType === 'gemini' ? 'gemini' : 'oauth';
   const payload = {
     name: document.getElementById('f_name').value,
     kind,
-    credential: kind === 'codex' ? document.getElementById('f_codex_credential').value : document.getElementById('f_credential').value,
+    credential: kind === 'codex' ? document.getElementById('f_codex_credential').value
+      : kind === 'gemini' ? document.getElementById('f_gemini_credential').value
+      : document.getElementById('f_credential').value,
     switch_threshold: Number(document.getElementById('f_threshold_val').textContent),
     priority: Number(document.getElementById('f_priority_val').textContent),
     automatic: !document.getElementById('f_automatic_toggle').classList.contains('off'),
@@ -3829,6 +3886,19 @@ async function submitProfile() {
     if (model) payload.codex_model = model;
     const effort = document.getElementById('f_codex_reasoning').dataset.value;
     if (effort) payload.codex_reasoning_effort = effort;
+  }
+  if (kind === 'gemini') {
+    payload.auth_mode = 'api_key';
+    const bu = document.getElementById('f_gemini_base_url').value.trim();
+    if (bu) payload.base_url = bu;
+    const model = document.getElementById('f_gemini_model').dataset.value;
+    if (model) payload.codex_model = model;
+    const effort = document.getElementById('f_gemini_reasoning').dataset.value;
+    if (effort) payload.codex_reasoning_effort = effort;
+    const budgetRaw = document.getElementById('f_budget').value.replace(/[^0-9.]/g, '');
+    if (budgetRaw) payload.monthly_budget_cap = Number(budgetRaw);
+    const tokenThresholdRaw = document.getElementById('f_token_threshold').value.trim();
+    if (tokenThresholdRaw) payload.token_threshold = Math.round(Number(tokenThresholdRaw));
   }
 
   const errEl = document.getElementById('f_error');
@@ -4533,6 +4603,10 @@ document.getElementById('codexCredentialEyeBtn').addEventListener('click', () =>
   const input = document.getElementById('f_codex_credential');
   input.type = input.type === 'password' ? 'text' : 'password';
 });
+document.getElementById('geminiCredentialEyeBtn').addEventListener('click', () => {
+  const input = document.getElementById('f_gemini_credential');
+  input.type = input.type === 'password' ? 'text' : 'password';
+});
 document.querySelectorAll('.type-card').forEach((card) => {
   card.addEventListener('click', () => selectType(card.dataset.typeCard));
 });
@@ -4575,9 +4649,12 @@ function updateCodexModelHelp(prefix, kind = 'codex') {
   const select = document.getElementById(`${prefix}_${kind}_model`);
   if (!help || !select) return;
   const model = select.dataset.value;
+  const autoKey = kind === 'grok' ? 'modal.detail.grok_model_help_auto'
+    : kind === 'gemini' ? 'modal.detail.gemini_model_help_auto'
+    : 'modal.add_profile.codex_model_help_auto';
   help.innerHTML = model
     ? `${esc(t('modal.add_profile.codex_model_help_manual_prefix'))} <code class="mono">${esc(model)}</code> ${esc(t('modal.add_profile.codex_model_help_manual_suffix'))}`
-    : esc(t(kind === 'grok' ? 'modal.detail.grok_model_help_auto' : 'modal.add_profile.codex_model_help_auto'));
+    : esc(t(autoKey));
 }
 
 // ---- Models parity (Settings) ----
@@ -4637,10 +4714,16 @@ function renderParityRows() {
   if (!body) return;
   const sel = (id, val) => `<div class="select-input" id="${id}" data-value="${esc(val || '')}"><span class="select-value"></span>${_CHEVRON}</div>`;
   const grok = _hasGrokProfile();
+  const gemini = _hasGeminiProfile();
   _parityGrokShown = grok;
+  _parityGeminiShown = gemini;
   ['parityGrokModelTh', 'parityGrokEffortTh', 'parityGrokNote'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.style.display = grok ? '' : 'none';
+  });
+  ['parityGeminiModelTh', 'parityGeminiEffortTh', 'parityGeminiNote'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = gemini ? '' : 'none';
   });
   body.innerHTML = _parityRows.map((r, i) => `
     <tr>
@@ -4649,6 +4732,7 @@ function renderParityRows() {
       <td>${sel(`parity_model_${i}`, r.model)}</td>
       <td>${sel(`parity_effort_${i}`, r.effort)}</td>
       ${grok ? `<td>${sel(`parity_gmodel_${i}`, r.grok_model)}</td><td>${sel(`parity_geffort_${i}`, r.grok_effort)}</td>` : ''}
+      ${gemini ? `<td>${sel(`parity_gemmodel_${i}`, r.gemini_model)}</td><td>${sel(`parity_gemeffort_${i}`, r.gemini_effort)}</td>` : ''}
       <td><button class="parity-del" data-row="${i}" title="${esc(t('settings.parity.delete_row'))}" aria-label="${esc(t('settings.parity.delete_row'))}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
       </button></td>
@@ -4658,9 +4742,14 @@ function renderParityRows() {
     setupSelectInput(document.getElementById(`parity_ceffort_${i}`), _claudeEffortOptions(), (v) => { _parityRows[i].claude_effort = v || null; });
     setupSelectInput(document.getElementById(`parity_model_${i}`), _codexModelOptionsFor(r.model), (v) => { _parityRows[i].model = v; });
     setupSelectInput(document.getElementById(`parity_effort_${i}`), _codexEffortOptions(), (v) => { _parityRows[i].effort = v; });
-    if (!grok) return;
-    setupSelectInput(document.getElementById(`parity_gmodel_${i}`), _grokModelOptionsFor(r.grok_model), (v) => { _parityRows[i].grok_model = v; });
-    setupSelectInput(document.getElementById(`parity_geffort_${i}`), _grokEfforts.map((e) => ({ value: e, label: e })), (v) => { _parityRows[i].grok_effort = v; });
+    if (grok) {
+      setupSelectInput(document.getElementById(`parity_gmodel_${i}`), _grokModelOptionsFor(r.grok_model), (v) => { _parityRows[i].grok_model = v; });
+      setupSelectInput(document.getElementById(`parity_geffort_${i}`), _grokEfforts.map((e) => ({ value: e, label: e })), (v) => { _parityRows[i].grok_effort = v; });
+    }
+    if (gemini) {
+      setupSelectInput(document.getElementById(`parity_gemmodel_${i}`), _geminiModelOptionsFor(r.gemini_model), (v) => { _parityRows[i].gemini_model = v; });
+      setupSelectInput(document.getElementById(`parity_gemeffort_${i}`), _geminiEfforts.map((e) => ({ value: e, label: codexEffortLabel(e) })), (v) => { _parityRows[i].gemini_effort = v; });
+    }
   });
   body.querySelectorAll('.parity-del').forEach((btn) => {
     btn.addEventListener('click', () => onDeleteParityRow(Number(btn.dataset.row)));
@@ -4719,9 +4808,11 @@ function onAddParityRow() {
              effort: (_reasoningEfforts[0] || 'medium'), claude_effort: null };
   }
   const grokSeed = _grokMeta.defaults.find((d) => _baseId(d.claude_model) === _baseId(seed.claude_model));
+  const geminiSeed = _geminiMeta.defaults.find((d) => _baseId(d.claude_model) === _baseId(seed.claude_model));
   _parityRows.push({ claude_model: seed.claude_model, model: seed.model,
                      effort: seed.effort, claude_effort: seed.claude_effort || null,
-                     grok_model: grokSeed && grokSeed.model, grok_effort: grokSeed && grokSeed.effort });
+                     grok_model: grokSeed && grokSeed.model, grok_effort: grokSeed && grokSeed.effort,
+                     gemini_model: geminiSeed && geminiSeed.model, gemini_effort: geminiSeed && geminiSeed.effort });
   renderParityRows();
 }
 
@@ -4748,6 +4839,7 @@ async function loadModelParity() {
     effort: r.reasoning_effort, claude_effort: r.claude_effort || null,
   }));
   await loadGrokModelMap();
+  await loadGeminiModelMap();
   _parityUnmapped = data.unmapped || [];
   refreshCodexSelectOptions();
   section.style.display = '';
@@ -4759,6 +4851,7 @@ async function saveModelParity() {
   try {
     const patch = { model_parity: collectParity() };
     if (_hasGrokProfile()) patch.grok_model_parity = collectGrokMap();
+    if (_hasGeminiProfile()) patch.gemini_model_parity = collectGeminiMap();
     await api('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
     showToast('success', t('toast.parity_saved'), t('toast.parity_saved_sub'));
     await loadModelParity();
@@ -4772,6 +4865,7 @@ async function resetModelParity() {
     // [] means "the default rows" — never "advertise nothing".
     const patch = { model_parity: [] };
     if (_hasGrokProfile()) patch.grok_model_parity = [];
+    if (_hasGeminiProfile()) patch.gemini_model_parity = [];
     await api('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
     showToast('success', t('toast.parity_reset'), '');
     await loadModelParity();
@@ -4835,6 +4929,56 @@ async function loadGrokModelMap() {
   }
 }
 
+// ---- Gemini columns of the model table (Settings) ----
+let _geminiMeta = { claude_selectable: [], defaults: [] };
+let _geminiModels = [];
+let _geminiEfforts = [];
+let _geminiLoaded = false;
+let _parityGeminiShown = false;
+
+const GEMINI_MODEL_OPTIONS = () => [
+  { value: '', label: t('modal.add_profile.automatic_option') },
+  ..._geminiModels.map((m) => ({ value: m.id, label: m.label })),
+];
+const GEMINI_REASONING_OPTIONS = () => [
+  { value: '', label: t('modal.add_profile.automatic_option') },
+  ..._geminiEfforts.map((e) => ({ value: e, label: codexEffortLabel(e) })),
+];
+
+function _geminiModelOptionsFor(current) {
+  const opts = _geminiModels.map((m) => ({ value: m.id, label: m.label }));
+  if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current });
+  return opts;
+}
+
+function _hasGeminiProfile() {
+  return _geminiLoaded && (_lastProfiles || []).some((p) => p.kind === 'gemini');
+}
+
+function collectGeminiMap() {
+  return _parityRows.filter((r) => r.claude_model && r.gemini_model)
+    .map((r) => ({ claude_model: r.claude_model, model: r.gemini_model, effort: r.gemini_effort || _geminiEfforts[0] || 'medium' }));
+}
+
+async function loadGeminiModelMap() {
+  let data;
+  try {
+    data = await api('/api/gemini/model-map');
+  } catch (e) {
+    _geminiLoaded = false;
+    return;
+  }
+  _geminiLoaded = true;
+  _geminiModels = data.selectable_models || [];
+  _geminiEfforts = data.reasoning_efforts || [];
+  _geminiMeta = { claude_selectable: data.claude_selectable_models || [], defaults: data.defaults || [] };
+  for (const g of data.mapping || []) {
+    const row = _parityRows.find((r) => r.claude_model === g.claude_model);
+    if (row) { row.gemini_model = g.model; row.gemini_effort = g.reasoning_effort; }
+    else _parityRows.push({ claude_model: g.claude_model, claude_effort: null, gemini_model: g.model, gemini_effort: g.reasoning_effort });
+  }
+}
+
 // Populated from /api/codex/model-map. NEVER hardcode model ids here: the
 // same table was written into index.html once and went stale the first time
 // the lineup changed. A test asserts no model id appears literally in this
@@ -4859,9 +5003,15 @@ setupSelectInput(document.getElementById('pd_codex_model'), CODEX_MODEL_OPTIONS(
 setupSelectInput(document.getElementById('pd_codex_reasoning'), CODEX_REASONING_OPTIONS(), () => {});
 setupSelectInput(document.getElementById('pd_grok_model'), GROK_MODEL_OPTIONS(), () => updateCodexModelHelp('pd', 'grok'));
 setupSelectInput(document.getElementById('pd_grok_reasoning'), GROK_REASONING_OPTIONS(), () => {});
+setupSelectInput(document.getElementById('f_gemini_model'), GEMINI_MODEL_OPTIONS(), () => updateCodexModelHelp('f', 'gemini'));
+setupSelectInput(document.getElementById('f_gemini_reasoning'), GEMINI_REASONING_OPTIONS(), () => {});
+setupSelectInput(document.getElementById('pd_gemini_model'), GEMINI_MODEL_OPTIONS(), () => updateCodexModelHelp('pd', 'gemini'));
+setupSelectInput(document.getElementById('pd_gemini_reasoning'), GEMINI_REASONING_OPTIONS(), () => {});
 updateCodexModelHelp('f');
 updateCodexModelHelp('pd');
 updateCodexModelHelp('pd', 'grok');
+updateCodexModelHelp('f', 'gemini');
+updateCodexModelHelp('pd', 'gemini');
 document.querySelectorAll('.stepper-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetId = btn.dataset.step;

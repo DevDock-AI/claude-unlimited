@@ -736,5 +736,17 @@
   "settings.grok_parity.col_model": "Model Grok",
   "settings.grok_parity.col_effort": "Efort Grok",
   "settings.grok_parity.cost_note": "Nivelurile și eforturile mai mari consumă mai mult din limita săptămânală a unui plan Grok.",
-  "modal.detail.grok_model_help_auto": "Momentan mapat din modelul Claude cerut — vezi Maparea modelelor Grok în Setări"
+  "modal.detail.grok_model_help_auto": "Momentan mapat din modelul Claude cerut — vezi Maparea modelelor Grok în Setări",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Direcționează prin modelele Gemini cu o cheie API Google AI Studio",
+  "modal.add_profile.gemini_base_url_label": "URL de bază (gol = generativelanguage.googleapis.com; doar https://)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Cheie API Gemini",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Momentan mapat din modelul Claude cerut — vezi Maparea modelelor Gemini în Setări",
+  "profiles.kind_gemini_api": "API Gemini",
+  "profiles.kind_gemini_badge": "API Gemini",
+  "settings.gemini_parity.col_model": "Model Gemini",
+  "settings.gemini_parity.col_effort": "Efort Gemini",
+  "settings.gemini_parity.cost_note": "Nivelurile și eforturile de gândire mai mari cresc consumul de tokeni Gemini."
 }

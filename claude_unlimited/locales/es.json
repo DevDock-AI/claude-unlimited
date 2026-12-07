@@ -736,5 +736,17 @@
   "settings.grok_parity.col_model": "Modelo de Grok",
   "settings.grok_parity.col_effort": "Esfuerzo de Grok",
   "settings.grok_parity.cost_note": "Los niveles y esfuerzos más altos gastan más del límite semanal de un plan de Grok.",
-  "modal.detail.grok_model_help_auto": "Ahora se asigna según el modelo de Claude que se pida — consulta la asignación de modelos de Grok en Ajustes"
+  "modal.detail.grok_model_help_auto": "Ahora se asigna según el modelo de Claude que se pida — consulta la asignación de modelos de Grok en Ajustes",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Enruta a través de modelos Gemini con una clave API de Google AI Studio",
+  "modal.add_profile.gemini_base_url_label": "URL base (vacío = generativelanguage.googleapis.com; solo https://)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Clave API de Gemini",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Ahora se asigna según el modelo de Claude que se pida — consulta la asignación de modelos de Gemini en Ajustes",
+  "profiles.kind_gemini_api": "API de Gemini",
+  "profiles.kind_gemini_badge": "API de Gemini",
+  "settings.gemini_parity.col_model": "Modelo de Gemini",
+  "settings.gemini_parity.col_effort": "Esfuerzo de Gemini",
+  "settings.gemini_parity.cost_note": "Los niveles y esfuerzos de pensamiento más altos aumentan el consumo de tokens de Gemini."
 }
