@@ -718,5 +718,17 @@
   "profiles.long_lived_tag": "Langlebiges Token · läuft ab am {date}",
   "profiles.long_lived_expired": "Langlebiges Token abgelaufen",
   "profiles.long_lived_tooltip": "Über claude setup-token hinzugefügt. Es kann nicht erneuert werden: füge vor Ablauf ein neues Token ein.",
-  "help.cmd.add_account_token": "Kein Browser auf dem Rechner? Führe dort stattdessen claude setup-token aus und füge das Token unter Profil hinzufügen → Claude-Abo → Langlebiges Token einfügen ein, zusammen mit der Konto-UUID aus ~/.claude.json. Es gilt etwa ein Jahr und kann nicht automatisch erneuert werden; die Karte zeigt das Ablaufdatum."
+  "help.cmd.add_account_token": "Kein Browser auf dem Rechner? Führe dort stattdessen claude setup-token aus und füge das Token unter Profil hinzufügen → Claude-Abo → Langlebiges Token einfügen ein, zusammen mit der Konto-UUID aus ~/.claude.json. Es gilt etwa ein Jahr und kann nicht automatisch erneuert werden; die Karte zeigt das Ablaufdatum.",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Über Gemini-Modelle mit einem Google AI Studio API-Schlüssel weiterleiten",
+  "modal.add_profile.gemini_base_url_label": "Basis-URL (leer = generativelanguage.googleapis.com; nur https://)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Gemini API-Schlüssel",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Wird derzeit aus dem jeweils angefragten Claude-Modell abgeleitet — siehe Gemini-Modellzuordnung in den Einstellungen",
+  "profiles.kind_gemini_api": "Gemini API",
+  "profiles.kind_gemini_badge": "Gemini API",
+  "settings.gemini_parity.col_model": "Gemini-Modell",
+  "settings.gemini_parity.col_effort": "Gemini-Stufe",
+  "settings.gemini_parity.cost_note": "Höhere Modellstufen und höhere Denkstufen erhöhen den Gemini-Tokenverbrauch."
 }

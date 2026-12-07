@@ -718,5 +718,17 @@
   "profiles.long_lived_tag": "Token de larga duración · caduca el {date}",
   "profiles.long_lived_expired": "Token de larga duración caducado",
   "profiles.long_lived_tooltip": "Añadido con claude setup-token. No se puede renovar: pega un token nuevo antes de que caduque.",
-  "help.cmd.add_account_token": "¿No hay navegador en ese equipo? Ejecuta allí claude setup-token y pega el token en Añadir perfil → Suscripción de Claude → Pegar un token de larga duración, junto con el UUID de la cuenta de ~/.claude.json. Dura aproximadamente un año y no se puede renovar automáticamente; la tarjeta muestra cuándo caduca."
+  "help.cmd.add_account_token": "¿No hay navegador en ese equipo? Ejecuta allí claude setup-token y pega el token en Añadir perfil → Suscripción de Claude → Pegar un token de larga duración, junto con el UUID de la cuenta de ~/.claude.json. Dura aproximadamente un año y no se puede renovar automáticamente; la tarjeta muestra cuándo caduca.",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Enruta a través de modelos Gemini con una clave API de Google AI Studio",
+  "modal.add_profile.gemini_base_url_label": "URL base (vacío = generativelanguage.googleapis.com; solo https://)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Clave API de Gemini",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Ahora se asigna según el modelo de Claude que se pida — consulta la asignación de modelos de Gemini en Ajustes",
+  "profiles.kind_gemini_api": "API de Gemini",
+  "profiles.kind_gemini_badge": "API de Gemini",
+  "settings.gemini_parity.col_model": "Modelo de Gemini",
+  "settings.gemini_parity.col_effort": "Esfuerzo de Gemini",
+  "settings.gemini_parity.cost_note": "Los niveles y esfuerzos de pensamiento más altos aumentan el consumo de tokens de Gemini."
 }

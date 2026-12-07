@@ -718,5 +718,17 @@
   "profiles.long_lived_tag": "Long-lived token · expires {date}",
   "profiles.long_lived_expired": "Long-lived token expired",
   "profiles.long_lived_tooltip": "Added from claude setup-token. It cannot be refreshed: paste a new token before it expires.",
-  "help.cmd.add_account_token": "No browser on that machine? Run claude setup-token there instead and paste the token in Add profile → Claude subscription → Paste a long-lived token, with the Account UUID from ~/.claude.json. It lasts about a year and cannot be renewed automatically; the card shows when it expires."
+  "help.cmd.add_account_token": "No browser on that machine? Run claude setup-token there instead and paste the token in Add profile → Claude subscription → Paste a long-lived token, with the Account UUID from ~/.claude.json. It lasts about a year and cannot be renewed automatically; the card shows when it expires.",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Route through Gemini models via a Google AI Studio API key",
+  "modal.add_profile.gemini_base_url_label": "Base URL (blank = generativelanguage.googleapis.com; https:// only)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Gemini API key",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Currently mapped from whichever Claude model is requested — see Gemini model mapping in Settings",
+  "profiles.kind_gemini_api": "Gemini API",
+  "profiles.kind_gemini_badge": "Gemini API",
+  "settings.gemini_parity.col_model": "Gemini model",
+  "settings.gemini_parity.col_effort": "Gemini effort",
+  "settings.gemini_parity.cost_note": "Higher tiers and higher thinking effort increase Gemini token usage."
 }
