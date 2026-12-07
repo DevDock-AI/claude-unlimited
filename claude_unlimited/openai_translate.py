@@ -588,6 +588,10 @@ def assemble_message_from_sse(chunks: Iterator[bytes]) -> dict:
                 delta = event.get("delta") or {}
                 if delta.get("type") == "text_delta" and index in blocks:
                     blocks[index]["text"] = blocks[index].get("text", "") + delta.get("text", "")
+                elif delta.get("type") == "thinking_delta" and index in blocks:
+                    blocks[index]["thinking"] = blocks[index].get("thinking", "") + delta.get("thinking", "")
+                elif delta.get("type") == "signature_delta" and index in blocks:
+                    blocks[index]["signature"] = blocks[index].get("signature", "") + delta.get("signature", "")
                 elif delta.get("type") == "input_json_delta":
                     partial_json.setdefault(index, []).append(delta.get("partial_json", ""))
             elif kind == "message_delta":
