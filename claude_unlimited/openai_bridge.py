@@ -506,12 +506,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         override_reasoning_effort=profile.codex_reasoning_effort,
         parity=parity,
     )
-    fmt = wire_formats.get(getattr(profile, "wire_format", None))
-    if is_subscription:
-        url = backend.subscription_url
-    else:
-        base = (profile.base_url or backend.api_base_url).rstrip("/")
-        url = f"{base}{fmt.endpoint_path}"
+    fmt = wire_formats.get(getattr(profile, "wire_format", None) or backend.default_wire_format)
+    base = (profile.base_url or backend.api_base_url).rstrip("/") if not is_subscription else ""
+    url = backend.subscription_url if is_subscription else f"{base}{fmt.endpoint_for_model(target.model)}"
     parts = urlsplit(url)
     if parts.scheme != "https":
         # Responses-API profiles are https-only (plain http is an API-profile
@@ -575,13 +572,20 @@ def run(profile: Profile, stored_credential: str, body: bytes,
                                         turn_state=turn_token, turn_index=turn)
         headers["Content-Length"] = str(len(payload))
 
+        attempt_url = (
+            backend.subscription_url if is_subscription
+            else f"{base}{fmt.endpoint_for_model(model)}"
+        )
+        attempt_parts = urlsplit(attempt_url)
+        request_target = (attempt_parts.path or "/") + (f"?{attempt_parts.query}" if attempt_parts.query else "")
+
         try:
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout)
+            conn = http.client.HTTPSConnection(attempt_parts.hostname, attempt_parts.port or 443, timeout=timeout)
             conn._create_connection = upstream_connect
-            conn.request("POST", parts.path or "/", body=payload, headers=headers)
+            conn.request("POST", request_target, body=payload, headers=headers)
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as exc:   # BadStatusLine is not an OSError
-            raise OpenAIBridgeError(f"Could not reach {parts.hostname}: {exc}") from exc
+            raise OpenAIBridgeError(f"Could not reach {attempt_parts.hostname}: {exc}") from exc
 
         if resp.status < 400:
             _remember_substitution(parts.hostname, target.model, model)
@@ -689,6 +693,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
                         }:
                             terminal_event_seen = True
                         yield from translator.feed(event)
+                        if getattr(translator, "finished", False):
+                            terminal_event_seen = True
                 if incomplete is not None:
                     if terminal_event_seen:
                         # Not silent: this is us deciding a protocol-level
@@ -701,6 +707,10 @@ def run(profile: Profile, stored_credential: str, body: bytes,
                               file=sys.stderr, flush=True)
                         break
                     raise incomplete
+            if not terminal_event_seen and hasattr(translator, "finish"):
+                yield from translator.finish()
+                if getattr(translator, "finished", False):
+                    terminal_event_seen = True
         except Exception as exc:  # noqa: BLE001 - see abort() on why this cannot propagate
             # The status line and headers left long ago, so there is no way to
             # turn this into an HTTP error: the only thing the client can still

@@ -24,7 +24,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from . import gpt_windows, grok_backend, grok_models, grok_observation, openai_login, openai_models, openai_observation
+from . import (
+    gemini_backend, gemini_models, gpt_windows, grok_backend, grok_models,
+    grok_observation, openai_login, openai_models, openai_observation, wire_formats,
+)
 
 RESPONSES_MAX_REQUEST_BYTES = 50 * 1024 * 1024  # OpenAI's image-input limit; xAI's is unverified, so the same one
 
@@ -57,6 +60,7 @@ class ResponsesBackend:
     # (status, allowlisted lowercase headers, now, *, error_text, period_end) -> Observation
     classify: Callable
     max_request_bytes: int = RESPONSES_MAX_REQUEST_BYTES
+    default_wire_format: str = wire_formats.OPENAI_RESPONSES
 
 
 def _codex_headers(cred, *, is_subscription, ids=None, turn_state=None, turn_index=None) -> dict:
@@ -113,6 +117,26 @@ BACKENDS: dict[str, ResponsesBackend] = {
         profile_windows=grok_models.profile_windows,
         certainly_fits_bytes=grok_models.estimated_floor_bytes(),
         classify=grok_observation.classify,
+    ),
+    "gemini": ResponsesBackend(
+        kind="gemini",
+        provider="Google",
+        login_command="",
+        subscription_auth_mode="",
+        subscription_url="",
+        api_base_url=gemini_backend.API_BASE_URL,
+        usage_provider="gemini",
+        parity_setting="gemini_model_parity",
+        build_headers=gemini_backend.build_headers,
+        refresh=gemini_backend.refresh,
+        map_model=gemini_models.map_model,
+        normalize_parity=gemini_models.normalize_parity,
+        fallback_models=gemini_models.fallback_models,
+        window_for=gemini_models.window_for,
+        profile_windows=gemini_models.profile_windows,
+        certainly_fits_bytes=gemini_models.estimated_floor_bytes(),
+        classify=gemini_backend.classify,
+        default_wire_format=wire_formats.GEMINI_GENERATE_CONTENT,
     ),
 }
 

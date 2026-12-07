@@ -166,6 +166,10 @@ class Settings:
     # [{"claude_model", "model"?, "effort"?}, ...] (grok_models.normalize_parity).
     # Empty means the built-in family table.
     grok_model_parity: list = field(default_factory=list)
+    # The same idea for Gemini-served sessions: an ordered list of rows
+    # [{"claude_model", "model"?, "effort"?}, ...] (gemini_models.normalize_parity).
+    # Empty means the built-in family table.
+    gemini_model_parity: list = field(default_factory=list)
 
     # ECO — Efficient Context Optimization. Rewrites what a TOOL printed into a
     # shorter form before the request leaves the daemon; never the system
@@ -320,6 +324,8 @@ def load_pool() -> Pool:
         model_parity=_upgrade_parity_efforts(settings_data.get("model_parity") or {}),
         grok_model_parity=(settings_data.get("grok_model_parity")
                            if isinstance(settings_data.get("grok_model_parity"), list) else []),
+        gemini_model_parity=(settings_data.get("gemini_model_parity")
+                             if isinstance(settings_data.get("gemini_model_parity"), list) else []),
         # Unknown values fall back to off: a hand-edited or newer config must
         # never switch on something that changes what the model is sent.
         eco_tier=settings_data.get("eco_tier") if settings_data.get("eco_tier") in ECO_TIERS else "off",
@@ -406,6 +412,7 @@ _SETTINGS_FIELDS = {
     "update_mode", "language", "notifications_enabled", "notify_update_available",
     "notify_approaching_threshold", "notify_rotated", "notify_quota_reset", "notify_needs_attention",
     "distribute_sessions_default", "keep_usage_fresh", "model_parity", "grok_model_parity",
+    "gemini_model_parity",
     "eco_tier", "speech_level", "codex_spend_credits", "return_to_preferred", "codex_cli_serving",
     "grok_cli_serving",
     "fable_limit_all_profiles", "context_1m",
@@ -505,41 +512,52 @@ def _validated_model_parity(raw):
     return cleaned
 
 
-def _validated_grok_parity(raw):
-    """The Grok model map: a list of {claude_model, model?, effort?} rows,
+def _validated_simple_parity(raw, *, field_name: str, valid_efforts: tuple[str, ...]) -> list:
+    """Validate a provider parity list of {claude_model, model?, effort?} rows,
     refused whole when any row is bad (same rule as _validated_model_parity)."""
-    from .grok_models import EFFORTS
     from .model_catalogue import base_id
 
     if not isinstance(raw, list):
-        raise ValueError("grok_model_parity must be a list of rows")
+        raise ValueError(f"{field_name} must be a list of rows")
     if len(raw) > 64:
-        raise ValueError("grok_model_parity has too many entries")
+        raise ValueError(f"{field_name} has too many entries")
     cleaned: list = []
     seen: set = set()
     for i, row in enumerate(raw):
         if not isinstance(row, dict):
-            raise ValueError(f"grok_model_parity[{i}] must be an object")
+            raise ValueError(f"{field_name}[{i}] must be an object")
         claude_id = row.get("claude_model")
         if not isinstance(claude_id, str) or not claude_id.strip() or len(claude_id) > 128:
-            raise ValueError(f"grok_model_parity[{i}].claude_model must be a short non-empty model id")
+            raise ValueError(f"{field_name}[{i}].claude_model must be a short non-empty model id")
         claude_id = claude_id.strip()
         if base_id(claude_id) in seen:
-            raise ValueError(f"grok_model_parity has a duplicate Claude model: {claude_id}")
+            raise ValueError(f"{field_name} has a duplicate Claude model: {claude_id}")
         seen.add(base_id(claude_id))
         entry = {"claude_model": claude_id}
         model = row.get("model")
         if model is not None:
             if not isinstance(model, str) or not model.strip() or len(model) > 128:
-                raise ValueError(f"grok_model_parity[{i}].model must be a short non-empty string")
+                raise ValueError(f"{field_name}[{i}].model must be a short non-empty string")
             entry["model"] = model.strip()
         effort = row.get("effort")
         if effort is not None:
-            if effort not in EFFORTS:
-                raise ValueError(f"grok_model_parity[{i}].effort must be one of {list(EFFORTS)}")
+            if effort not in valid_efforts:
+                raise ValueError(f"{field_name}[{i}].effort must be one of {list(valid_efforts)}")
             entry["effort"] = effort
         cleaned.append(entry)
     return cleaned
+
+
+def _validated_grok_parity(raw):
+    from .grok_models import EFFORTS
+
+    return _validated_simple_parity(raw, field_name="grok_model_parity", valid_efforts=EFFORTS)
+
+
+def _validated_gemini_parity(raw):
+    from .gemini_models import EFFORTS
+
+    return _validated_simple_parity(raw, field_name="gemini_model_parity", valid_efforts=EFFORTS)
 
 
 def validated_settings_changes(changes: dict) -> dict:
@@ -574,6 +592,8 @@ def validated_settings_changes(changes: dict) -> dict:
         changes["model_parity"] = _validated_model_parity(changes["model_parity"])
     if "grok_model_parity" in changes:
         changes["grok_model_parity"] = _validated_grok_parity(changes["grok_model_parity"])
+    if "gemini_model_parity" in changes:
+        changes["gemini_model_parity"] = _validated_gemini_parity(changes["gemini_model_parity"])
     if "language" in changes:
         from . import i18n
 

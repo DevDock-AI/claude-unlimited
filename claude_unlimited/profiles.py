@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, grok_models, net_scope, oauth_credential, openai_credential, secret_store
+from . import activity, connectors, gemini_models, grok_models, net_scope, oauth_credential, openai_credential, secret_store
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -50,6 +50,8 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
         raise ValidationError(f"Unknown Profile kind {kind!r}; must be one of {_VALID_KINDS}.")
     if connectors.get(kind).auth_modes and auth_mode not in _VALID_AUTH_MODES:
         raise ValidationError(f"Unknown auth_mode {auth_mode!r}; must be one of {_VALID_AUTH_MODES}.")
+    if kind == "gemini" and auth_mode != "api_key":
+        raise ValidationError("Gemini profiles only support auth_mode='api_key'.")
     if base_url:
         _validate_base_url(base_url, kind)
     if tag_color is not None and tag_color not in _TAG_COLORS:
@@ -57,10 +59,12 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
 
 
 def _validate_effort_for_kind(kind: str, effort: Optional[str]) -> None:
-    """Grok takes fewer effort tiers than the shared validator allows (no
-    `none`, no `max`); a Profile that pinned one would 400 on every request."""
+    """Provider-specific effort tiers: Grok and Gemini take narrower subsets
+    than Codex's shared list."""
     if kind == "grok" and effort is not None and effort not in grok_models.EFFORTS:
         raise ValidationError(f"The reasoning effort of a Grok profile must be one of {list(grok_models.EFFORTS)}.")
+    if kind == "gemini" and effort is not None and effort not in gemini_models.EFFORTS:
+        raise ValidationError(f"The reasoning effort of a Gemini profile must be one of {list(gemini_models.EFFORTS)}.")
 
 
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
