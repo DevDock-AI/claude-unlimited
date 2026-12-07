@@ -493,6 +493,26 @@ _MIXED_MODEL_LABELS = {
 }
 
 
+_GEMINI_MODEL_LABELS = {
+    "FABLE": ("Fable 5.2 | Gemini 4 Carbon", "Served by Gemini · reasoning: high"),
+    "OPUS": ("Opus 5.5 | Gemini 4 Neon", "Served by Gemini · reasoning: high"),
+    "SONNET": ("Sonnet 5.5 | Gemini 4 Hydrogen", "Served by Gemini · reasoning: medium"),
+    "HAIKU": ("Haiku 5.5 | Gemini 3.8 Flash", "Served by Gemini · reasoning: low"),
+}
+_GEMINI_MIXED_LABELS = {
+    tier: (name, desc.replace("Served by Gemini", "Whichever account is active · Gemini"))
+    for tier, (name, desc) in _GEMINI_MODEL_LABELS.items()
+}
+
+# kind -> (labels when pinned to it, labels on a rotated mixed pool, the word
+# the description leads with). A kind not listed (oauth, api) keeps Claude Code's
+# own native labels.
+_PICKER_LABELS = {
+    "codex": (_CODEX_MODEL_LABELS, _MIXED_MODEL_LABELS, "Codex"),
+    "gemini": (_GEMINI_MODEL_LABELS, _GEMINI_MIXED_LABELS, "Gemini"),
+}
+
+
 def _fetch_parity_labels(host: str, port: int, token: str, timeout: float = 2.0) -> dict:
     """`{claude_id: (name, effort)}` from the daemon's own parity list.
 
@@ -531,14 +551,14 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
     therefore fixed for the life of the process and cannot track rotation.
 
     Three cases:
-      * pinned to codex -> the `<Claude tier> | <GPT model>` the request will
-        actually be translated to; the pin holds for the whole session (a
-        pinned request that can't be served errors rather than rotating), so
-        these stay true.
-      * pinned to claude/api, or a pool with no codex Profile -> leave Claude
-        Code's native labels alone.
-      * rotated across a mixed pool -> name both the Claude tier and the GPT
-        model it maps to, since either provider may serve a given request.
+      * pinned to a provider kind this module labels (codex, gemini) -> the
+        `<Claude tier> | <provider model>` the request will actually be
+        translated to; the pin holds for the whole session (a pinned request
+        that can't be served errors rather than rotating), so these stay true.
+      * pinned to claude/api, or a pool with none of those kinds -> leave
+        Claude Code's native labels alone.
+      * rotated across a mixed pool -> name both the Claude tier and the
+        provider model it maps to, since either provider may serve a request.
 
     Live values come from the daemon's parity map (GET /v1/models, now exactly
     the user's saved parity list) when reachable, so the picker matches the
@@ -551,16 +571,17 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
     parity list with extra rows advertises them via /v1/models but Claude
     Code's picker can relabel at most these four — see the README note."""
     kind = getattr(forced_profile, "kind", None)
-    if forced_profile is not None:
-        labels = _CODEX_MODEL_LABELS if kind == "codex" else None
-        codex_pinned = kind == "codex"
-    else:
-        has_codex = any(getattr(p, "kind", None) == "codex" for p in (enabled_profiles or []))
-        # An all-Claude pool never mislabels anything; leave it native.
-        labels = _MIXED_MODEL_LABELS if has_codex else None
-        codex_pinned = False
-    if labels is None:
+    if forced_profile is None:
+        kinds = {getattr(p, "kind", None) for p in (enabled_profiles or [])}
+        # An all-Claude pool never mislabels anything; leave it native. With
+        # both providers in the pool, Codex's names are the ones shown.
+        kind = "codex" if "codex" in kinds else "gemini" if "gemini" in kinds else None
+    entry = _PICKER_LABELS.get(kind)
+    if entry is None:
         return
+    pinned = forced_profile is not None
+    pinned_labels, mixed_labels, provider_word = entry
+    labels = pinned_labels if pinned else mixed_labels
 
     live = _fetch_parity_labels(host, port, token) if (host and port and token) else {}
     fable_id = _newest_fable_id()
@@ -573,7 +594,8 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
         if match is not None:
             name, effort = match
             name = _relead_newer_tier(live, tier_id, _MODEL_TIER_FAMILY[tier], name)
-            lead = "Served by Codex" if codex_pinned else "Whichever account is active · Codex"
+            lead = (f"Served by {provider_word}" if pinned
+                    else f"Whichever account is active · {provider_word}")
             description = f"{lead} · reasoning: {effort}" if effort else lead
         elif live:
             # Fetch succeeded but the user's parity list has no row for this
