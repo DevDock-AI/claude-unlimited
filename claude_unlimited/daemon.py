@@ -51,6 +51,7 @@ from . import connection_test
 from . import context_window
 from . import daemon_installer
 from . import export_import
+from . import gemini_models
 from . import hud
 from . import i18n
 from . import model_catalogue
@@ -810,6 +811,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # not offer — the "a new model shipped, decide what it costs
                 # you" signal the Dashboard raises a banner for.
                 "unmapped": openai_models.unmapped_claude_models(load_pool().settings.model_parity),
+            })
+            return
+
+        if path == "/api/gemini/model-map":
+            # The saved rows (the defaults when unset), what a Reset would
+            # restore, and the dropdown contents, so the page never carries its
+            # own copy.
+            self._send_json(200, {
+                "mapping": gemini_models.automatic_mapping(load_pool().settings.gemini_model_parity),
+                "selectable_models": gemini_models.selectable_models(),
+                "claude_selectable_models": openai_models.selectable_claude_models(),
+                "reasoning_efforts": list(gemini_models.EFFORTS),
+                "defaults": gemini_models.default_parity_rows(),
             })
             return
 
@@ -1763,7 +1777,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 s = update_settings(**body)
-                if "model_parity" in body:
+                if "model_parity" in body or "gemini_model_parity" in body:
                     from . import openai_bridge
                     openai_bridge.forget_model_substitutions()
                 self._send_json(200, {"settings": asdict(s)})

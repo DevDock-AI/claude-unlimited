@@ -155,6 +155,10 @@ class Settings:
     # — the config file keeps its old shape until the user's next save writes
     # the list, so no on-load rewrite is needed.
     model_parity: object = field(default_factory=dict)
+    # An ordered list of rows [{"claude_model", "model"?, "effort"?}, ...]
+    # for Gemini-served sessions (gemini_models.normalize_parity). Empty means
+    # the built-in family table.
+    gemini_model_parity: list = field(default_factory=list)
 
     # ECO — Efficient Context Optimization. Rewrites what a TOOL printed into a
     # shorter form before the request leaves the daemon; never the system
@@ -303,6 +307,8 @@ def load_pool() -> Pool:
         distribute_sessions_default=bool(settings_data.get("distribute_sessions_default", False)),
         keep_usage_fresh=bool(settings_data.get("keep_usage_fresh", True)),
         model_parity=_upgrade_parity_efforts(settings_data.get("model_parity") or {}),
+        gemini_model_parity=(settings_data.get("gemini_model_parity")
+                             if isinstance(settings_data.get("gemini_model_parity"), list) else []),
         # Unknown values fall back to off: a hand-edited or newer config must
         # never switch on something that changes what the model is sent.
         eco_tier=settings_data.get("eco_tier") if settings_data.get("eco_tier") in ECO_TIERS else "off",
@@ -387,7 +393,7 @@ def save_pool(pool: Pool) -> None:
 _SETTINGS_FIELDS = {
     "update_mode", "language", "notifications_enabled", "notify_update_available",
     "notify_approaching_threshold", "notify_rotated", "notify_quota_reset", "notify_needs_attention",
-    "distribute_sessions_default", "keep_usage_fresh", "model_parity",
+    "distribute_sessions_default", "keep_usage_fresh", "model_parity", "gemini_model_parity",
     "eco_tier", "speech_level", "codex_spend_credits", "return_to_preferred", "codex_cli_serving",
     "fable_limit_all_profiles", "context_1m",
 }
@@ -486,6 +492,48 @@ def _validated_model_parity(raw):
     return cleaned
 
 
+def _validated_simple_parity(raw, *, field_name: str, valid_efforts: tuple[str, ...]) -> list:
+    """The Gemini model map: a list of {claude_model, model?, effort?} rows,
+    refused whole when any row is bad (same rule as _validated_model_parity)."""
+    from .model_catalogue import base_id
+
+    if not isinstance(raw, list):
+        raise ValueError(f"{field_name} must be a list of rows")
+    if len(raw) > 64:
+        raise ValueError(f"{field_name} has too many entries")
+    cleaned: list = []
+    seen: set = set()
+    for i, row in enumerate(raw):
+        if not isinstance(row, dict):
+            raise ValueError(f"{field_name}[{i}] must be an object")
+        claude_id = row.get("claude_model")
+        if not isinstance(claude_id, str) or not claude_id.strip() or len(claude_id) > 128:
+            raise ValueError(f"{field_name}[{i}].claude_model must be a short non-empty model id")
+        claude_id = claude_id.strip()
+        if base_id(claude_id) in seen:
+            raise ValueError(f"{field_name} has a duplicate Claude model: {claude_id}")
+        seen.add(base_id(claude_id))
+        entry = {"claude_model": claude_id}
+        model = row.get("model")
+        if model is not None:
+            if not isinstance(model, str) or not model.strip() or len(model) > 128:
+                raise ValueError(f"{field_name}[{i}].model must be a short non-empty string")
+            entry["model"] = model.strip()
+        effort = row.get("effort")
+        if effort is not None:
+            if effort not in valid_efforts:
+                raise ValueError(f"{field_name}[{i}].effort must be one of {list(valid_efforts)}")
+            entry["effort"] = effort
+        cleaned.append(entry)
+    return cleaned
+
+
+def _validated_gemini_parity(raw):
+    from .gemini_models import EFFORTS
+
+    return _validated_simple_parity(raw, field_name="gemini_model_parity", valid_efforts=EFFORTS)
+
+
 def validated_settings_changes(changes: dict) -> dict:
     """Validates a settings payload. Shared by PATCH /api/settings and by
     bundle import, so an imported bundle cannot set something the API would
@@ -514,6 +562,8 @@ def validated_settings_changes(changes: dict) -> dict:
         raise ValueError(f"speech_level must be one of {SPEECH_LEVELS}")
     if "model_parity" in changes:
         changes["model_parity"] = _validated_model_parity(changes["model_parity"])
+    if "gemini_model_parity" in changes:
+        changes["gemini_model_parity"] = _validated_gemini_parity(changes["gemini_model_parity"])
     if "language" in changes:
         from . import i18n
 

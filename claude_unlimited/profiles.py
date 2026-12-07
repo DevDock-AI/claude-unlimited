@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, net_scope, oauth_credential, openai_credential, secret_store
+from . import activity, connectors, gemini_models, net_scope, oauth_credential, openai_credential, secret_store
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -50,10 +50,19 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
         raise ValidationError(f"Unknown Profile kind {kind!r}; must be one of {_VALID_KINDS}.")
     if connectors.get(kind).auth_modes and auth_mode not in _VALID_AUTH_MODES:
         raise ValidationError(f"Unknown auth_mode {auth_mode!r}; must be one of {_VALID_AUTH_MODES}.")
+    if kind == "gemini" and auth_mode != "api_key":
+        raise ValidationError("Gemini profiles only support auth_mode='api_key'.")
     if base_url:
         _validate_base_url(base_url, kind)
     if tag_color is not None and tag_color not in _TAG_COLORS:
         raise ValidationError(f"Unknown tag_color; must be one of {_TAG_COLORS}.")
+
+
+def _validate_effort_for_kind(kind: str, effort: Optional[str]) -> None:
+    """Gemini takes a narrower effort subset than Codex's shared list; a
+    Profile that pinned one of the others would 400 on every request."""
+    if kind == "gemini" and effort is not None and effort not in gemini_models.EFFORTS:
+        raise ValidationError(f"The reasoning effort of a Gemini profile must be one of {list(gemini_models.EFFORTS)}.")
 
 
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
@@ -247,6 +256,7 @@ def create_profile(
 ) -> Profile:
     _validate(name, kind, base_url, auth_mode, tag_color)
     codex_reasoning_effort = upgrade_reasoning_effort(codex_reasoning_effort)
+    _validate_effort_for_kind(kind, codex_reasoning_effort)
     # Same reachable-from-HTTP surface as update_profile: POST /api/profiles
     # hands this a decoded JSON body. `priority` is excluded because None is
     # legitimate here and means "compute the next free slot" just below.
@@ -486,6 +496,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
 
         updated = replace(existing, **changes)
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
+        _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
         released: list[Profile] = []
         if updated.forced_for_subagents:
             others, released = _claim_forced_subagents(

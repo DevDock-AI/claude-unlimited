@@ -27,6 +27,12 @@ def _codex_models(parity: Optional[dict] = None) -> list[tuple[str, str]]:
     return openai_models.advertised_models(parity)
 
 
+def _gemini_models(parity: Optional[list] = None) -> list[tuple[str, str]]:
+    from . import gemini_models
+
+    return gemini_models.advertised_models(parity)
+
+
 @dataclass(frozen=True)
 class ConnectorSpec:
     kind: str
@@ -69,6 +75,15 @@ CONNECTORS: dict[str, ConnectorSpec] = {
         profile_fields=("codex_home", "codex_model", "codex_reasoning_effort"),
         quota_style="percent",
         models_provider=_codex_models,
+        responses_backend=True,
+    ),
+    "gemini": ConnectorSpec(
+        kind="gemini",
+        display_name="Gemini (Google AI Studio)",
+        auth_modes=("api_key",),
+        profile_fields=("base_url", "auth_mode", "codex_model", "codex_reasoning_effort", "monthly_budget_cap", "token_threshold"),
+        quota_style="token_budget",
+        models_provider=_gemini_models,
         responses_backend=True,
     ),
 }
