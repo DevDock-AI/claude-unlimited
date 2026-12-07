@@ -508,12 +508,25 @@ _GROK_MIXED_LABELS = {
     for tier, (name, desc) in _GROK_MODEL_LABELS.items()
 }
 
+
+_GEMINI_MODEL_LABELS = {
+    "FABLE": ("Fable 5.2 | Gemini 4 Carbon", "Served by Gemini · reasoning: high"),
+    "OPUS": ("Opus 5.5 | Gemini 4 Neon", "Served by Gemini · reasoning: high"),
+    "SONNET": ("Sonnet 5.5 | Gemini 4 Hydrogen", "Served by Gemini · reasoning: medium"),
+    "HAIKU": ("Haiku 5.5 | Gemini 3.8 Flash", "Served by Gemini · reasoning: low"),
+}
+_GEMINI_MIXED_LABELS = {
+    tier: (name, desc.replace("Served by Gemini", "Whichever account is active · Gemini"))
+    for tier, (name, desc) in _GEMINI_MODEL_LABELS.items()
+}
+
 # kind -> (labels when pinned to it, labels on a rotated mixed pool, the word
 # the description leads with). A kind not listed (oauth, api) keeps Claude Code's
 # own native labels.
 _PICKER_LABELS = {
     "codex": (_CODEX_MODEL_LABELS, _MIXED_MODEL_LABELS, "Codex"),
     "grok": (_GROK_MODEL_LABELS, _GROK_MIXED_LABELS, "Grok"),
+    "gemini": (_GEMINI_MODEL_LABELS, _GEMINI_MIXED_LABELS, "Gemini"),
 }
 
 
@@ -555,14 +568,14 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
     therefore fixed for the life of the process and cannot track rotation.
 
     Three cases:
-      * pinned to codex -> the `<Claude tier> | <GPT model>` the request will
-        actually be translated to; the pin holds for the whole session (a
-        pinned request that can't be served errors rather than rotating), so
-        these stay true.
-      * pinned to claude/api, or a pool with no codex Profile -> leave Claude
-        Code's native labels alone.
-      * rotated across a mixed pool -> name both the Claude tier and the GPT
-        model it maps to, since either provider may serve a given request.
+      * pinned to a provider kind this module labels (codex, gemini) -> the
+        `<Claude tier> | <provider model>` the request will actually be
+        translated to; the pin holds for the whole session (a pinned request
+        that can't be served errors rather than rotating), so these stay true.
+      * pinned to claude/api, or a pool with none of those kinds -> leave
+        Claude Code's native labels alone.
+      * rotated across a mixed pool -> name both the Claude tier and the
+        provider model it maps to, since either provider may serve a request.
 
     Live values come from the daemon's parity map (GET /v1/models, now exactly
     the user's saved parity list) when reachable, so the picker matches the
@@ -580,7 +593,8 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
         kinds = {getattr(p, "kind", None) for p in (enabled_profiles or [])}
         # An all-Claude pool never mislabels anything; leave it native. With
         # both providers in the pool, Codex's names are the ones shown.
-        kind = "codex" if "codex" in kinds else "grok" if "grok" in kinds else None
+        kind = ("codex" if "codex" in kinds else "grok" if "grok" in kinds
+                else "gemini" if "gemini" in kinds else None)
     entry = _PICKER_LABELS.get(kind)
     if entry is None:
         return
