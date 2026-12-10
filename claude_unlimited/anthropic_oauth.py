@@ -319,10 +319,24 @@ class AccountProfile:
 # are false for them too (and for a free account), so the Ultra fallback below
 # must not claim them.
 _NON_PERSONAL_ORG_TYPES = ("team", "enterprise", "api", "console", "free")
+_TEAM_PREMIUM_SEAT_TIERS = frozenset({
+    "team_tier_1",
+    "team_bendep_nonprofit_premium",
+    "team_labs_premium",
+})
 
 
 def _has_word(hints: str, word: str) -> bool:
     return re.search(rf"(?<![a-z]){word}(?![a-z])", hints) is not None
+
+
+def _is_team_premium_seat(account: AccountProfile) -> bool:
+    seat = (account.seat_tier or "").strip().lower()
+    if seat in _TEAM_PREMIUM_SEAT_TIERS or "premium" in seat:
+        return True
+    if seat:
+        return False
+    return bool(account.has_claude_max)
 
 
 def plan_from_account(account: AccountProfile) -> Optional[str]:
@@ -342,8 +356,7 @@ def plan_from_account(account: AccountProfile) -> Optional[str]:
     hints = " ".join(filter(None, (account.organization_type, account.rate_limit_tier,
                                    account.subscription_type))).lower()
     if "team" in (account.organization_type or "").lower():
-        # A Team seat has neither personal flag; its seat tier names premium.
-        return "team_premium" if "premium" in (account.seat_tier or "").lower() else "team"
+        return "team_premium" if _is_team_premium_seat(account) else "team"
     if "enterprise" in (account.organization_type or "").lower():
         return "enterprise"
     if "ultra" in hints or "20x" in hints:

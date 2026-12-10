@@ -271,6 +271,12 @@ def _acct(**kw):
     (dict(organization_type="claude_enterprise"), "enterprise"),
     (dict(organization_type="claude_team", rate_limit_tier="default_raven", has_claude_max=False, has_claude_pro=False), "team"),
     (dict(organization_type="claude_team", seat_tier="team_tier_premium"), "team_premium"),
+    (dict(organization_type="claude_team", seat_tier="team_tier_1"), "team_premium"),
+    (dict(organization_type="claude_team", rate_limit_tier="default_raven", seat_tier="team_tier_1", has_claude_max=False, has_claude_pro=False), "team_premium"),
+    (dict(organization_type="claude_team", seat_tier="team_bendep_nonprofit_premium"), "team_premium"),
+    (dict(organization_type="claude_team", seat_tier="team_labs_premium"), "team_premium"),
+    (dict(organization_type="claude_team", seat_tier="team_standard", has_claude_max=True), "team"),
+    (dict(organization_type="claude_team", has_claude_max=True), "team_premium"),
     (dict(organization_type="claude_prototype"), None),   # "pro" inside a word is not Pro
 ])
 def test_plan_from_account(kw, expected):
