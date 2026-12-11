@@ -547,14 +547,24 @@ class TestReadQuota:
         assert len(calls) == 1
 
     def test_stale_refreshes_once_and_failure_keeps_old_value(self):
+        import threading
         calls, outcome = [], [SAMPLE_USAGE]
         run = self._runner(calls, outcome)
         bridge.read_quota(binary="/x/agy", runner=run)
         self._wait(lambda: bridge.read_quota(binary="/x/agy", runner=run)["pools"])
-        outcome[0] = subprocess.TimeoutExpired("agy", 30)
+        release = threading.Event()
+
+        def slow_failing(cmd, **kw):
+            calls.append(cmd)
+            release.wait(5)
+            raise subprocess.TimeoutExpired("agy", 30)
+
+        # While one refresh is in flight, further stale reads start no duplicate.
+        assert len(bridge.read_quota(binary="/x/agy", runner=slow_failing, ttl=0)["pools"]) == 4
+        self._wait(lambda: len(calls) == 2)
         for _ in range(3):
-            bridge.read_quota(binary="/x/agy", runner=run, ttl=0)
-        self._wait(lambda: len(calls) >= 2)
-        import time; time.sleep(0.1)
-        assert len(calls) == 2 or len(calls) == 3  # sequential refreshes, never concurrent duplicates
+            assert len(bridge.read_quota(binary="/x/agy", runner=slow_failing, ttl=0)["pools"]) == 4
+        assert len(calls) == 2
+        release.set()
+        self._wait(lambda: not bridge._QUOTA["running"])
         assert len(bridge.read_quota(binary="/x/agy", runner=run)["pools"]) == 4
