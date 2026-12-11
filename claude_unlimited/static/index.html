@@ -23,6 +23,8 @@
        Claude/Anthropic blue used by oauth+api), applied consistently across
        their icon, badge, and type-card. */
     --codex: #2FD9C4; --codex-soft: rgba(47,217,196,0.14); --codex-border: rgba(47,217,196,0.38);
+    --grok: #C9C9D2; --grok-soft: rgba(201,201,210,0.12); --grok-border: rgba(201,201,210,0.34);
+    --gemini: #6EA8FE; --gemini-soft: rgba(110,168,254,0.14); --gemini-border: rgba(110,168,254,0.38);
     --track: #1E1E23; --track-marker: rgba(255,255,255,0.5); --chip-off: #2A2A2F; --knob-on: #0A0A0C;
     --fs-micro: 10.5px; --fs-body: 13px; --fs-name: 16px; --fs-stat: 20px;
   }
@@ -35,6 +37,8 @@
     --good: #1C8A3E; --good-soft: rgba(28,138,62,0.12);
     --bad: #D42B2B; --bad-soft: rgba(212,43,43,0.1); --bad-border: rgba(212,43,43,0.3);
     --codex: #0E8F80; --codex-soft: rgba(14,143,128,0.12); --codex-border: rgba(14,143,128,0.32);
+    --grok: #3A3D45; --grok-soft: rgba(58,61,69,0.1); --grok-border: rgba(58,61,69,0.3);
+    --gemini: #1A73E8; --gemini-soft: rgba(26,115,232,0.12); --gemini-border: rgba(26,115,232,0.34);
     --track: #E7E9EC; --track-marker: rgba(0,0,0,0.35); --chip-off: #DDE0E4; --knob-on: #FFFFFF;
   }
   body {
@@ -231,6 +235,14 @@
      needs neither rule: one card per row, height driven by its own content. */
   .profiles.cells-view .p-card { display: flex; flex-direction: column; }
   .profiles.cells-view .p-foot { margin-top: auto; padding-top: 8px; gap: 8px; }
+  .agy-overview-slot { margin-top: 8px; }
+  .agy-running { font-size: 11px; color: var(--text-dim, inherit); padding: 2px 0 6px; }
+  .agy-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 6px 0 4px; }
+  @media (max-width: 640px) { .agy-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .agy-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .agy-metric-label { font-size: var(--fs-micro); color: var(--text-faint); }
+  .agy-metric-val { font-size: var(--fs-small); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agy-quota-note { font-size: var(--fs-micro); color: var(--text-faint); margin-top: 4px; }
   .p-card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px;
             position: relative; overflow: hidden; animation: fade-up 400ms ease-out both;
             transition: border-color 250ms ease; }
@@ -259,6 +271,10 @@
      same priority order tag-color has over any kind-based default. */
   .p-icon.kind-codex:not(.has-tag) { color: var(--codex); background: var(--codex-soft); }
   .p-icon-lg.kind-codex:not(.has-tag) { color: var(--codex); background: var(--codex-soft); }
+  .p-icon.kind-grok:not(.has-tag) { color: var(--grok); background: var(--grok-soft); }
+  .p-icon-lg.kind-grok:not(.has-tag) { color: var(--grok); background: var(--grok-soft); }
+  .p-icon.kind-gemini:not(.has-tag) { color: var(--gemini); background: var(--gemini-soft); }
+  .p-icon-lg.kind-gemini:not(.has-tag) { color: var(--gemini); background: var(--gemini-soft); }
   .p-name { font-size: var(--fs-body); font-weight: 700; }
   .p-kind { font-size: var(--fs-micro); color: var(--text-faint); margin-left: 2px; }
   .p-status-word { font-size: var(--fs-micro); font-weight: 700; margin-left: auto; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
@@ -280,6 +296,8 @@
   .plan-badge span { position: relative; z-index: 1; }
   .plan-badge.api { color: var(--text-dim); background: var(--bg-panel-alt); }
   .plan-badge.codex { color: var(--codex); background: var(--codex-soft); border: 1px solid var(--codex-border); }
+  .plan-badge.grok { color: var(--grok); background: var(--grok-soft); border: 1px solid var(--grok-border); }
+  .plan-badge.gemini { color: var(--gemini); background: var(--gemini-soft); border: 1px solid var(--gemini-border); }
   .plan-badge.pro { color: #0B7FA8; background: rgba(67,198,255,0.16); border: 1px solid rgba(67,198,255,0.3); }
   html.light-theme .plan-badge.pro, .app.light-theme .plan-badge.pro { color: #085E80; }
   .plan-badge.pro .spark { position: absolute; width: 3px; height: 3px; border-radius: 50%; background: #6FE0FF;
@@ -333,6 +351,7 @@
      as --accent-ink. */
   .toggle-knob { position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--knob-on); }
   .toggle.off .toggle-knob { right: auto; left: 2px; background: var(--text-faint); }
+  .toggle.busy { opacity: 0.45; pointer-events: none; cursor: progress; }
 
   .empty { color: var(--text-faint); font-size: var(--fs-body); padding: 24px; text-align: center;
            border: 1px dashed var(--border); border-radius: 12px; }
@@ -504,6 +523,10 @@
      exists. */
   .type-card.sel[data-type-card="codex"] { border-color: var(--codex-border); background: var(--codex-soft); }
   .type-card.sel[data-type-card="codex"] .type-icon { color: var(--codex); }
+  .type-card.sel[data-type-card="grok"] { border-color: var(--grok-border); background: var(--grok-soft); }
+  .type-card.sel[data-type-card="grok"] .type-icon { color: var(--grok); }
+  .type-card.sel[data-type-card="gemini"] { border-color: var(--gemini-border); background: var(--gemini-soft); }
+  .type-card.sel[data-type-card="gemini"] .type-icon { color: var(--gemini); }
   .model-map-table { width: 100%; border-collapse: collapse; font-size: var(--fs-micro); margin-top: 4px; }
   .model-map-table th, .model-map-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border-soft); color: var(--text-dim); }
   /* The Claude model name is the label for its row — it was rendering at
@@ -1167,6 +1190,7 @@
           </div>
         </div>
         <div class="profiles" id="profiles"><div class="empty" data-i18n="empty.loading">Loading…</div></div>
+        <div class="agy-overview-slot" id="antigravityOverviewSlot" style="display:none;"></div>
 
 
         <div class="panel-title">
@@ -1327,6 +1351,7 @@
       </div>
       <div id="profilesTableBody"><div class="empty" data-i18n="empty.loading">Loading…</div></div>
     </div>
+    <div class="agy-overview-slot" id="antigravityProfilesSlot" style="display:none;margin-top:14px;"></div>
   </div>
 
   <div class="view" data-view-panel="stats" style="display:none">
@@ -1583,6 +1608,52 @@
       </div>
     </div>
 
+    <div data-sgroup="routing" class="section" id="grokCliSection" style="display:none">
+      <div class="section-head">
+        <div class="section-title" data-i18n="settings.grok_cli.title">Grok CLI</div>
+        <div class="section-sub" data-i18n="settings.grok_cli.sub">Run xAI's own grok CLI on the pool's Grok accounts</div>
+      </div>
+      <div class="section-body">
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.grok_cli.label">Serve the grok CLI from the pool</div>
+            <div class="field-sub" data-i18n="settings.grok_cli.label_sub">Off by default. Then launch it with cu grok — your own grok login and ~/.grok are never touched.</div>
+          </div>
+          <div class="toggle off" id="grokCliToggle" data-field="grok_cli_serving"><div class="toggle-knob"></div></div>
+        </div>
+        <div class="routing-explainer">
+          <div data-i18n="settings.grok_cli.explainer">cu grok is the launcher: it starts the real grok CLI and sends its requests through this daemon to one of your Grok-subscription accounts. When that account reaches its weekly limit, the next request goes to another one before grok sees an error. Only Grok-subscription accounts serve grok — never a Claude account or an API key. Usage appears under each account like any other.</div>
+        </div>
+        <div class="routing-explainer">
+          <div data-i18n="settings.grok_cli.terms">Read this before turning it on: serving a Grok subscription through a third-party proxy is your responsibility under xAI's terms. xAI has not said whether moving one person's work between several subscriptions is allowed. Each account stays subject to its own plan's terms, and the risk to those accounts is yours.</div>
+        </div>
+      </div>
+    </div>
+
+    <div data-sgroup="routing" class="section" id="antigravityMcpSection">
+      <div class="section-head">
+        <div class="section-title" data-i18n="settings.antigravity.title">Antigravity MCP bridge</div>
+        <div class="section-sub" data-i18n="settings.antigravity.sub">Let Claude Code delegate subagents to your official agy CLI (Google AI Ultra, no API key needed)</div>
+      </div>
+      <div class="section-body">
+        <div class="field-sub" id="antigravityStatusLine" data-i18n="settings.antigravity.checking">Checking Antigravity CLI status…</div>
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.antigravity.enable_label">Enable Antigravity MCP bridge</div>
+            <div class="field-sub" data-i18n="settings.antigravity.enable_sub">Registers the antigravity MCP server in Claude Code so it can delegate tasks to agy.</div>
+          </div>
+          <div class="toggle off" id="antigravityMcpToggle"><div class="toggle-knob"></div></div>
+        </div>
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.antigravity.bidir_label">Bidirectional mode (agy → Claude Unlimited)</div>
+            <div class="field-sub" data-i18n="settings.antigravity.bidir_sub">Also registers claude-unlimited as an MCP server in agy so Antigravity agents can delegate back to your Claude pool.</div>
+          </div>
+          <div class="toggle off" id="antigravityBidirToggle"><div class="toggle-knob"></div></div>
+        </div>
+      </div>
+    </div>
+
     <div data-sgroup="routing" class="section" id="modelParitySection" style="display:none">
       <div class="section-head with-actions">
         <div class="section-title" data-i18n="settings.parity.title">Models parity</div>
@@ -1605,6 +1676,10 @@
             <th data-i18n="settings.parity.col_claude_effort">Claude effort</th>
             <th data-i18n="modal.add_profile.codex_mapping_col_openai">OpenAI/Codex model</th>
             <th data-i18n="settings.parity.col_codex_effort">Codex effort</th>
+            <th id="parityGrokModelTh" style="display:none" data-i18n="settings.grok_parity.col_model">Grok model</th>
+            <th id="parityGrokEffortTh" style="display:none" data-i18n="settings.grok_parity.col_effort">Grok effort</th>
+            <th id="parityGeminiModelTh" style="display:none" data-i18n="settings.gemini_parity.col_model">Gemini model</th>
+            <th id="parityGeminiEffortTh" style="display:none" data-i18n="settings.gemini_parity.col_effort">Gemini effort</th>
             <th aria-hidden="true"></th>
           </tr></thead>
           <tbody id="parityRows"></tbody>
@@ -1613,6 +1688,8 @@
           <div class="btn" id="parityAddBtn" data-i18n="settings.parity.add_row">+ Add model</div>
         </div>
         <div class="field-sub" data-i18n="settings.parity.cost_note">Higher tiers and higher effort cost more of a Codex plan's quota.</div>
+        <div class="field-sub" id="parityGrokNote" style="display:none" data-i18n="settings.grok_parity.cost_note">Higher tiers and higher effort use more of a Grok plan's weekly limit.</div>
+        <div class="field-sub" id="parityGeminiNote" style="display:none" data-i18n="settings.gemini_parity.cost_note">Higher tiers and higher thinking effort increase Gemini token usage.</div>
         <div class="field-sub" data-i18n="settings.parity.picker_note">Claude Code's picker can relabel at most the four standard tiers (Fable, Opus, Sonnet, Haiku); extra rows are served and usable by id, but may not appear there. Restart your <code>cu code</code> session to refresh the picker.</div>
         <div class="field-row">
           <div class="field-text"></div>
@@ -2340,6 +2417,16 @@
             <div class="type-name" data-i18n="modal.add_profile.kind_codex">Codex (ChatGPT / OpenAI)</div>
             <div class="type-desc" data-i18n="modal.add_profile.type_codex_desc">Route through GPT models via a ChatGPT/Codex subscription, or a raw OpenAI API key</div>
           </div>
+          <div class="type-card" data-type-card="grok">
+            <div class="type-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8 16 16 8"/></svg></div>
+            <div class="type-name" data-i18n="modal.add_profile.kind_grok">Grok (xAI)</div>
+            <div class="type-desc" data-i18n="modal.add_profile.type_grok_desc">Route through Grok models via a SuperGrok / Grok Build subscription</div>
+          </div>
+          <div class="type-card" data-type-card="gemini">
+            <div class="type-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z"/></svg></div>
+            <div class="type-name" data-i18n="modal.add_profile.kind_gemini">Gemini (Google AI Studio)</div>
+            <div class="type-desc" data-i18n="modal.add_profile.type_gemini_desc">Route through Gemini models via a Google AI Studio API key</div>
+          </div>
         </div>
       </div>
 
@@ -2430,6 +2517,23 @@
         </div>
       </div>
 
+      <div id="grokAddAccountPane" style="display:none;">
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.add_profile.grok_pane_label">Add a Grok subscription account</div>
+          <div class="cmd-row">
+            <div class="code-row">
+              <code id="cmd-add-grok-account-modal">cu add-grok-account</code>
+              <div class="copy-btn" data-copy-target="cmd-add-grok-account-modal">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+                <span data-i18n="settings.network.copy">Copy</span>
+              </div>
+            </div>
+            <div class="field-sub" data-i18n="modal.add_profile.grok_pane_desc">Run this in a terminal — it signs in to a Grok account through an isolated session and adds it as a Profile here automatically. Never affects the `grok` login in ~/.grok on this machine, so it's safe to run again for each additional account.</div>
+            <div class="field-sub" data-i18n="modal.add_profile.grok_pane_note">Priority and switch threshold can be tuned afterward from this profile's Edit menu.</div>
+          </div>
+        </div>
+      </div>
+
       <div id="manualPane">
         <div class="input-row">
           <div class="field-group">
@@ -2455,6 +2559,11 @@
           <input class="text-input mono" id="f_codex_base_url" data-i18n-placeholder="modal.add_profile.codex_base_url_placeholder" placeholder="https://api.openai.com/v1">
         </div>
 
+        <div class="field-group" id="f_gemini_base_url_wrap" style="display:none;">
+          <div class="field-label" data-i18n="modal.add_profile.gemini_base_url_label">Base URL (blank = generativelanguage.googleapis.com; https:// only)</div>
+          <input class="text-input mono" id="f_gemini_base_url" data-i18n-placeholder="modal.add_profile.gemini_base_url_placeholder" placeholder="https://generativelanguage.googleapis.com/v1beta">
+        </div>
+
         <div class="field-group" id="f_credential_wrap">
           <div class="field-label" data-i18n="modal.add_profile.credential_label">API key</div>
           <div class="credential-input">
@@ -2470,6 +2579,16 @@
           <div class="credential-input">
             <input class="text-input" id="f_codex_credential" type="password" data-i18n-placeholder="modal.add_profile.codex_credential_placeholder" placeholder="sk-...">
             <button type="button" class="eye-btn" id="codexCredentialEyeBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="field-group" id="f_gemini_credential_wrap" style="display:none;">
+          <div class="field-label" data-i18n="modal.add_profile.gemini_credential_label">Gemini API key</div>
+          <div class="credential-input">
+            <input class="text-input" id="f_gemini_credential" type="password" data-i18n-placeholder="modal.add_profile.gemini_credential_placeholder" placeholder="AIza...">
+            <button type="button" class="eye-btn" id="geminiCredentialEyeBtn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
@@ -2499,6 +2618,25 @@
           <div class="field-group">
             <div class="field-label" data-i18n="modal.add_profile.codex_reasoning_label">Reasoning effort override</div>
             <div class="select-input" id="f_codex_reasoning" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" data-i18n="modal.add_profile.codex_reasoning_help">Leave on Automatic to use the mapping's own default per model</div>
+          </div>
+        </div>
+
+        <div class="input-row" id="f_gemini_model_wrap" style="display:none;">
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_model_label">Model override</div>
+            <div class="select-input" id="f_gemini_model" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" id="f_gemini_model_help"></div>
+          </div>
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_reasoning_label">Reasoning effort override</div>
+            <div class="select-input" id="f_gemini_reasoning" data-value="">
               <span class="select-value"></span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </div>
@@ -2849,6 +2987,54 @@
               <tbody id="pd_codex_mapping_rows">
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+      <div id="pd_grok_fields" style="display:none">
+        <div class="input-row">
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_model_label">Model override</div>
+            <div class="select-input" id="pd_grok_model" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" id="pd_grok_model_help"></div>
+          </div>
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_reasoning_label">Reasoning effort override</div>
+            <div class="select-input" id="pd_grok_reasoning" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" data-i18n="modal.add_profile.codex_reasoning_help">Leave on Automatic to use the mapping's own default per model</div>
+          </div>
+        </div>
+      </div>
+      <div id="pd_gemini_fields" style="display:none">
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.add_profile.gemini_base_url_label">Base URL (blank = generativelanguage.googleapis.com; https:// only)</div>
+          <input class="text-input mono" id="pd_gemini_base_url_input" data-i18n-placeholder="modal.add_profile.gemini_base_url_placeholder" placeholder="https://generativelanguage.googleapis.com/v1beta">
+        </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.add_profile.gemini_credential_label">Gemini API key</div>
+          <input class="text-input mono" id="pd_gemini_credential_input" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="modal.detail.codex_api_key_placeholder" placeholder="Leave blank to keep the current key">
+        </div>
+        <div class="input-row">
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_model_label">Model override</div>
+            <div class="select-input" id="pd_gemini_model" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" id="pd_gemini_model_help"></div>
+          </div>
+          <div class="field-group">
+            <div class="field-label" data-i18n="modal.add_profile.codex_reasoning_label">Reasoning effort override</div>
+            <div class="select-input" id="pd_gemini_reasoning" data-value="">
+              <span class="select-value"></span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="field-help" data-i18n="modal.add_profile.codex_reasoning_help">Leave on Automatic to use the mapping's own default per model</div>
           </div>
         </div>
       </div>

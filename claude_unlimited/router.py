@@ -23,7 +23,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from . import plan_capacity
+from . import plan_capacity, responses_backend
 from .observation import (
     AuthInvalid,
     BudgetUnavailable,
@@ -517,8 +517,8 @@ def _weekly_spend_rate(p: ProfileRuntime, now: datetime) -> Optional[float]:
         percent, resets_at, ceiling = p.last_usage_percent_7d, p.resets_at_7d, 100.0
     elif p.window_label == "weekly":
         percent, resets_at, ceiling = p.last_usage_percent, p.resets_at, p.switch_threshold
-    elif p.kind == "api" or (p.kind == "codex" and (p.window_label is not None
-                                                     or p.last_usage_percent is not None)):
+    elif p.kind == "api" or (responses_backend.for_kind(p.kind) is not None
+                             and (p.window_label is not None or p.last_usage_percent is not None)):
         return None
     else:
         percent, resets_at, ceiling = None, None, 100.0

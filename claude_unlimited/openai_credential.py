@@ -24,6 +24,8 @@ class StoredOpenAICredential:
     refresh_token: Optional[str]
     account_id: Optional[str]  # ChatGPT-Account-ID header value
     id_token: Optional[str] = None  # kept for email/plan re-resolution on reauth, not sent on every request
+    client_id: Optional[str] = None  # Grok only: the OIDC client the refresh_token was issued to (it is per login, not a constant)
+    expires_at: Optional[float] = None  # epoch seconds, for a token whose own `exp` cannot be read
 
 
 def decode_jwt_claims(token: str) -> dict:
@@ -54,8 +56,9 @@ def access_token_expires_at(access_token: str) -> Optional[float]:
     return float(exp) if isinstance(exp, (int, float)) else None
 
 
-def is_expiring_soon(access_token: str, now: Optional[float] = None) -> bool:
-    expires_at = access_token_expires_at(access_token)
+def is_expiring_soon(access_token: str, now: Optional[float] = None,
+                     fallback_expires_at: Optional[float] = None) -> bool:
+    expires_at = access_token_expires_at(access_token) or fallback_expires_at
     if expires_at is None:
         return False
     now = time.time() if now is None else now
@@ -106,12 +109,17 @@ def subscription_key(account_id: str, id_token: Optional[str]) -> str:
 
 
 def encode(cred: StoredOpenAICredential) -> str:
-    return json.dumps({
+    blob = {
         "access_token": cred.access_token,
         "refresh_token": cred.refresh_token,
         "account_id": cred.account_id,
         "id_token": cred.id_token,
-    })
+    }
+    if cred.client_id is not None:   # absent for Codex, so its stored bytes never change
+        blob["client_id"] = cred.client_id
+    if cred.expires_at is not None:
+        blob["expires_at"] = cred.expires_at
+    return json.dumps(blob)
 
 
 def decode(raw: str) -> StoredOpenAICredential:
@@ -137,4 +145,6 @@ def decode(raw: str) -> StoredOpenAICredential:
         refresh_token=data.get("refresh_token"),
         account_id=data.get("account_id"),
         id_token=data.get("id_token"),
+        client_id=data.get("client_id"),
+        expires_at=data["expires_at"] if isinstance(data.get("expires_at"), (int, float)) else None,
     )

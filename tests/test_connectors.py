@@ -47,5 +47,5 @@ def test_only_oauth_requires_account_uuid():
     assert connectors.CONNECTORS["codex"].requires_account_uuid is False
 
 
-def test_existing_three_kinds_are_all_registered():
-    assert set(connectors.CONNECTORS) == {"oauth", "api", "codex"}
+def test_every_kind_is_registered():
+    assert set(connectors.CONNECTORS) == {"oauth", "api", "codex", "grok", "gemini"}

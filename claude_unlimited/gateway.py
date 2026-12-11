@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
-from . import activity, codex_cli, eco, refresh_backoff, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, usage_history, usage_probe, usage_tracking
+from . import activity, codex_cli, eco, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, usage_history, usage_probe, usage_tracking
 from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
@@ -620,32 +620,35 @@ def _request_guard(body: bytes, parsed: Optional[dict], pool: Pool) -> Optional[
     Never raises, and never puts an oauth/api Profile in the set: Claude Code
     sizes those windows itself. Any failure here degrades to "not sized" —
     today's behaviour — rather than blocking Anthropic traffic."""
-    if len(body) < gpt_windows.CERTAINLY_FITS_BYTES:
-        return None
-    codex = [p for p in pool.profiles if p.kind == "codex" and p.enabled]
+    codex = [p for p in pool.profiles if p.enabled and responses_backend.for_profile(p) is not None]
     if not codex:
+        return None
+    if len(body) < min(responses_backend.for_profile(p).certainly_fits_bytes for p in codex):
         return None
     try:
         if parsed is None:
             parsed = _parsed_request(body)
         estimate = gpt_windows.estimate_input_tokens(body, parsed)
         requested = _requested_model(parsed)
-        try:
-            rows = openai_models.normalize_parity(getattr(pool.settings, "model_parity", None))
-        except Exception:
-            rows = None
+        parity_rows: dict = {}   # backend kind -> its normalized parity list (None if broken)
         windows: dict = {}
         over = set()
         for profile in codex:
+            backend = responses_backend.for_profile(profile)
+            if backend.kind not in parity_rows:
+                try:
+                    parity_rows[backend.kind] = backend.normalize_parity(responses_backend.parity_for(backend, pool.settings))
+                except Exception:
+                    parity_rows[backend.kind] = None
             try:
-                target = openai_models.map_model(
+                target = backend.map_model(
                     requested, override_model=profile.codex_model,
-                    override_reasoning_effort=profile.codex_reasoning_effort, parity=rows)
+                    override_reasoning_effort=profile.codex_reasoning_effort, parity=parity_rows[backend.kind])
                 model = target.model
             except Exception:
                 model = profile.codex_model  # unknown → assumed at the floor
-            info = gpt_windows.window_for(model, getattr(profile, "auth_mode", None),
-                                          getattr(profile, "base_url", None))
+            info = backend.window_for(model, getattr(profile, "auth_mode", None),
+                                      getattr(profile, "base_url", None))
             windows[profile.id] = info
             if estimate > info.budget:
                 over.add(profile.id)
@@ -842,6 +845,9 @@ class Gateway:
         #   current: where a conversation with no pin starts.
         self._codex_cli_pins: dict[str, str] = {}
         self._codex_cli_current_id: Optional[str] = None
+        # The same for the `grok` CLI (handle_grok_cli), keyed by x-grok-conv-id.
+        self._grok_cli_pins: dict[str, str] = {}
+        self._grok_cli_current_id: Optional[str] = None
         self._branch_move_notified_at: dict[str, float] = {}
         # Epoch seconds of each Profile's last usage reading, from any source
         # (real traffic or usage_probe) — so a background check can skip an
@@ -1046,7 +1052,8 @@ class Gateway:
                     # credential behind it is now valid.
                     new_state = ProfileState.ELIGIBLE
                     self._queue_recovered_usage_read(p.id)
-                elif (rt.state == ProfileState.DRAINING and p.kind in ("oauth", "codex")
+                elif (rt.state == ProfileState.DRAINING
+                        and (p.kind == "oauth" or responses_backend.for_kind(p.kind) is not None)
                         and rt.last_usage_percent is not None and rt.last_usage_percent < p.switch_threshold):
                     # Raising switch_threshold can put a DRAINING Profile
                     # back under its own threshold without any new request
@@ -1076,7 +1083,7 @@ class Gateway:
                     # the one the user just bought credits for.
                     new_state = ProfileState.ELIGIBLE
                 elif (new_state == ProfileState.ELIGIBLE and not may_spend_credits
-                        and p.kind == "codex" and rt.last_usage_percent is not None
+                        and responses_backend.for_kind(p.kind) is not None and rt.last_usage_percent is not None
                         and rt.last_usage_percent >= p.switch_threshold):
                     # And turning it back off must stop the spending now, for
                     # the same reason — a Profile only ELIGIBLE because credits
@@ -1349,7 +1356,10 @@ class Gateway:
             # else falls through and relays upstream exactly as before, so
             # a Claude Profile keeps serving Anthropic's own live list.
             if method == "GET" and path.startswith("/v1/models"):
-                listing = connectors.models_listing(profile.kind, pool.settings.model_parity)
+                backend = responses_backend.for_profile(profile)
+                listing = connectors.models_listing(
+                    profile.kind, responses_backend.parity_for(backend, pool.settings) if backend
+                    else pool.settings.model_parity)
                 if listing is not None:
                     return self._models_listing_response(profile, path, listing)
 
@@ -1405,7 +1415,7 @@ class Gateway:
                 return GatewayResult(status=REQUEST_TOO_LARGE_STATUS, headers={}, body_chunks=None,
                                       profile_id=None, error="request_too_large")
 
-            if profile.kind == "codex":
+            if responses_backend.for_profile(profile) is not None:
                 result = self._handle_codex(profile, credential, method, path, headers, eco_body, now,
                                              forced_profile_id, previous_profile_id, pool,
                                              branch_routed=branch_routed, eco_stats=eco_stats,
@@ -1830,10 +1840,11 @@ class Gateway:
         Deliberately delegates to openai_bridge.refresh_now() rather than
         calling openai_login itself, so this path and the per-request path
         share one backoff clock — see that function's docstring."""
-        if p.kind != "codex" or rt.state == ProfileState.DISABLED:
+        backend = responses_backend.for_profile(p)
+        if backend is None or rt.state == ProfileState.DISABLED:
             return None
-        if p.auth_mode != "chatgpt_subscription":
-            return None  # a raw OpenAI API key has no refresh token to try
+        if p.auth_mode != backend.subscription_auth_mode:
+            return None  # a raw API key has no refresh token to try
         if not openai_bridge.refresh_attempt_due(p.id):
             return None  # before the keychain read, same reasoning as above
         try:
@@ -1846,11 +1857,12 @@ class Gateway:
         # Same asymmetry as the oauth path: an AUTH_INVALID access token has
         # already proved itself dead via a real 401, so it is worth trying the
         # refresh_token regardless of what its stored expiry claims.
-        if not was_auth_invalid and not openai_credential.is_expiring_soon(cred.access_token):
+        if not was_auth_invalid and not openai_credential.is_expiring_soon(
+                cred.access_token, fallback_expires_at=cred.expires_at):
             return None
         try:
             refreshed = openai_bridge.refresh_now(
-                p.id, cred, profile_name=p.name,
+                p.id, cred, profile_name=p.name, kind=p.kind,
                 cooldown=self._REAUTH_RECOVERY_COOLDOWN_SECONDS if was_auth_invalid else None)
         except Exception:
             refreshed = None
@@ -1860,7 +1872,7 @@ class Gateway:
             # AUTH_INVALID until the person re-authenticates. A refused grant
             # on an access token already past its expiry is AUTH_INVALID now,
             # exactly as on the oauth path; one with time left keeps serving.
-            expires_at = openai_credential.access_token_expires_at(cred.access_token)
+            expires_at = openai_credential.access_token_expires_at(cred.access_token) or cred.expires_at
             if (not was_auth_invalid and openai_bridge.refresh_was_rejected(p.id)
                     and expires_at is not None and time.time() >= expires_at):
                 return ProfileState.AUTH_INVALID
@@ -1898,10 +1910,12 @@ class Gateway:
             self._in_flight.add(profile.id)
             self._in_flight_since.setdefault(profile.id, time.monotonic())
 
+        backend = responses_backend.for_profile(profile)
+        provider = backend.provider
         try:
             branch = project_attribution.branch_key(headers, body)
             result = openai_bridge.run(profile, credential, body,
-                                        parity=pool.settings.model_parity,
+                                        parity=responses_backend.parity_for(backend, pool.settings),
                                         context=openai_bridge.ConversationContext(
                                             claude_session_id=branch[0] if branch else None,
                                             agent_id=(branch[1] if branch and branch[1] != project_attribution.MAIN_BRANCH
@@ -1912,11 +1926,11 @@ class Gateway:
                 self._mark_profile_idle(profile.id)
                 self._observe_network_failure(profile.id, now)
             if forced_profile_id is not None:
-                activity.record("error", f"{profile.name} — could not reach OpenAI",
+                activity.record("error", f"{profile.name} — could not reach {provider}",
                                  meta=f"pinned profile, not rotating ({exc})")
                 return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                                       error="upstream_unreachable")
-            activity.record("error", f"{profile.name} — could not reach OpenAI",
+            activity.record("error", f"{profile.name} — could not reach {provider}",
                              meta=f"network error, rotating to next eligible profile ({exc})")
             return None
         except BaseException:
@@ -1928,7 +1942,10 @@ class Gateway:
             raise
 
         codex_headers = _filter_openai_headers(result.headers)
-        observation = openai_observation.classify(result.status, codex_headers, now)
+        known_rt = self._runtime.get(profile.id)
+        observation = backend.classify(
+            result.status, codex_headers, now, error_text=result.error_text,
+            period_end=known_rt.resets_at if known_rt is not None else None)
         # Credits ride along on both 200s and 429s and never decide a state on
         # their own, so they are recorded before the observation is folded in:
         # the QuotaExhausted branch in router._apply reads credits_has to
@@ -2360,6 +2377,300 @@ class Gateway:
             "content-type", "application/json")
         return GatewayResult(status=status, headers=headers, body_chunks=iter([raw]), profile_id=profile.id)
 
+    # ---- the `grok` CLI, served from the pool ---------------------------------
+    #
+    # The Grok counterpart of the codex CLI path above, kept beside it rather
+    # than folded into it: Codex's own tests and wire rules stay untouched. The
+    # differences are real, too — Grok relays six paths, not one, classifies
+    # quota from the error body (grok_observation), and pins on x-grok-conv-id.
+
+    _GROK_CLI_PIN_CAP = 512
+
+    @staticmethod
+    def _grok_cli_candidate_ids(pool: Pool) -> set:
+        """Only Grok-subscription accounts can serve the grok CLI: a Claude or
+        ChatGPT account would need a translation this path does not do, and an
+        xAI API key talks to a different backend."""
+        return {p.id for p in pool.profiles
+                if p.enabled and p.kind == "grok" and p.auth_mode == "grok_subscription"}
+
+    def _grok_cli_decision(self, pool: Pool, snapshot: PoolSnapshot, now: datetime, thread: Optional[str],
+                           attempted: set, forced_profile_id: Optional[str]) -> RoutingDecision:
+        """Caller holds self._lock. A conversation stays on the account it is
+        pinned to while that account can serve; otherwise router.choose() over
+        the Grok accounts alone, sticky on this path's own pointer."""
+        candidates = self._grok_cli_candidate_ids(pool)
+        if forced_profile_id is not None:
+            if forced_profile_id not in candidates:
+                return RoutingDecision(profile_id=None, reason="forced_profile_not_grok")
+            return self._forced_decision(pool, forced_profile_id, now)
+        runtimes = [rt for rt in snapshot.profiles if rt.profile_id in candidates and rt.profile_id not in attempted]
+        pinned = self._grok_cli_pins.get(thread) if thread else None
+        start = pinned if pinned in {rt.profile_id for rt in runtimes} else self._grok_cli_current_id
+        return choose(PoolSnapshot(profiles=runtimes, current_profile_id=start), now)
+
+    def _grok_cli_unavailable(self, pool: Pool, snapshot: PoolSnapshot, reason: str,
+                              forced_profile_id: Optional[str], last_error: Optional[tuple] = None) -> "GatewayResult":
+        """Why nothing can serve: out of capacity is a usage-limit error (the
+        CLI reports it and does not retry); anything the user must fix is a 400."""
+        if forced_profile_id is not None:
+            name = self._profile_name(pool, forced_profile_id)
+            why = {"forced_profile_not_grok": "is not a Grok-subscription account, so it cannot serve grok",
+                   "forced_profile_missing": "no longer exists",
+                   "forced_profile_disabled": "is disabled",
+                   "forced_profile_needs_reauth": "needs re-authentication — run `claude-unlimited add-grok-account`",
+                   "forced_profile_credential_unreadable": "has a stored credential that could not be read "
+                                                           "(is the OS keystore locked?)",
+                   }.get(reason, f"cannot serve right now ({reason})")
+            activity.record("error", "grok CLI: pinned profile unavailable — request rejected",
+                             meta=f"{name}: {reason}")
+            return self._codex_cli_result(400, grok_cli.error_body(f"The pinned profile {name} {why}."))
+        candidates = self._grok_cli_candidate_ids(pool)
+        if not candidates:
+            return self._codex_cli_result(400, grok_cli.error_body(
+                "No enabled Grok-subscription account in the pool can serve grok. "
+                "Add one with `claude-unlimited add-grok-account`, or enable one in the Dashboard."))
+        ours = PoolSnapshot(profiles=[rt for rt in snapshot.profiles if rt.profile_id in candidates],
+                            current_profile_id=None)
+        exhausted, resets_at = _capacity_exhaustion(ours, pool)
+        if exhausted:
+            headers = {}
+            if resets_at is not None:
+                wait = int((resets_at - datetime.now(timezone.utc)).total_seconds())
+                if wait > 0:
+                    headers["retry-after"] = str(wait)
+            activity.record("error", "grok CLI: every Grok account is out of capacity — request rejected")
+            return self._codex_cli_result(429, grok_cli.usage_limit_body(
+                resets_at, "Every Grok account in the pool has reached its limit."), headers)
+        if last_error is not None:
+            return self._grok_cli_finish_error(*last_error)
+        return self._codex_cli_result(400, grok_cli.error_body(
+            "No Grok account in the pool can serve right now — check the Dashboard "
+            "(an account may need re-authentication: `claude-unlimited add-grok-account`)."))
+
+    def handle_grok_cli(self, method: str, path: str, query: str, headers: dict, body: bytes,
+                        forced_profile_id: Optional[str] = None) -> "GatewayResult":
+        """One request from the official `grok` CLI (`/grok/v1/...`), relayed
+        to xAI's chat proxy on a pool account with the credential swapped.
+
+        POST /responses is the conversation: failover happens HERE, before the
+        first byte goes back, the conversation is pinned to the account that
+        served it (x-grok-conv-id), and one that has to move drops the
+        reasoning ciphertext only the previous account can read. The other
+        paths (models, settings, user, bundle/archive, billing) are relayed
+        once through one account and never touch routing state. No ECO, speech,
+        capacity guard or model mapping applies: the body is grok's own."""
+        now = datetime.now(timezone.utc)
+        pool = load_pool()
+        if not pool.settings.grok_cli_serving:
+            return self._codex_cli_result(400, grok_cli.error_body(
+                "Serving the grok CLI is turned off. Turn it on in the Dashboard: "
+                "Settings → Routing → Grok CLI."))
+        target = grok_cli.upstream_path(path, query)
+        if target is None or method not in grok_cli.RELAYED_METHODS:
+            return self._codex_cli_result(404, grok_cli.error_body(f"{method} {path} is not relayed here."))
+        encoding = {k.lower(): v for k, v in headers.items()}.get("content-encoding", "identity")
+        if encoding.lower() not in ("", "identity"):
+            return self._codex_cli_result(400, grok_cli.error_body(
+                f"Compressed request bodies ({encoding}) are not supported — start grok with "
+                "`claude-unlimited grok`."))
+        if not (method == "POST" and target.split("?")[0] == "/" + grok_cli.RESPONSES):
+            return self._grok_cli_passthrough(pool, method, target, headers, body, forced_profile_id, now)
+
+        try:
+            parsed = json.loads(body)
+            if not isinstance(parsed, dict):
+                raise ValueError
+        except ValueError:
+            return self._codex_cli_result(400, grok_cli.error_body("The request body is not a JSON object."))
+        thread = grok_cli.thread_key(parsed, headers)
+        requested_model = parsed.get("model") if isinstance(parsed.get("model"), str) else None
+        attempted: set = set()
+        last_error = None   # (profile, status, headers, body) of the last upstream error rotated away from
+        for _ in range(MAX_ROTATION_ATTEMPTS):
+            with self._lock:
+                pool = load_pool()
+                snapshot = self._sync_snapshot(pool)
+                snapshot = recover_expired_cooldowns(snapshot, now)
+                self._runtime = {rt.profile_id: rt for rt in snapshot.profiles}
+                decision = self._grok_cli_decision(pool, snapshot, now, thread, attempted, forced_profile_id)
+                previous_for_thread = self._grok_cli_pins.get(thread) if thread else None
+            if decision.profile_id is None or decision.profile_id in attempted:
+                return self._grok_cli_unavailable(pool, snapshot, decision.reason, forced_profile_id, last_error)
+            profile = pool.get(decision.profile_id)
+            attempted.add(profile.id)
+            try:
+                check_request_size(profile, body)
+            except RequestTooLarge as exc:
+                activity.record("error", "grok CLI: request too large — rejected", meta=str(exc))
+                return self._codex_cli_result(REQUEST_TOO_LARGE_STATUS, grok_cli.error_body(
+                    f"The request is too large for the Grok backend ({exc}).", error_type="request_too_large"))
+
+            try:
+                cred = openai_credential.decode(secret_store.get_token(profile.id))
+            except Exception:
+                with self._lock:   # a locked keystore is transient, not this account's quota
+                    self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                if forced_profile_id is not None:
+                    return self._grok_cli_unavailable(pool, snapshot, "forced_profile_credential_unreadable",
+                                                      forced_profile_id)
+                continue
+            cred = openai_bridge._refresh_if_needed(profile, cred)
+
+            moved = previous_for_thread is not None and previous_for_thread != profile.id
+            payload, dropped = (grok_cli.strip_account_bound(parsed) if moved else (body, 0))
+            with self._lock:
+                self._in_flight.add(profile.id)
+                self._in_flight_since.setdefault(profile.id, time.monotonic())
+            conn = None
+            raw = b""
+            try:
+                status, resp_headers, resp, conn = grok_cli.send(
+                    cred, payload, grok_cli.outbound_headers(headers, cred, len(payload)),
+                    method="POST", path=target)
+                if status == 400 and not moved and grok_cli.has_account_bound_items(parsed):
+                    # A conversation this daemon has not seen (resumed after a
+                    # restart, or begun on the user's own login) may carry
+                    # another account's ciphertext. Retry once without it.
+                    text = resp.read().decode("utf-8", errors="replace")
+                    conn.close()
+                    if not grok_cli.looks_like_refused_ciphertext(status, text):
+                        return self._grok_cli_finish_error(profile, status, resp_headers, text.encode("utf-8"))
+                    payload, dropped = grok_cli.strip_account_bound(parsed)
+                    moved = True
+                    status, resp_headers, resp, conn = grok_cli.send(
+                        cred, payload, grok_cli.outbound_headers(headers, cred, len(payload)),
+                        method="POST", path=target)
+                if status >= 400:
+                    raw = resp.read()
+                    conn.close()
+            except (openai_bridge.OpenAIBridgeError, OSError, http.client.HTTPException) as exc:
+                if conn is not None:
+                    conn.close()
+                with self._lock:
+                    self._mark_profile_idle(profile.id)
+                    self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
+                activity.record("error", f"grok CLI: {profile.name} — could not reach xAI", meta=str(exc)[:200])
+                if forced_profile_id is not None:
+                    # 400, not 5xx: a pinned session has nowhere else to go, and
+                    # a 5xx invites the CLI's own retries.
+                    return self._codex_cli_result(400, grok_cli.error_body(f"Could not reach xAI: {exc}"))
+                continue
+
+            known = self._runtime.get(profile.id)
+            observation = grok_observation.classify(
+                status, _filter_openai_headers(resp_headers), now,
+                error_text=raw.decode("utf-8", errors="replace") if status >= 400 else None,
+                period_end=known.resets_at if known is not None else None)
+            old_state = known.state if known is not None else None
+            with self._lock:
+                self._observe(profile.id, observation, now)
+            self._maybe_request_usage_recheck(profile.id, observation)
+            if status < 400 and profile.id not in self.usage_observed_at() and self._request_usage_recheck(profile.id):
+                # A Grok reply carries no usage, so a never-read account would
+                # stay "not yet observed" while serving: read its billing now.
+                self.usage_recheck_wakeup.set()
+            self._persist()
+            if isinstance(observation, AuthInvalid) and old_state != ProfileState.AUTH_INVALID:
+                activity.record("error", f"{profile.name} needs re-authentication", meta="credential rejected")
+                notifications.notify_if_enabled("needs_attention", "Claude Unlimited",
+                                                  f"{profile.name} needs re-authentication.", pool.settings)
+
+            if status >= 400:
+                if forced_profile_id is None and (status in (401, 402, 403, 429) or status >= 500):
+                    with self._lock:
+                        self._mark_profile_idle(profile.id)
+                    activity.record("rotation", f"grok CLI: {profile.name} answered {status}",
+                                     meta="moving the request to the next Grok account")
+                    if status == 403 or status >= 500:   # 401/402/429 keep the 400 or usage-limit answer
+                        last_error = (profile, status, resp_headers, raw)
+                    continue
+                return self._grok_cli_finish_error(profile, status, resp_headers, raw)
+
+            with self._lock:
+                previous_current = self._grok_cli_current_id
+                if forced_profile_id is None:
+                    self._grok_cli_current_id = profile.id
+                if thread:
+                    self._grok_cli_pins.pop(thread, None)
+                    self._grok_cli_pins[thread] = profile.id
+                    while len(self._grok_cli_pins) > self._GROK_CLI_PIN_CAP:
+                        self._grok_cli_pins.pop(next(iter(self._grok_cli_pins)))
+            if moved:
+                activity.record("rotation",
+                                f"grok CLI: conversation moved {self._profile_name(pool, previous_for_thread)}"
+                                f" → {profile.name}" if previous_for_thread else
+                                f"grok CLI: conversation continued on {profile.name}",
+                                meta=f"dropped {dropped} reasoning item(s) only the previous account can read")
+            elif (forced_profile_id is None and previous_current is not None
+                  and previous_current != profile.id and previous_for_thread is None):
+                activity.record("rotation", f"grok CLI: rotated {self._profile_name(pool, previous_current)}"
+                                            f" → {profile.name}")
+                notifications.notify_if_enabled("rotated", "Claude Unlimited",
+                                                  f"grok CLI rotated to {profile.name}.", pool.settings)
+
+            tee = grok_cli.UsageTee()
+
+            def recorded(chunks, profile_id=profile.id):
+                try:
+                    yield from tee.wrap(chunks)
+                finally:
+                    if tee.usage:
+                        try:
+                            usage_history.record(profile_id, None, tee.model or requested_model, tee.usage,
+                                                 requested_model=requested_model)
+                        except Exception:
+                            pass  # best-effort, never affects the response
+
+            chunks = self._wrap_with_in_flight_clear(recorded(grok_cli.relay(resp, conn)), profile.id)
+            return GatewayResult(status=status, headers=grok_cli.client_response_headers(resp_headers),
+                                  body_chunks=chunks, profile_id=profile.id)
+
+        with self._lock:
+            snapshot = PoolSnapshot(profiles=list(self._runtime.values()), current_profile_id=None)
+        return self._grok_cli_unavailable(load_pool(), snapshot, "rotation_attempts_exhausted", None, last_error)
+
+    def _grok_cli_passthrough(self, pool: Pool, method: str, target: str, headers: dict, body: bytes,
+                              forced_profile_id: Optional[str], now: datetime) -> "GatewayResult":
+        """models / settings / user / bundle/archive / billing: relayed once
+        through one account, byte for byte. A spent account can still answer
+        these (billing is exactly how its owner sees the limit), so when none is
+        routable it falls back to any enabled one. Never changes routing state."""
+        with self._lock:
+            snapshot = self._sync_snapshot(pool)
+            decision = self._grok_cli_decision(pool, snapshot, now, None, set(), forced_profile_id)
+        profile_id = decision.profile_id
+        if profile_id is None and forced_profile_id is None:
+            ranked = sorted((p for p in pool.profiles if p.id in self._grok_cli_candidate_ids(pool)),
+                            key=lambda p: p.priority)
+            profile_id = ranked[0].id if ranked else None
+        if profile_id is None:
+            return self._grok_cli_unavailable(pool, snapshot, decision.reason, forced_profile_id)
+        profile = pool.get(profile_id)
+        try:
+            cred = openai_bridge._refresh_if_needed(
+                profile, openai_credential.decode(secret_store.get_token(profile.id)))
+            status, resp_headers, resp, conn = grok_cli.send(
+                cred, body if method == "POST" else None,
+                grok_cli.outbound_headers(headers, cred, len(body) if method == "POST" else None),
+                method=method, path=target, timeout=30)
+        except Exception as exc:  # noqa: BLE001 - these are conveniences; the CLI copes with a failure
+            activity.record("error", f"grok CLI: {profile.name} — {target.split('?')[0]} failed", meta=str(exc)[:200])
+            return self._codex_cli_result(502, grok_cli.error_body(f"Could not reach xAI: {exc}"))
+        return GatewayResult(status=status, headers=grok_cli.client_response_headers(resp_headers),
+                              body_chunks=grok_cli.relay(resp, conn), profile_id=profile.id)
+
+    def _grok_cli_finish_error(self, profile: Profile, status: int, resp_headers: dict,
+                               raw: bytes) -> "GatewayResult":
+        """An upstream error that is the request's own: returned to grok
+        exactly as the backend sent it."""
+        with self._lock:
+            self._mark_profile_idle(profile.id)
+        activity.record("error", f"grok CLI: {profile.name} answered {status}",
+                         meta=raw.decode("utf-8", errors="replace")[:200])
+        headers = grok_cli.client_response_headers(resp_headers)
+        return GatewayResult(status=status, headers=headers, body_chunks=iter([raw]), profile_id=profile.id)
+
     @staticmethod
     def _models_listing_response(profile: Profile, path: str, listing: list) -> "GatewayResult":
         """Anthropic's own /v1/models wire shape, answered locally for a
@@ -2410,7 +2721,7 @@ class Gateway:
             payload = _json.dumps({"input_tokens": estimate}).encode("utf-8")
             return GatewayResult(status=200, headers={"content-type": "application/json"},
                                   body_chunks=iter([payload]), profile_id=profile.id)
-        payload = b'{"type":"error","error":{"type":"not_found_error","message":"Not supported for a codex Profile."}}'
+        payload = b'{"type":"error","error":{"type":"not_found_error","message":"Not supported for a ' + profile.kind.encode() + b' Profile."}}'
         return GatewayResult(status=404, headers={"content-type": "application/json"},
                               body_chunks=iter([payload]), profile_id=profile.id)
 
@@ -2431,8 +2742,8 @@ class Gateway:
         exactly like a first run."""
         if not persisted:
             return
-        if kind == "codex":
-            # A Codex Profile's clock lives in openai_bridge, not here; same
+        if responses_backend.for_kind(kind) is not None:
+            # A Responses-API Profile's clock lives in openai_bridge, not here; same
             # fields, same wall-clock conversion, restored into that module.
             rl = persisted.get("refresh_rate_limited_streak")
             fl = persisted.get("refresh_failure_streak")
@@ -3581,7 +3892,7 @@ class Gateway:
             try:
                 if p.kind == "oauth":
                     recovered = self._maybe_check_oauth_credential(p, rt)
-                elif p.kind == "codex":
+                elif responses_backend.for_kind(p.kind) is not None:
                     recovered = self._maybe_check_codex_credential(p, rt)
             except Exception:
                 recovered = None   # a credential check must never break a poll
