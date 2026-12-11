@@ -3492,6 +3492,15 @@ function renderAntigravityOverviewCard(status) {
   }
   const active = Boolean(status.claude_registered);
   const agents = Array.isArray(status.agents) ? status.agents : [];
+  const pools = status.quota && Array.isArray(status.quota.pools) ? status.quota.pools : [];
+  const quotaHtml = pools.length
+    ? pools.map((r) => {
+        const used = 100 - r.remaining_percent;
+        const wk = r.window === 'weekly';
+        const label = `${String(r.pool).replace(/ models?$/i, '')} · ${t(wk ? 'antigravity.overview.quota_weekly' : 'antigravity.overview.quota_five_hour')}`;
+        return renderUsageBar(label, used, true, null, weeklyBarColor('healthy', used), r.resets_at);
+      }).join('')
+    : `<div class="agy-quota-note">${esc(t('antigravity.overview.quota_note'))}</div>`;
   const usage = status.usage && typeof status.usage === 'object' ? status.usage : {};
   const todayCalls = Number(usage.today_calls) || 0;
   const todayTokens = Number(usage.today_tokens) || 0;
@@ -3543,7 +3552,7 @@ function renderAntigravityOverviewCard(status) {
           <span class="agy-metric-val mono-num">${esc(lastUsed)}</span>
         </div>
       </div>
-      <div class="agy-quota-note">${esc(t('antigravity.overview.quota_note'))}</div>
+      ${quotaHtml}
       <div class="p-foot">
         <div class="p-foot-spacer"></div>
         <span>${esc(t('antigravity.overview.mcp_bridge'))}</span>
@@ -3592,10 +3601,13 @@ function renderAntigravityStatus(status) {
   line.textContent = parts.join(' · ');
 }
 
-async function loadAntigravityStatus() {
+async function loadAntigravityStatus(retried = false) {
   try {
     const status = await api('/api/antigravity/status');
     renderAntigravityStatus(status);
+    // The first quota fetch is async server-side; ask once more after it likely finished.
+    const empty = status && status.installed && !(status.quota && status.quota.pools && status.quota.pools.length);
+    if (empty && !retried) setTimeout(() => loadAntigravityStatus(true), 8000);
   } catch (e) {
     // Older daemons or unreachable endpoints fail silently.
   }

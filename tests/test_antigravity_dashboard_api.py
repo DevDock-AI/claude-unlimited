@@ -137,6 +137,7 @@ def test_is_agy_mcp_registered_handles_missing_and_non_matching(monkeypatch):
 
 
 def test_bridge_status_combines_agy_agents_and_registrations(tmp_path: Path):
+    agy_bridge.reset_quota_cache()
     cfg = tmp_path / ".claude.json"
     cfg.write_text(
         json.dumps({"mcpServers": {"antigravity": {"command": "claude-unlimited"}}}),
@@ -167,7 +168,10 @@ def test_bridge_status_combines_agy_agents_and_registrations(tmp_path: Path):
         "claude_registered": True,
         "agy_registered": True,
         "usage": agy_bridge.read_usage(usage_path=usage_file),
+        "quota": status["quota"],
     }
+    assert set(status["quota"]) == {"pools", "fetched_at"}
+    agy_bridge.reset_quota_cache()
 
 
 def test_bridge_status_when_agy_not_installed(monkeypatch, tmp_path: Path):
@@ -185,7 +189,31 @@ def test_bridge_status_when_agy_not_installed(monkeypatch, tmp_path: Path):
         "claude_registered": False,
         "agy_registered": False,
         "usage": agy_bridge.read_usage(usage_path=usage_file),
+        "quota": {"pools": [], "fetched_at": None},
     }
+
+
+def test_bridge_status_includes_quota_when_installed(tmp_path: Path):
+    agy_bridge.reset_quota_cache()
+
+    def fake_runner(cmd, **kwargs):
+        if cmd[1:] == ["usage"]:
+            return _completed(cmd, stdout="Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-14T19:40:52Z\n")
+        return _completed(cmd, stdout="")
+
+    kw = dict(binary="/opt/bin/agy", claude_json_path=tmp_path / "x.json",
+              usage_path=tmp_path / "u.json", runner=fake_runner)
+    agy_bridge.bridge_status(**kw)  # first call starts the async fetch
+    import time
+    for _ in range(100):
+        quota = agy_bridge.bridge_status(**kw)["quota"]
+        if quota["pools"]:
+            break
+        time.sleep(0.02)
+    assert quota["pools"] == [{"pool": "Gemini Models", "window": "weekly",
+                               "remaining_percent": 50, "resets_at": "2026-12-14T19:40:52Z"}]
+    assert quota["fetched_at"]
+    agy_bridge.reset_quota_cache()
 
 
 # ---- configure_mcp ---------------------------------------------------------

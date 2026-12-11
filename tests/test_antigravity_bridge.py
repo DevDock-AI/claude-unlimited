@@ -486,3 +486,75 @@ class TestUsageTracking:
 
         reloaded = bridge.read_usage(usage_path=usage_file, now=day2)
         assert reloaded == st2
+
+
+SAMPLE_USAGE = (
+    "Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-14T19:40:52Z\n"
+    "Gemini Models\tFive Hour Limit Remaining\t78%\t2026-12-12T03:08:58Z\n"
+    "Claude and GPT models\tWeekly Limit Remaining\t100%\t\n"
+    "Claude and GPT models\tFive Hour Limit Remaining\t100%\n"
+)
+
+
+class TestParseAgyUsage:
+    def test_sample_rows_with_empty_and_missing_reset(self):
+        rows = bridge.parse_agy_usage(SAMPLE_USAGE)
+        assert rows == [
+            {"pool": "Gemini Models", "window": "weekly", "remaining_percent": 50, "resets_at": "2026-12-14T19:40:52Z"},
+            {"pool": "Gemini Models", "window": "five_hour", "remaining_percent": 78, "resets_at": "2026-12-12T03:08:58Z"},
+            {"pool": "Claude and GPT models", "window": "weekly", "remaining_percent": 100, "resets_at": None},
+            {"pool": "Claude and GPT models", "window": "five_hour", "remaining_percent": 100, "resets_at": None},
+        ]
+
+    def test_junk_and_unknown_windows_skipped(self):
+        text = "garbage\n\nA\tMonthly Limit Remaining\t10%\nA\tWeekly Limit Remaining\tabc\nA\tWeekly Limit Remaining\t7%\n"
+        assert bridge.parse_agy_usage(text) == [
+            {"pool": "A", "window": "weekly", "remaining_percent": 7, "resets_at": None}
+        ]
+
+
+class TestReadQuota:
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        bridge.reset_quota_cache()
+        yield
+        bridge.reset_quota_cache()
+
+    def _wait(self, pred):
+        import time
+        for _ in range(200):
+            if pred():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timed out")
+
+    def _runner(self, calls, outcome):
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if isinstance(outcome[0], Exception):
+                raise outcome[0]
+            return subprocess.CompletedProcess(cmd, 0, stdout=outcome[0], stderr="")
+        return run
+
+    def test_empty_before_first_fetch_then_populated_without_refetch_when_fresh(self):
+        calls, outcome = [], [SAMPLE_USAGE]
+        run = self._runner(calls, outcome)
+        first = bridge.read_quota(binary="/x/agy", runner=run)
+        assert first == {"pools": [], "fetched_at": None}
+        self._wait(lambda: bridge.read_quota(binary="/x/agy", runner=run)["pools"])
+        assert len(calls) == 1 and calls[0][1:] == ["usage"]
+        assert len(bridge.read_quota(binary="/x/agy", runner=run)["pools"]) == 4
+        assert len(calls) == 1
+
+    def test_stale_refreshes_once_and_failure_keeps_old_value(self):
+        calls, outcome = [], [SAMPLE_USAGE]
+        run = self._runner(calls, outcome)
+        bridge.read_quota(binary="/x/agy", runner=run)
+        self._wait(lambda: bridge.read_quota(binary="/x/agy", runner=run)["pools"])
+        outcome[0] = subprocess.TimeoutExpired("agy", 30)
+        for _ in range(3):
+            bridge.read_quota(binary="/x/agy", runner=run, ttl=0)
+        self._wait(lambda: len(calls) >= 2)
+        import time; time.sleep(0.1)
+        assert len(calls) == 2 or len(calls) == 3  # sequential refreshes, never concurrent duplicates
+        assert len(bridge.read_quota(binary="/x/agy", runner=run)["pools"]) == 4

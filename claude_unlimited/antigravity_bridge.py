@@ -442,6 +442,70 @@ def detect_agy(
     return AgyStatus(installed=True, binary_path=resolved, agents=agents)
 
 
+QUOTA_TTL_SECONDS = 300.0
+_QUOTA_WINDOWS = {"weekly limit remaining": "weekly", "five hour limit remaining": "five_hour"}
+_QUOTA_LOCK = threading.Lock()
+_QUOTA: dict[str, Any] = {"pools": [], "fetched_at": None, "attempt_at": None, "running": False}
+
+
+def parse_agy_usage(text: str) -> list[dict[str, Any]]:
+    """Parse `agy usage` stdout: pool<TAB>window label<TAB>NN%<TAB>reset (optional)."""
+    rows: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        cols = [c.strip() for c in line.split("\t")]
+        if len(cols) < 3:
+            continue
+        window = _QUOTA_WINDOWS.get(cols[1].lower())
+        pct = cols[2].rstrip("%")
+        if not cols[0] or window is None or not pct.isdigit():
+            continue
+        rows.append({
+            "pool": cols[0],
+            "window": window,
+            "remaining_percent": int(pct),
+            "resets_at": (cols[3] if len(cols) > 3 else "") or None,
+        })
+    return rows
+
+
+def reset_quota_cache() -> None:
+    with _QUOTA_LOCK:
+        _QUOTA.update(pools=[], fetched_at=None, attempt_at=None, running=False)
+
+
+def _refresh_quota(binary: str, runner: Optional[SubprocessRunner]) -> None:
+    pools = None
+    try:
+        proc = (runner or _default_runner)([binary, "usage"], timeout=30.0)
+        if proc.returncode == 0:
+            pools = parse_agy_usage(proc.stdout or "")
+    except Exception:  # a failed refresh keeps the previous value
+        pools = None
+    with _QUOTA_LOCK:
+        if pools:
+            _QUOTA.update(pools=pools, fetched_at=datetime.now(timezone.utc).isoformat())
+        _QUOTA["running"] = False
+
+
+def read_quota(
+    *,
+    binary: Optional[str] = None,
+    runner: Optional[SubprocessRunner] = None,
+    ttl: float = QUOTA_TTL_SECONDS,
+) -> dict[str, Any]:
+    """Return the cached `agy usage` pools; refresh in a background thread when stale."""
+    resolved = _resolve_cli_binary(binary, "agy", has_runner=runner is not None)
+    now = datetime.now(timezone.utc).timestamp()
+    with _QUOTA_LOCK:
+        stale = _QUOTA["attempt_at"] is None or now - _QUOTA["attempt_at"] >= ttl
+        if resolved and stale and not _QUOTA["running"]:
+            _QUOTA.update(running=True, attempt_at=now)
+            threading.Thread(
+                target=_refresh_quota, args=(resolved, runner), daemon=True
+            ).start()
+        return {"pools": list(_QUOTA["pools"]), "fetched_at": _QUOTA["fetched_at"]}
+
+
 def run_agy(
     cfg: AgyRunConfig,
     *,
@@ -820,6 +884,11 @@ def bridge_status(
         "claude_registered": claude_registered,
         "agy_registered": agy_registered,
         "usage": read_usage(usage_path=usage_path),
+        "quota": (
+            read_quota(binary=agy_status.binary_path, runner=runner)
+            if agy_status.installed
+            else {"pools": [], "fetched_at": None}
+        ),
     }
 
 
