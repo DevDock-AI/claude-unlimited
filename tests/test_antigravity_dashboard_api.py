@@ -168,6 +168,7 @@ def test_bridge_status_combines_agy_agents_and_registrations(tmp_path: Path):
         "claude_registered": True,
         "agy_registered": True,
         "usage": agy_bridge.read_usage(usage_path=usage_file),
+        "live_runs": [],
         "quota": status["quota"],
     }
     assert set(status["quota"]) == {"pools", "fetched_at"}
@@ -189,6 +190,7 @@ def test_bridge_status_when_agy_not_installed(monkeypatch, tmp_path: Path):
         "claude_registered": False,
         "agy_registered": False,
         "usage": agy_bridge.read_usage(usage_path=usage_file),
+        "live_runs": [],
         "quota": {"pools": [], "fetched_at": None},
     }
 

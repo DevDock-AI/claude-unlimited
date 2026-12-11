@@ -255,7 +255,8 @@ def _call_tool(
             )
             bridge.build_agy_command(cfg)
             run_fn = exec_map.get("run_agy", bridge.run_agy)
-            res = run_fn(cfg)
+            with bridge.track_live_run(cfg.model, cfg.timeout_seconds):
+                res = run_fn(cfg)
             try:
                 record_fn = exec_map.get("record_usage", bridge.record_usage)
                 record_fn(res, model=cfg.model)
@@ -283,7 +284,8 @@ def _call_tool(
             )
             bridge.build_agy_command(cfg)
             run_fn = exec_map.get("run_agy", bridge.run_agy)
-            res = run_fn(cfg)
+            with bridge.track_live_run(cfg.model, cfg.timeout_seconds):
+                res = run_fn(cfg)
             try:
                 record_fn = exec_map.get("record_usage", bridge.record_usage)
                 record_fn(res, model=cfg.model)

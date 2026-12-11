@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import datetime, timezone
+import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -568,3 +569,74 @@ class TestReadQuota:
         release.set()
         self._wait(lambda: not bridge._QUOTA["running"])
         assert len(bridge.read_quota(binary="/x/agy", runner=run)["pools"]) == 4
+
+
+class TestLiveRuns:
+    @staticmethod
+    def _write(live_dir, name, **over):
+        rec = {
+            "pid": os.getpid(),
+            "model": "m",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "timeout_seconds": 600.0,
+        }
+        rec.update(over)
+        live_dir.mkdir(parents=True, exist_ok=True)
+        (live_dir / name).write_text(json.dumps(rec), encoding="utf-8")
+
+    def test_run_visible_then_gone_after_exit(self, tmp_path):
+        with bridge.track_live_run("gemini-4-neon", 60, live_dir=tmp_path):
+            runs = bridge.read_live_runs(live_dir=tmp_path)
+            assert [r["model"] for r in runs] == ["gemini-4-neon"]
+        assert bridge.read_live_runs(live_dir=tmp_path) == []
+
+    def test_run_gone_after_exception(self, tmp_path):
+        with pytest.raises(RuntimeError):
+            with bridge.track_live_run("m", 60, live_dir=tmp_path):
+                raise RuntimeError("boom")
+        assert bridge.read_live_runs(live_dir=tmp_path) == []
+
+    def test_unwritable_dir_does_not_break_run(self, tmp_path):
+        blocker = tmp_path / "file"
+        blocker.write_text("x")
+        with bridge.track_live_run("m", 60, live_dir=blocker / "sub"):
+            pass
+
+    def test_dead_pid_dropped_and_deleted(self, tmp_path):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        self._write(tmp_path, "dead.json", pid=proc.pid)
+        assert bridge.read_live_runs(live_dir=tmp_path) == []
+        assert not (tmp_path / "dead.json").exists()
+
+    def test_expired_dropped_and_deleted(self, tmp_path):
+        old = datetime.now(timezone.utc) - timedelta(seconds=60 + 121)
+        self._write(tmp_path, "old.json", started_at=old.isoformat(), timeout_seconds=60)
+        assert bridge.read_live_runs(live_dir=tmp_path) == []
+        assert not (tmp_path / "old.json").exists()
+
+    def test_garbage_dropped_and_deleted(self, tmp_path):
+        (tmp_path / "bad.json").write_text("{not json")
+        assert bridge.read_live_runs(live_dir=tmp_path) == []
+        assert not (tmp_path / "bad.json").exists()
+
+    def test_sorted_by_start(self, tmp_path):
+        t0 = datetime.now(timezone.utc)
+        self._write(tmp_path, "a.json", model="late", started_at=t0.isoformat())
+        self._write(
+            tmp_path, "b.json", model="early",
+            started_at=(t0 - timedelta(seconds=30)).isoformat(),
+        )
+        assert [r["model"] for r in bridge.read_live_runs(live_dir=tmp_path)] == ["early", "late"]
+
+    def test_bridge_status_includes_live_runs(self, tmp_path):
+        live = tmp_path / "live"
+        with bridge.track_live_run("m1", 60, live_dir=live):
+            st = bridge.bridge_status(
+                binary="/nonexistent/agy",
+                claude_json_path=tmp_path / "missing.json",
+                usage_path=tmp_path / "u.json",
+                live_dir=live,
+                runner=lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""),
+            )
+        assert [r["model"] for r in st["live_runs"]] == ["m1"]

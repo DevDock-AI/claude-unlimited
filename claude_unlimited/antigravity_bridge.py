@@ -13,10 +13,12 @@ import os
 import shutil
 import subprocess
 import threading
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from . import config
 
@@ -24,6 +26,8 @@ VALID_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 VALID_MODES: tuple[str, ...] = ("plan", "accept-edits", "auto")
 USAGE_FILENAME = "antigravity_usage.json"
 USAGE_RETENTION_DAYS = 30
+LIVE_DIRNAME = "antigravity_live"
+LIVE_GRACE_SECONDS = 120.0
 _USAGE_LOCK = threading.Lock()
 
 
@@ -862,11 +866,99 @@ def is_agy_mcp_registered(
     return False
 
 
+def _default_live_dir() -> Path:
+    return config.APP_DIR / LIVE_DIRNAME
+
+
+@contextmanager
+def track_live_run(
+    model: Optional[str],
+    timeout_seconds: float,
+    *,
+    live_dir: Optional[Path] = None,
+) -> Iterator[None]:
+    """Mark an agy run as in flight for the dashboard; one file per run."""
+    directory = live_dir if live_dir is not None else _default_live_dir()
+    path = directory / f"{os.getpid()}-{uuid.uuid4().hex}.json"
+    record = {
+        "pid": os.getpid(),
+        "model": model,
+        "started_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timeout_seconds": float(timeout_seconds),
+    }
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def read_live_runs(
+    *,
+    live_dir: Optional[Path] = None,
+    now: Optional[datetime] = None,
+) -> list[dict[str, Any]]:
+    """List in-flight runs, deleting stale, dead-pid or unreadable records."""
+    directory = live_dir if live_dir is not None else _default_live_dir()
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    runs: list[dict[str, Any]] = []
+    try:
+        files = sorted(directory.glob("*.json"))
+    except OSError:
+        return runs
+    for path in files:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            pid = int(raw["pid"])
+            started = datetime.fromisoformat(str(raw["started_at"]).replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            limit = float(raw["timeout_seconds"]) + LIVE_GRACE_SECONDS
+            model = raw.get("model")
+            valid = _pid_alive(pid) and (current - started).total_seconds() <= limit
+        except (OSError, ValueError, TypeError, KeyError):
+            valid = False
+        if not valid:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        runs.append(
+            {
+                "model": model if isinstance(model, str) else None,
+                "started_at": started.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+        )
+    runs.sort(key=lambda r: r["started_at"])
+    return runs
+
+
 def bridge_status(
     *,
     binary: Optional[str] = None,
     claude_json_path: Optional[Path] = None,
     usage_path: Optional[Path] = None,
+    live_dir: Optional[Path] = None,
     runner: Optional[SubprocessRunner] = None,
 ) -> dict[str, Any]:
     """Inspect `agy` availability, agents, MCP registration, and local usage."""
@@ -884,6 +976,7 @@ def bridge_status(
         "claude_registered": claude_registered,
         "agy_registered": agy_registered,
         "usage": read_usage(usage_path=usage_path),
+        "live_runs": read_live_runs(live_dir=live_dir),
         "quota": (
             read_quota(binary=agy_status.binary_path, runner=runner)
             if agy_status.installed

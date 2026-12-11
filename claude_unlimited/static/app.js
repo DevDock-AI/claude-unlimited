@@ -3516,7 +3516,17 @@ function renderAntigravityOverviewCard(status) {
     .replace('{calls}', String(totalCalls))
     .replace('{tokens}', formatTokenCount(totalTokens));
   const agentsHtml = agents.length > 0
-    ? `<span class="p-kind">${esc(t('antigravity.overview.agents_count').replace('{n}', String(agents.length)))}</span>`
+    ? `<span class="p-kind" title="${esc(agents.join(', '))}">${esc(t('antigravity.overview.agents_count').replace('{n}', String(agents.length)))}</span>`
+    : '';
+  const liveRuns = Array.isArray(status.live_runs) ? status.live_runs : [];
+  const liveHtml = liveRuns.length > 0
+    ? `<span class="live-agents-pill" title="${esc(liveRuns.map((r) => r.model || '').join(', '))}">${esc(t('profiles.live_agents_tag').replace('{n}', String(liveRuns.length)))}</span>`
+    : '';
+  const runningList = liveRuns
+    .map((r) => `${r.model || '?'} · ${formatRunElapsed((Date.now() - new Date(r.started_at).getTime()) / 1000)}`)
+    .join(', ');
+  const runningHtml = liveRuns.length > 0
+    ? `<div class="agy-running">${esc(t('antigravity.overview.running').replace('{list}', runningList))}</div>`
     : '';
   const bidirHtml = status.agy_registered
     ? `<span class="p-kind">${esc(t('antigravity.overview.bidir_badge'))}</span>`
@@ -3526,12 +3536,12 @@ function renderAntigravityOverviewCard(status) {
     : `<span class="p-disabled-badge">${esc(t('antigravity.overview.status_disabled'))}</span>`;
 
   const cardHtml = `
-    <div class="p-card ${active ? 'active-card' : ''}" data-antigravity-card="1">
+    <div class="p-card ${active || liveRuns.length ? 'active-card' : ''}" data-antigravity-card="1">
       <div class="p-top">
         <div class="p-icon kind-gemini">${GEMINI_ICON}</div>
         <span class="p-name">${esc(t('antigravity.overview.title'))}</span>
         <span class="plan-badge gemini"><span>${esc(t('antigravity.overview.badge'))}</span></span>
-        ${agentsHtml}${bidirHtml}
+        ${agentsHtml}${bidirHtml}${liveHtml}
         ${statusPill}
       </div>
       <div class="agy-metrics">
@@ -3552,6 +3562,7 @@ function renderAntigravityOverviewCard(status) {
           <span class="agy-metric-val mono-num">${esc(lastUsed)}</span>
         </div>
       </div>
+      ${runningHtml}
       ${quotaHtml}
       <div class="p-foot">
         <div class="p-foot-spacer"></div>
@@ -3566,9 +3577,26 @@ function renderAntigravityOverviewCard(status) {
   });
 }
 
+function formatRunElapsed(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds));
+  return s < 60 ? `${s}s` : formatDuration(s);
+}
+
+let _antigravityLiveTimer = null;
+function syncAntigravityLivePoll(status) {
+  const running = Boolean(status && Array.isArray(status.live_runs) && status.live_runs.length);
+  if (running && !_antigravityLiveTimer) {
+    _antigravityLiveTimer = setInterval(() => loadAntigravityStatus(true), 15000);
+  } else if (!running && _antigravityLiveTimer) {
+    clearInterval(_antigravityLiveTimer);
+    _antigravityLiveTimer = null;
+  }
+}
+
 function renderAntigravityStatus(status) {
   if (!status || typeof status !== 'object') return;
   _lastAntigravityStatus = status;
+  syncAntigravityLivePoll(status);
   const line = document.getElementById('antigravityStatusLine');
   const mcpEl = document.getElementById('antigravityMcpToggle');
   const bidirEl = document.getElementById('antigravityBidirToggle');

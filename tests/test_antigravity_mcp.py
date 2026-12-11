@@ -61,6 +61,32 @@ class TestMcpHandshakeAndDiscovery:
 
 
 class TestMcpToolCalls:
+    def test_antigravity_run_is_live_while_running(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
+        seen = []
+
+        def fake_run_agy(cfg):
+            seen.append(bridge.read_live_runs())
+            return bridge.AgyRunResult(
+                ok=True, response="ok", conversation_id="c", status="SUCCESS", exit_code=0
+            )
+
+        mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "antigravity_run",
+                    "arguments": {"prompt": "hi", "model": "gemini-4-neon"},
+                },
+            },
+            direction="antigravity",
+            executors={"run_agy": fake_run_agy, "record_usage": lambda *a, **k: None},
+        )
+        assert [r["model"] for r in seen[0]] == ["gemini-4-neon"]
+        assert bridge.read_live_runs() == []
+
     def test_antigravity_run_and_continue_and_status(self, monkeypatch, tmp_path):
         monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
         seen_cfgs = []
