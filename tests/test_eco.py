@@ -638,7 +638,7 @@ def test_eco_reaches_every_profile_kind():
     import inspect
     from claude_unlimited import gateway
     src = inspect.getsource(gateway.Gateway.handle)
-    assert src.index("_eco_compact(body") < src.index('if profile.kind == "codex"')
+    assert src.index("_eco_compact(body") < src.index('if responses_backend.for_profile(profile) is not None')
     assert "headers, eco_body, now" in src
     assert "eco_stats" in inspect.signature(gateway.Gateway._handle_codex).parameters
 
