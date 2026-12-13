@@ -61,10 +61,17 @@ def test_fallback_models_walks_ladder_below_rejected_model():
 
 
 def test_windows_and_profile_windows_are_1m():
-    for model in gemini_models.SELECTABLE:
+    # The Gemini 4 models are the ones Google's models page documents a 1M
+    # window for; 3.8 Flash and 3.5 Flash-Lite are budgeted at the same size
+    # but flagged assumed, because that page does not state theirs.
+    for model in ("gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"):
         info = gemini_models.window_for(model)
         assert info.window == 1_048_576
         assert info.assumed is False
+    for model in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        info = gemini_models.window_for(model)
+        assert info.window == 1_048_576
+        assert info.assumed is True
         assert info.backend == gemini_models.BACKEND_GEMINI_API
 
     custom_url = gemini_models.window_for("gemini-4-neon", base_url="https://proxy.example.com/v1beta")
@@ -74,7 +81,9 @@ def test_windows_and_profile_windows_are_1m():
     profile = Profile(id="g1", name="Gemini", kind="gemini", auth_mode="api_key")
     summary = gemini_models.profile_windows(profile)
     assert summary["window"] == 1_048_576
-    assert summary["assumed"] is False
+    # The default map includes gemini-3.8-flash, whose window Google's page
+    # does not state, so the summary is flagged assumed until that is cited.
+    assert summary["assumed"] is True
     assert gemini_models.estimated_floor_bytes() > 0
 
 
@@ -86,4 +95,8 @@ def test_advertised_and_selectable_models():
     selectable_ids = [m["id"] for m in gemini_models.selectable_models()]
     assert "gemini-4-carbon" in selectable_ids
     assert "gemini-3.5-flash-lite" in selectable_ids
-    assert "gemini-2.5-flash" in selectable_ids
+    # Deprecated upstream: Google routes 2.5 Flash and 2.5 Pro to 3.5
+    # Flash-Lite and 3.8 Flash, so neither is offered here.
+    assert "gemini-2.5-flash" not in selectable_ids
+    assert "gemini-2.5-pro" not in selectable_ids
+    assert "gemini-4-argon" not in selectable_ids

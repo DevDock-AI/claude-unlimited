@@ -30,6 +30,14 @@ from .observation import Observation
 RESPONSES_MAX_REQUEST_BYTES = 50 * 1024 * 1024  # OpenAI's image-input limit; xAI's is unverified, so the same one
 
 
+def _classify_openai(status_code: int, headers: dict, now, *, error_text=None,
+                     period_end=None) -> Observation:
+    """The default classifier: OpenAI's rules, which read headers only. The
+    extra keywords exist so every backend answers the same call shape; a kind
+    that reads its error body (Gemini does) supplies its own classifier."""
+    return openai_observation.classify(status_code, headers, now)
+
+
 @dataclass(frozen=True)
 class ResponsesBackend:
     kind: str
@@ -57,7 +65,7 @@ class ResponsesBackend:
     # (status, allowlisted lowercase headers, now, *, error_text, period_end) -> Observation.
     # A backend's own error shapes are what say whether an account is spent,
     # rate-limited or rejected, so each kind classifies its own.
-    classify: Callable[..., Observation] = openai_observation.classify
+    classify: Callable[..., Observation] = _classify_openai
 
 
 def _codex_headers(cred, *, is_subscription, ids=None, turn_state=None, turn_index=None) -> dict:

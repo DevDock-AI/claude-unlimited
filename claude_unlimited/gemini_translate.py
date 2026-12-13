@@ -22,6 +22,8 @@ _STRIP_SCHEMA_KEYS = frozenset({
     "title",
     "$defs",
     "definitions",
+    "$ref",
+    "definitions",
     "propertyNames",
     "patternProperties",
     "$id",
@@ -43,9 +45,62 @@ def _extract_system_text(system) -> str:
     return ""
 
 
+def _lookup_ref(root, ref: str):
+    """The definition a local JSON-pointer ref names, or None. Only the two
+    spellings that appear in real tool schemas are understood."""
+    for prefix in ("#/$defs/", "#/definitions/"):
+        if ref.startswith(prefix):
+            name = ref[len(prefix):]
+            for key in ("$defs", "definitions"):
+                table = root.get(key)
+                if isinstance(table, dict) and isinstance(table.get(name), dict):
+                    return table[name]
+    return None
+
+
+def _resolve_refs(schema, root, depth: int = 0, seen: frozenset = frozenset()):
+    """Replace every local `$ref` with the definition it names, so the schema
+    that reaches Gemini has no references left. `$defs`/`definitions` are
+    dropped as they are consumed. A reference that cannot be resolved, or a
+    cycle, yields None: the caller then leaves that subschema out rather than
+    sending a pointer that goes nowhere."""
+    if not isinstance(schema, dict) or depth > 8:
+        return None
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        target = _lookup_ref(root, ref)
+        if target is None or ref in seen:
+            return None
+        return _resolve_refs(target, root, depth + 1, seen | {ref})
+    out: dict = {}
+    for key, value in schema.items():
+        if key in ("$defs", "definitions"):
+            continue
+        if isinstance(value, dict):
+            resolved = _resolve_refs(value, root, depth + 1, seen)
+            if resolved is not None:
+                out[key] = resolved
+        elif isinstance(value, list):
+            items = []
+            for item in value:
+                if isinstance(item, dict):
+                    resolved = _resolve_refs(item, root, depth + 1, seen)
+                    if resolved is not None:
+                        items.append(resolved)
+                else:
+                    items.append(item)
+            out[key] = items
+        else:
+            out[key] = value
+    return out
+
+
 def _sanitize_schema(schema) -> Optional[dict]:
     """Recursively strip JSON Schema keywords Gemini rejects and normalize
     nullable union types (`type: ["string", "null"]`)."""
+    if not isinstance(schema, dict):
+        return None
+    schema = _resolve_refs(schema, schema)
     if not isinstance(schema, dict):
         return None
 
@@ -347,6 +402,7 @@ class GeminiResponseTranslator:
         self._block_index = -1
         self._open_block_type: Optional[str] = None
         self._saw_tool_use = False
+        self._saw_finish_reason = False
         self.text = ""
         self.call_ids: list[str] = []
         self.reasoning_items: list[dict] = []
@@ -436,6 +492,18 @@ class GeminiResponseTranslator:
     def feed(self, event: dict) -> Iterator[bytes]:
         if self.finished or not isinstance(event, dict):
             return
+
+        # A prompt Gemini refused outright arrives as promptFeedback with no
+        # candidate at all. Reporting that as a clean end_turn would hand the
+        # caller an empty successful reply.
+        feedback = event.get("promptFeedback")
+        if isinstance(feedback, dict):
+            blocked = feedback.get("blockReason")
+            if isinstance(blocked, str) and blocked:
+                self.finished = True
+                yield from self.abort(
+                    f"Gemini blocked this prompt ({blocked}). Nothing was generated.")
+                return
 
         if event.get("modelVersion"):
             self.model = str(event["modelVersion"])
@@ -543,12 +611,24 @@ class GeminiResponseTranslator:
 
         finish_reason = candidate.get("finishReason")
         if finish_reason:
+            self._saw_finish_reason = True
             yield from self._emit_terminal(str(finish_reason))
 
     def finish(self) -> Iterator[bytes]:
-        """Close the Anthropic stream cleanly if Gemini ended without finishReason."""
-        if not self.finished:
-            yield from self._emit_terminal(None)
+        """Called when the byte stream ended without a terminal event.
+
+        A reply that stops mid-generation is not a success: without a
+        finishReason there is no way to know whether Gemini finished the
+        answer or the connection dropped, so this reports an error the client
+        can see instead of a clean end_turn over a partial reply."""
+        if self.finished:
+            return
+        if not self._saw_finish_reason:
+            self.finished = True
+            yield from self.abort(
+                "The Gemini stream ended without a finishReason; the reply is incomplete.")
+            return
+        yield from self._emit_terminal(None)
 
     def abort(self, message: str) -> Iterator[bytes]:
         yield from self._close_open_block()

@@ -182,10 +182,91 @@ def test_daemon_gemini_model_map_endpoint(isolated_env):
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
         assert len(data["mapping"]) == 4
-        assert data["reasoning_efforts"] == ["none", "low", "medium", "high"]
+        assert data["reasoning_efforts"] == ["low", "medium", "high"]
         ids = [m["id"] for m in data["selectable_models"]]
         assert "gemini-4-carbon" in ids
-        assert "gemini-2.5-flash" in ids
+        assert "gemini-2.5-flash" not in ids      # deprecated upstream
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_gateway_serves_gemini_from_its_own_parity_not_the_codex_one(isolated_env, monkeypatch):
+    """The parity a request is served from is the backend's own setting.
+
+    Regression: both gateway call sites passed settings.model_parity, so with a
+    saved Codex row for the requested Claude model the Gemini request would be
+    sent to Google carrying a gpt-* model id.
+    """
+    from claude_unlimited.gateway import Gateway
+
+    profile_repo.create_profile(
+        name="Gemini Live",
+        kind="gemini",
+        credential="AIza-live-secret-key",
+        auth_mode="api_key",
+    )
+    config.update_settings(
+        model_parity=[{"claude_model": "claude-sonnet-5-5", "model": "gpt-5.6-sol"}],
+        gemini_model_parity=[{"claude_model": "claude-sonnet-5-5", "model": "gemini-4-carbon",
+                              "effort": "high"}],
+    )
+    captured = {}
+
+    class _FakeResp:
+        status = 200
+
+        def __init__(self):
+            frame = json.dumps({
+                "modelVersion": "gemini-4-carbon",
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "hi"}]},
+                                "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1},
+            })
+            self._chunks = [f"data: {frame}\n\n".encode("utf-8"), b""]
+
+        def getheaders(self):
+            return [("Content-Type", "text/event-stream")]
+
+        def read1(self, _n):
+            return self._chunks.pop(0) if self._chunks else b""
+
+    class _FakeConn:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def request(self, method, target, body=None, headers=None):
+            captured["target"] = target
+            captured["body"] = json.loads(body.decode("utf-8"))
+
+        def getresponse(self):
+            return _FakeResp()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(openai_bridge.http.client, "HTTPSConnection", _FakeConn)
+
+    body = json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 32,
+                       "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
+    result = Gateway().handle("POST", "/v1/messages", {}, body)
+    assert result.status == 200, result
+    assert "gemini-4-carbon" in captured["target"]
+    assert "gpt-" not in captured["target"]
+    # generateContent carries the model in the URL, not the body; what matters
+    # is that no Codex id leaked into either.
+    assert "gpt-" not in json.dumps(captured["body"])
+
+
+def test_a_token_budget_covers_a_gemini_key_not_only_kind_api(isolated_env):
+    """A per-token key must respect its own budget, whatever its kind is."""
+    from claude_unlimited import gateway as gateway_module
+
+    profile_repo.create_profile(
+        name="Gemini budgeted",
+        kind="gemini",
+        credential="AIza-budget-key-12345",
+        auth_mode="api_key",
+        token_threshold=1000,
+    )
+    assert gateway_module._bills_per_token(config.load_pool().profiles[0]) is True

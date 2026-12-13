@@ -518,8 +518,9 @@ def _weekly_spend_rate(p: ProfileRuntime, now: datetime) -> Optional[float]:
         percent, resets_at, ceiling = p.last_usage_percent_7d, p.resets_at_7d, 100.0
     elif p.window_label == "weekly":
         percent, resets_at, ceiling = p.last_usage_percent, p.resets_at, p.switch_threshold
-    elif p.kind == "api" or (responses_backend.for_kind(p.kind) is not None
-                             and (p.window_label is not None or p.last_usage_percent is not None)):
+    elif (p.kind == "api" or getattr(p, "auth_mode", None) == "api_key"
+          or (responses_backend.for_kind(p.kind) is not None
+              and (p.window_label is not None or p.last_usage_percent is not None))):
         return None
     else:
         percent, resets_at, ceiling = None, None, 100.0
@@ -561,7 +562,9 @@ def _capacity_factors(candidates: list) -> dict[str, float]:
     pool of one plan size, or of none known, is all 1.0."""
     known = {}
     for p in candidates:
-        if p.kind == "api":
+        # A key billed per token has no plan size to weight; it stays neutral
+        # at the median rather than being counted as an empty plan.
+        if p.kind == "api" or getattr(p, "auth_mode", None) == "api_key":
             continue
         size = plan_capacity.capacity(p.kind, p.plan)
         if size is not None and math.isfinite(size) and size > 0:
