@@ -1903,7 +1903,8 @@ class Gateway:
             self._in_flight.add(profile.id)
             self._in_flight_since.setdefault(profile.id, time.monotonic())
 
-        provider = responses_backend.for_profile(profile).provider
+        backend = responses_backend.for_profile(profile)
+        provider = backend.provider
         try:
             branch = project_attribution.branch_key(headers, body)
             result = openai_bridge.run(profile, credential, body,
@@ -1934,7 +1935,7 @@ class Gateway:
             raise
 
         codex_headers = _filter_openai_headers(result.headers)
-        observation = openai_observation.classify(result.status, codex_headers, now)
+        observation = backend.classify(result.status, codex_headers, now)
         # Credits ride along on both 200s and 429s and never decide a state on
         # their own, so they are recorded before the observation is folded in:
         # the QuotaExhausted branch in router._apply reads credits_has to

@@ -1976,8 +1976,9 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
 
     now = datetime.now(timezone.utc)
     try:
-        if responses_backend.for_profile(profile) is not None:
-            observation = openai_observation.classify(status, _filter_openai_headers(headers), now)
+        backend = responses_backend.for_profile(profile)
+        if backend is not None:
+            observation = backend.classify(status, _filter_openai_headers(headers), now)
             # The plan a codex credential's JWT claims can disagree with what
             # the backend reports; the header is the authority.
             plan = {k.lower(): v for k, v in headers.items()}.get("x-codex-plan-type")

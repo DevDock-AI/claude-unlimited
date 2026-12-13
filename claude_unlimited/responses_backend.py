@@ -24,7 +24,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from . import gemini_backend, gemini_models, gpt_windows, openai_login, openai_models, wire_formats
+from . import gemini_backend, gemini_models, gpt_windows, openai_login, openai_models, openai_observation, wire_formats
+from .observation import Observation
 
 RESPONSES_MAX_REQUEST_BYTES = 50 * 1024 * 1024  # OpenAI's image-input limit; xAI's is unverified, so the same one
 
@@ -53,6 +54,10 @@ class ResponsesBackend:
     profile_windows: Callable
     max_request_bytes: int = RESPONSES_MAX_REQUEST_BYTES
     default_wire_format: str = wire_formats.OPENAI_RESPONSES
+    # (status, allowlisted lowercase headers, now, *, error_text, period_end) -> Observation.
+    # A backend's own error shapes are what say whether an account is spent,
+    # rate-limited or rejected, so each kind classifies its own.
+    classify: Callable[..., Observation] = openai_observation.classify
 
 
 def _codex_headers(cred, *, is_subscription, ids=None, turn_state=None, turn_index=None) -> dict:
@@ -101,7 +106,6 @@ BACKENDS: dict[str, ResponsesBackend] = {
         fallback_models=gemini_models.fallback_models,
         window_for=gemini_models.window_for,
         profile_windows=gemini_models.profile_windows,
-        certainly_fits_bytes=gemini_models.estimated_floor_bytes(),
         classify=gemini_backend.classify,
         default_wire_format=wire_formats.GEMINI_GENERATE_CONTENT,
     ),
