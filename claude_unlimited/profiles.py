@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, net_scope, oauth_credential, openai_credential, secret_store
+from . import activity, connectors, grok_models, net_scope, oauth_credential, openai_credential, secret_store
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -413,6 +413,23 @@ def upsert_codex_profile(*, name: str, account_id: str, encoded_credential: str,
     profile = create_profile(name=name, kind="codex", credential=encoded_credential,
                               auth_mode="chatgpt_subscription", account_uuid=key,
                               plan=plan, codex_home=codex_home, credential_already_encoded=True)
+    return profile, False
+
+
+def upsert_grok_profile(*, name: str, user_id: str, encoded_credential: str,
+                        plan: Optional[str] = None) -> tuple[Profile, bool]:
+    """The grok-kind analogue of upsert_codex_profile(), deduped on the xAI
+    user id scoped to kind grok, so an identifier that happens to equal a
+    Claude or ChatGPT account id can never overwrite that account's credential."""
+    existing = find_by_account_uuid(user_id, kind="grok")
+    if existing is not None:
+        update_credential_raw(existing.id, encoded_credential)
+        if plan is not None and plan != existing.plan:
+            return update_profile(existing.id, plan=plan), True
+        return existing, True
+    profile = create_profile(name=name, kind="grok", credential=encoded_credential,
+                             auth_mode="grok_subscription", account_uuid=user_id,
+                             plan=plan, credential_already_encoded=True)
     return profile, False
 
 

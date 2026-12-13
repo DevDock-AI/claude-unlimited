@@ -102,4 +102,4 @@ def test_the_dedupe_lookup_can_be_scoped_to_one_kind(env):
                              Profile(id="b", name="B", kind="grok", account_uuid="same")]))
     assert profile_repo.find_by_account_uuid("same", kind="grok").id == "b"
     assert profile_repo.find_by_account_uuid("same", kind="codex") is None
-    assert profile_repo.find_by_account_uuid("same").id == "a"       # unscoped: the existing behaviour
+    assert profile_repo.find_by_account_uuid("same", kind="oauth").id == "a"
