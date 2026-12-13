@@ -50,6 +50,12 @@ enum ProviderRegistry {
             path: "M12 3.5C16.694 3.5 20.5 7.306 20.5 12C20.5 16.694 16.694 20.5 12 20.5C7.306 20.5 3.5 16.694 3.5 12C3.5 7.306 7.306 3.5 12 3.5ZM8 16L16 8",
             viewBox: 24, color: Color(red: 0.788, green: 0.788, blue: 0.824), stroke: 1.8),
 
+        // Gemini: the four-point sparkle the dashboard ships (see GEMINI_ICON
+        // in app.js), filled rather than stroked.
+        "gemini": LogoSpec(
+            path: "M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z",
+            viewBox: 24, color: Color(red: 0.431, green: 0.659, blue: 0.996)),
+
         "api": LogoSpec(
             path: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
             viewBox: 24, color: Color(red: 0.604, green: 0.604, blue: 0.631), stroke: 1.8),
