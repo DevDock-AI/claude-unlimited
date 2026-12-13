@@ -1934,7 +1934,14 @@ def add_account() -> int:
     print(f"\n{'Refreshed existing profile' if reused else 'Added profile'}: {profile.name}")
     if account.org_name:
         print(f"  Organization: {account.org_name}")
-    tier = {"ultra": "Ultra", "max": "Max", "pro": "Pro"}.get(anthropic_oauth.plan_from_account(account), "unknown tier")
+    tier = {
+        "ultra": "Ultra",
+        "max": "Max",
+        "pro": "Pro",
+        "team": "Team",
+        "team_premium": "Team Premium",
+        "enterprise": "Enterprise",
+    }.get(anthropic_oauth.plan_from_account(account), "unknown tier")
     print(f"  Plan: {tier}")
     print("\nManage priority, threshold, and everything else for it from the Dashboard.")
     return 0

@@ -698,6 +698,17 @@ def test_a_team_seat_is_stored_as_team_and_the_found_line_shows_its_tiers(plan_e
         "seat_tier: team_standard; rate_limit_tier: default_raven; org type: claude_team"))]
 
 
+def test_a_team_premium_seat_is_stored_as_team_premium_and_logs_its_tiers(plan_env):
+    daemon, _gw, profile_repo, _clock, _lookups, account = plan_env
+    p = profile_repo.create_profile(name="Team", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    account["fields"] = {"has_claude_max": False, "has_claude_pro": False, "organization_type": "claude_team",
+                         "rate_limit_tier": "default_raven", "seat_tier": "team_tier_1"}
+    daemon._run_usage_probe_tick()
+    assert _plan(profile_repo, p.id) == "team_premium"
+    assert _plan_activity() == [("Team — plan lookup found team_premium", (
+        "seat_tier: team_tier_1; rate_limit_tier: default_raven; org type: claude_team"))]
+
+
 def test_a_plan_lookup_is_never_sent_while_idle_or_for_other_accounts(plan_env, monkeypatch):
     daemon, gw, profile_repo, clock, lookups, account = plan_env
     from claude_unlimited.observation import AuthInvalid
