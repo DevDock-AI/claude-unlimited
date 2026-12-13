@@ -2057,6 +2057,16 @@
 
     <div class="section">
       <div class="section-head">
+        <div class="section-title" data-i18n="help.gemini.title">Gemini (Google AI Studio)</div>
+        <div class="section-sub" data-i18n="help.gemini.sub">A Google API key in the pool, next to your Claude accounts</div>
+      </div>
+      <div class="section-body">
+        <div class="field-sub" data-i18n="help.gemini.body">Add one in Add profile → Gemini with a Google AI Studio API key: no browser login, no subscription. A Gemini Profile routes your Claude models through Gemini models, so it takes part in rotation and in session distribution like any other account, and each Profile can pin its own base URL, model and reasoning effort. Settings → Gemini model mapping is where the Claude → Gemini table lives, with a row per Claude model. Usage is read from the tokens Google reports on each reply, and the context window of each Gemini model is budgeted the same way a Codex window is, so a turn that would overflow it stays on an account that can hold it.</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
         <div class="section-title" data-i18n="help.routing.title">Which account a session uses</div>
         <div class="section-sub" data-i18n="help.routing.sub">Four ways to decide, in order of precedence</div>
       </div>

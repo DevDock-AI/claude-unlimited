@@ -59,6 +59,10 @@ DISPLAY_NAMES = {
     "gemini-2.5-flash": "Gemini 2.5 Flash",
 }
 
+# Context windows, in tokens. Every Gemini model this lineup offers holds the
+# same 1M window, so the table is uniform rather than per-model. It carries no
+# source link yet: the figures are this project's curated values, and a
+# per-model citation is still owed before this can be called documented.
 WINDOWS: dict[str, int] = {m: 1_048_576 for m in SELECTABLE}
 UNKNOWN_WINDOW = 1_048_576
 BACKEND_GEMINI_API = "gemini_api"
