@@ -113,7 +113,7 @@ def _drain(result):
     ("/grok/v1/responses", "", "/responses"),
     ("/grok/v1/billing", "format=credits", "/billing?format=credits"),
     ("/grok/v1/user", "include=coding_data_team", "/user?include=coding_data_team"),
-    ("/grok/v1/bundle/archive", "", "/bundle/archive"),
+    ("/grok/v1/bundle/archive", "", None),          # dropped: nothing in the launch flow needs it
     ("/grok/v1/models/", "", "/models"),
     ("/grok/v1/admin", "", None),
     ("/grok/v1/../responses", "", None),
@@ -123,6 +123,20 @@ def _drain(result):
 ])
 def test_only_the_paths_the_cli_uses_are_relayed(path, query, expected):
     assert grok_cli.upstream_path(path, query) == expected
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("/grok/v1/responses", ("POST",)),
+    ("/grok/v1/models", ("GET",)),
+    ("/grok/v1/settings", ("GET",)),
+    ("/grok/v1/user", ("GET",)),
+    ("/grok/v1/billing", ("GET",)),
+    ("/grok/v1/bundle/archive", ()),
+    ("/grok/v1/admin", ()),
+    ("/codex/v1/responses", ()),
+])
+def test_each_relayed_path_takes_exactly_the_method_the_cli_uses(path, expected):
+    assert grok_cli.allowed_methods(path) == expected
 
 
 def test_outbound_headers_swap_the_credential_and_forward_the_identity():
@@ -163,6 +177,7 @@ def test_seeding_copies_the_users_config_once_and_never_writes_their_home(tmp_pa
     home = tmp_path / "app" / "grok-home"
     grok_cli.seed_home(home, user_home=user)
     assert (home / "config.toml").read_text() == "theme = 'dark'\n" and not (home / "auth.json").exists()
+    assert (home / "config.toml").stat().st_mode & 0o777 == 0o600      # it can hold a token: owner-only
     (home / "config.toml").write_text("edited")
     grok_cli.seed_home(home, user_home=user)
     assert (home / "config.toml").read_text() == "edited"                  # never overwritten
@@ -264,13 +279,37 @@ def test_a_non_string_prompt_cache_key_does_not_break_the_relay(env, monkeypatch
     assert Gateway().handle_grok_cli(method, path, query, headers, body).status == 200
 
 
-@pytest.mark.parametrize("status,body", [(503, b'{"error":"overloaded"}'), (403, b'{"error":"forbidden region"}')])
+@pytest.mark.parametrize("status,body", [(503, b'{"error":"overloaded"}')])
 def test_when_every_account_fails_upstream_the_last_upstream_error_is_returned(env, monkeypatch, status, body):
     _pool()
     sent = _upstream(monkeypatch, [(status, {"Content-Type": "application/json"}, body)])
     result = Gateway().handle_grok_cli(*_request())
     assert len(sent) == 2
     assert (result.status, _drain(result)) == (status, body)
+
+
+def test_a_403_that_is_not_about_the_allowance_goes_back_without_rotating(env, monkeypatch):
+    _pool()
+    refused = b'{"error":{"code":"forbidden_region","message":"not available in your region"}}'
+    sent = _upstream(monkeypatch, [(403, {"Content-Type": "application/json"}, refused)])
+    result = Gateway().handle_grok_cli(*_request())
+    assert len(sent) == 1 and (result.status, _drain(result)) == (403, refused)
+
+
+def test_a_quota_403_on_every_account_is_a_usage_limit_answer_not_the_raw_403(env, monkeypatch):
+    _pool()
+    sent = _upstream(monkeypatch, [(403, {"Content-Type": "application/json"}, USAGE_LIMIT)])
+    result = Gateway().handle_grok_cli(*_request())
+    assert len(sent) == 2 and result.status == 429
+    assert "reached its limit" in json.loads(_drain(result))["error"]["message"]
+
+
+def test_a_403_that_names_the_allowance_rotates_to_the_next_account(env, monkeypatch):
+    _pool()
+    _upstream(monkeypatch, [(403, {"Content-Type": "application/json"}, USAGE_LIMIT), (200, OK_HEADERS, COMPLETED)])
+    gw = Gateway()
+    assert gw.handle_grok_cli(*_request()).status == 200
+    assert gw._runtime["a"].state.value == "exhausted"
 
 
 def test_a_momentary_limit_cools_the_account_without_exhausting_it(env, monkeypatch):
@@ -317,11 +356,22 @@ def test_a_compressed_body_and_a_bad_body_are_refused(env, monkeypatch):
     assert sent == []
 
 
-@pytest.mark.parametrize("method,path", [("DELETE", "/grok/v1/user"), ("GET", "/grok/v1/admin"), ("POST", "/codex/v1/x")])
-def test_anything_else_is_a_404_and_never_reaches_xai(env, monkeypatch, method, path):
+@pytest.mark.parametrize("method,path", [("GET", "/grok/v1/admin"), ("POST", "/codex/v1/x"),
+                                          ("GET", "/grok/v1"), ("POST", "/grok/v1/../responses")])
+def test_an_unlisted_path_is_a_404_and_never_reaches_xai(env, monkeypatch, method, path):
     _pool()
     sent = _upstream(monkeypatch, [(200, OK_HEADERS, COMPLETED)])
     assert Gateway().handle_grok_cli(method, path, "", {"Authorization": "Bearer placeholder"}, b"").status == 404
+    assert sent == []
+
+
+@pytest.mark.parametrize("method,path", [("DELETE", "/grok/v1/user"), ("POST", "/grok/v1/billing"),
+                                         ("GET", "/grok/v1/responses")])
+def test_a_relayed_path_answers_405_for_any_other_method(env, monkeypatch, method, path):
+    _pool()
+    sent = _upstream(monkeypatch, [(200, OK_HEADERS, COMPLETED)])
+    result = Gateway().handle_grok_cli(method, path, "", {"Authorization": "Bearer placeholder"}, b"")
+    assert result.status == 405 and b"not relayed here" in _drain(result)
     assert sent == []
 
 

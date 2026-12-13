@@ -38,11 +38,17 @@ RESPONSES = "responses"
 TOKEN_ENV = "CLAUDE_UNLIMITED_GROK_TOKEN"
 HOME_LEAF = "grok-home"   # under APP_DIR: the GROK_HOME `claude-unlimited grok` runs with
 
-# The paths the CLI calls on the chat proxy (observed in grok 1.0.92), relayed
-# as they are with the credential swapped. Anything else is refused: this is
-# not an open proxy to xAI.
-RELAYED_PATHS = (RESPONSES, "models", "settings", "user", "bundle/archive", "billing")
-RELAYED_METHODS = ("GET", "POST")
+# The paths the CLI calls on the chat proxy (observed in grok 1.0.92) and the
+# one method each is relayed with. Only /responses carries a request body; the
+# rest are reads, so a POST to them is refused rather than forwarded. Anything
+# not listed is refused too: this is not an open proxy to xAI.
+RELAYED_PATHS = {
+    RESPONSES: ("POST",),
+    "models": ("GET",),
+    "settings": ("GET",),
+    "user": ("GET",),
+    "billing": ("GET",),
+}
 
 # Identity headers the CLI sends, forwarded unchanged so the backend sees the
 # same client and conversation a direct session would: every `x-grok-*`, plus
@@ -52,15 +58,27 @@ _RETURNED_RESPONSE_HEADERS = ("content-type", "x-request-id", "retry-after", "et
 _RETURNED_RESPONSE_PREFIXES = ("x-grok-", "x-xai-")
 
 
+def relayed_subpath(path: str) -> Optional[str]:
+    """`/grok/v1/billing` -> `billing`, or None for a path under another prefix."""
+    if not (path == BASE_PATH or path.startswith(BASE_PATH + "/")):
+        return None
+    return path[len(BASE_PATH):].strip("/")
+
+
 def upstream_path(path: str, query: str = "") -> Optional[str]:
     """`/grok/v1/billing` + `format=credits` -> `/billing?format=credits`, or
     None for a path that is not relayed."""
-    if not (path == BASE_PATH or path.startswith(BASE_PATH + "/")):
-        return None
-    sub = path[len(BASE_PATH):].strip("/")
+    sub = relayed_subpath(path)
     if sub not in RELAYED_PATHS:
         return None
     return f"/{sub}" + (f"?{query}" if query else "")
+
+
+def allowed_methods(path: str) -> tuple:
+    """The methods relayed on `path`: ("POST",) for `/grok/v1/responses`,
+    ("GET",) for the read-only ones, () for a path that is not relayed."""
+    sub = relayed_subpath(path)
+    return RELAYED_PATHS.get(sub, ()) if sub is not None else ()
 
 
 def thread_key(parsed: dict, headers: dict) -> Optional[str]:
@@ -136,6 +154,8 @@ def seed_home(home: Path, user_home: Optional[Path] = None) -> None:
     if not target.exists() and source.is_file():
         try:
             shutil.copyfile(source, target)
+            # The user's settings file can hold a token; keep it to its owner.
+            target.chmod(0o600)
         except OSError:
             pass   # the settings are a convenience; a launch without them still works
 

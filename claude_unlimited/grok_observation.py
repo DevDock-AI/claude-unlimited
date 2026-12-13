@@ -46,6 +46,14 @@ _WEEK_MINUTES = 7 * 24 * 60
 _PERIOD_MINUTES = (("DAILY", 24 * 60), ("WEEKLY", _WEEK_MINUTES), ("MONTHLY", 30 * 24 * 60))
 
 
+def names_quota(error_text: Optional[str]) -> bool:
+    """Whether an error body says the account's allowance is spent, rather than
+    the request being refused. The caller rotates on this, so it reads only the
+    documented quota classes, never a status code alone."""
+    text = (error_text or "").lower()
+    return any(c in text for c in _QUOTA_CLASSES)
+
+
 def classify(status_code: int, headers: dict, now: datetime, *, error_text: Optional[str] = None,
              period_end: Optional[datetime] = None) -> Observation:
     """`headers` is lowercased and allowlisted by the caller (only retry-after
@@ -53,8 +61,7 @@ def classify(status_code: int, headers: dict, now: datetime, *, error_text: Opti
     a spent account is parked until then rather than guessed at."""
     if status_code == 401:
         return AuthInvalid()
-    text = (error_text or "").lower()
-    if status_code in (402, 403, 429) and any(c in text for c in _QUOTA_CLASSES):
+    if status_code in (402, 403, 429) and names_quota(error_text):
         if period_end is not None and period_end > now:
             return QuotaExhausted(resets_at=period_end)
         return QuotaExhausted(resets_at=now + timedelta(seconds=FALLBACK_EXHAUSTED_SECONDS))

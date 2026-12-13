@@ -2457,8 +2457,8 @@ class Gateway:
         first byte goes back, the conversation is pinned to the account that
         served it (x-grok-conv-id), and one that has to move drops the
         reasoning ciphertext only the previous account can read. The other
-        paths (models, settings, user, bundle/archive, billing) are relayed
-        once through one account and never touch routing state. No ECO, speech,
+        paths (models, settings, user, billing) are relayed once through one
+        account, GET only, and never touch routing state. No ECO, speech,
         capacity guard or model mapping applies: the body is grok's own."""
         now = datetime.now(timezone.utc)
         pool = load_pool()
@@ -2467,8 +2467,12 @@ class Gateway:
                 "Serving the grok CLI is turned off. Turn it on in the Dashboard: "
                 "Settings → Routing → Grok CLI."))
         target = grok_cli.upstream_path(path, query)
-        if target is None or method not in grok_cli.RELAYED_METHODS:
+        if target is None:
             return self._codex_cli_result(404, grok_cli.error_body(f"{method} {path} is not relayed here."))
+        if method not in grok_cli.allowed_methods(path):
+            return self._codex_cli_result(405, grok_cli.error_body(
+                f"{method} {path} is not relayed here — only "
+                f"{', '.join(grok_cli.allowed_methods(path))} is."))
         encoding = {k.lower(): v for k, v in headers.items()}.get("content-encoding", "identity")
         if encoding.lower() not in ("", "identity"):
             return self._codex_cli_result(400, grok_cli.error_body(
@@ -2577,12 +2581,19 @@ class Gateway:
                                                   f"{profile.name} needs re-authentication.", pool.settings)
 
             if status >= 400:
-                if forced_profile_id is None and (status in (401, 402, 403, 429) or status >= 500):
+                # A 403 is either the allowance spent - rotate, another account
+                # may still have some - or this request refused for a reason
+                # every account would give, which goes back to the CLI as it is
+                # rather than as several identical failures. The body decides.
+                quota_403 = status == 403 and grok_observation.names_quota(
+                    raw.decode("utf-8", errors="replace"))
+                if forced_profile_id is None and (
+                        status in (401, 402, 429) or quota_403 or status >= 500):
                     with self._lock:
                         self._mark_profile_idle(profile.id)
                     activity.record("rotation", f"grok CLI: {profile.name} answered {status}",
                                      meta="moving the request to the next Grok account")
-                    if status == 403 or status >= 500:   # 401/402/429 keep the 400 or usage-limit answer
+                    if status >= 500 or quota_403:   # 401/402/429 keep the 400 or usage-limit answer
                         last_error = (profile, status, resp_headers, raw)
                     continue
                 return self._grok_cli_finish_error(profile, status, resp_headers, raw)
@@ -2632,8 +2643,8 @@ class Gateway:
 
     def _grok_cli_passthrough(self, pool: Pool, method: str, target: str, headers: dict, body: bytes,
                               forced_profile_id: Optional[str], now: datetime) -> "GatewayResult":
-        """models / settings / user / bundle/archive / billing: relayed once
-        through one account, byte for byte. A spent account can still answer
+        """models / settings / user / billing: relayed once through one
+        account, byte for byte. A spent account can still answer
         these (billing is exactly how its owner sees the limit), so when none is
         routable it falls back to any enabled one. Never changes routing state."""
         with self._lock:
