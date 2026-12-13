@@ -14,29 +14,32 @@ from . import gpt_windows
 from .model_catalogue import base_id
 from .openai_models import OpenAIModelTarget
 
-EFFORTS = ("none", "low", "medium", "high")
+# Thinking levels Google documents for the Gemini 4 models. `none`
+# (thinkingBudget: 0) is deliberately absent: Google documents it for other
+# families, not for these, so pinning it would be a guess.
+EFFORTS = ("low", "medium", "high")
 
 # Most capable first; also the rejected-model fallback ladder.
+# gemini-4-argon is gone: Google's pricing page says it is deprecated and that
+# requests to it now route to gemini-4-carbon. gemini-2.5-pro and
+# gemini-2.5-flash are gone for the same reason, routing to gemini-3.8-flash
+# and gemini-3.5-flash-lite respectively (ai.google.dev/gemini-api/docs/models,
+# read 2026-12-13).
 LADDER = (
     "gemini-4-carbon",
-    "gemini-4-argon",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
 )
 
 # Full selectable lineup in the Dashboard dropdowns, most capable first.
 SELECTABLE = (
     "gemini-4-carbon",
-    "gemini-4-argon",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
 )
 
 DEFAULT_TARGET = OpenAIModelTarget("gemini-4-neon", "medium")
@@ -50,20 +53,24 @@ _FAMILIES: tuple = (
 
 DISPLAY_NAMES = {
     "gemini-4-carbon": "Gemini 4 Carbon",
-    "gemini-4-argon": "Gemini 4 Argon",
     "gemini-4-neon": "Gemini 4 Neon",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
     "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
-    "gemini-2.5-pro": "Gemini 2.5 Pro",
-    "gemini-2.5-flash": "Gemini 2.5 Flash",
 }
 
-# Context windows, in tokens. Every Gemini model this lineup offers holds the
-# same 1M window, so the table is uniform rather than per-model. It carries no
-# source link yet: the figures are this project's curated values, and a
-# per-model citation is still owed before this can be called documented.
-WINDOWS: dict[str, int] = {m: 1_048_576 for m in SELECTABLE}
+# Context windows, in tokens. Source: https://ai.google.dev/gemini-api/docs/models
+# (read 2026-12-13), which lists "Context 1M tokens" for each Gemini 4 model.
+#
+# Only the models that page documents are listed. gemini-3.8-flash and
+# gemini-3.5-flash-lite are deliberately absent: that page does not state
+# their windows, so they fall through to UNKNOWN_WINDOW and are budgeted as
+# assumed rather than claimed. Add them here once a citation exists.
+WINDOWS: dict[str, int] = {
+    "gemini-4-carbon": 1_048_576,
+    "gemini-4-neon": 1_048_576,
+    "gemini-4-hydrogen": 1_048_576,
+}
 UNKNOWN_WINDOW = 1_048_576
 BACKEND_GEMINI_API = "gemini_api"
 BACKEND_UNKNOWN = "unknown"

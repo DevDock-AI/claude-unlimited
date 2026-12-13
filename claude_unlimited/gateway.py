@@ -111,6 +111,21 @@ def _client_label(headers: dict) -> str:
     return ua[:60]
 
 
+def _bills_per_token(profile: Profile) -> bool:
+    """Whether this Profile is charged per token rather than by subscription,
+    so a token_threshold budget applies.
+
+    Kind "api" always is. A registry kind is per-token when it authenticates
+    with an API key rather than the kind's own subscription login (a Gemini
+    key, a Grok key); those used to fall through every budget check. A Claude
+    OAuth Profile never is, whatever auth_mode a leftover field carries."""
+    if profile.kind in ("api", "oauth"):
+        return profile.kind == "api"
+    if responses_backend.for_kind(profile.kind) is not None:
+        return getattr(profile, "auth_mode", None) == "api_key"
+    return getattr(profile, "auth_mode", None) == "api_key"
+
+
 def _filter_openai_headers(headers: dict[str, str]) -> dict[str, str]:
     """The codex-kind analogue of proxy.filter_response_headers — restricts
     an OpenAI backend response's headers to openai_observation.py's own
@@ -961,11 +976,11 @@ class Gateway:
         # built an object per stored event made both scale with the size of
         # the user's whole history.
         tokens_by_profile = None
-        if any(p.kind == "api" and p.token_threshold for p in pool.profiles):
+        if any(_bills_per_token(p) and p.token_threshold for p in pool.profiles):
             tokens_by_profile = usage_history.totals_by_profile()
 
         def _over_token_budget(p: Profile) -> bool:
-            if p.kind != "api" or not p.token_threshold or tokens_by_profile is None:
+            if not _bills_per_token(p) or not p.token_threshold or tokens_by_profile is None:
                 return False
             return tokens_by_profile.get(p.id, {}).get("tokens", 0) >= p.token_threshold
 
@@ -1062,7 +1077,7 @@ class Gateway:
                     # here, instead of leaving it stuck until the next
                     # real request notices.
                     new_state = ProfileState.ELIGIBLE
-                elif (rt.state == ProfileState.EXHAUSTED and p.kind == "api"
+                elif (rt.state == ProfileState.EXHAUSTED and _bills_per_token(p)
                         and p.token_threshold and not _over_token_budget(p)):
                     # Same idea for a token-budget-triggered EXHAUSTED —
                     # raising token_threshold above the current lifetime

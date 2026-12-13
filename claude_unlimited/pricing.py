@@ -32,6 +32,8 @@ PRICING_SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
 PRICING_FETCHED = "2026-10-31"
 OPENAI_PRICING_SOURCE = "https://platform.openai.com/docs/pricing"
 OPENAI_PRICING_FETCHED = "2026-09-17"
+GEMINI_PRICING_SOURCE = "https://ai.google.dev/gemini-api/docs/pricing"
+GEMINI_PRICING_FETCHED = "2026-12-13"
 
 # Anthropic prices prompt-cache traffic as fixed multiples of the base input
 # rate (uniform across every model family in the table below). Used only
@@ -56,6 +58,12 @@ ANTHROPIC_CACHE_WRITE_MULTIPLIERS = (CACHE_WRITE_5M_INPUT_MULTIPLIER,
 # 10% of input across the gpt-5 family, the same CACHE_READ_INPUT_MULTIPLIER
 # Anthropic uses.
 OPENAI_CACHE_WRITE_MULTIPLIERS = (1.0, 1.0)
+
+# Gemini prices prompt-cache reads at a fixed fraction of input and has no
+# billed cache WRITES at all: the Gemini 4 models only support implicit
+# caching, which the pricing page describes as a read discount with no write
+# charge. So a write bills as ordinary input, the same 1.0x pair as OpenAI.
+GEMINI_CACHE_WRITE_MULTIPLIERS = (1.0, 1.0)
 
 
 @dataclass(frozen=True)
@@ -122,6 +130,20 @@ MODEL_PRICES: tuple[ModelPrice, ...] = (
     ModelPrice("gpt-6.1-terra", 1, 1, 1, 0.05, 5),
     ModelPrice("gpt-6-luna", 0.10, 0.10, 0.10, 0.01, 0.50),
     ModelPrice("gpt-6-astra", 10, 12.50, 10, 1, 50),
+
+    # Google AI Studio (Gemini API) paid-tier standard rates, per 1M tokens,
+    # read 2026-12-13 from GEMINI_PRICING_SOURCE. Cache-read is the page's
+    # "Context caching price"; implicit caching only, so both write columns
+    # carry the input rate (see GEMINI_CACHE_WRITE_MULTIPLIERS).
+    #
+    # gemini-3.8-flash rises on 2027-01-01: input $0.75 -> $1.50, output
+    # $3.75 -> $7.50, cache read $0.075 -> $0.15. The row below is the rate in
+    # force today; a run after that date is estimated low until it is updated.
+    ModelPrice("gemini-4-carbon", 4.00, 4.00, 4.00, 0.20, 20.00),
+    ModelPrice("gemini-4-neon", 3.00, 3.00, 3.00, 0.15, 15.00),
+    ModelPrice("gemini-4-hydrogen", 1.50, 1.50, 1.50, 0.075, 7.50),
+    ModelPrice("gemini-3.8-flash", 0.75, 0.75, 0.75, 0.075, 3.75),
+    ModelPrice("gemini-3.5-flash-lite", 0.30, 0.30, 0.30, 0.03, 2.50),
     ModelPrice("gpt-5.6-cyber", 12.50, 15.625, 12.50, 1.25, 75),
     ModelPrice("gpt-5.6-sol", 4, 5, 4, 0.40, 20),
     ModelPrice("gpt-5.6-terra", 2, 2.50, 2, 0.20, 12),

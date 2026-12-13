@@ -197,7 +197,9 @@ def test_response_translator_thinking_text_tool_use_and_usage():
     }]
 
 
-def test_response_translator_finish_closes_stream_without_finish_reason():
+def test_a_stream_that_ends_without_a_finish_reason_is_an_error_not_a_success():
+    # No finishReason means there is no way to tell a finished reply from a
+    # dropped connection, so this must not read as a clean end_turn.
     tr = gemini_translate.GeminiResponseTranslator()
     chunks = list(tr.feed({
         "candidates": [{"content": {"role": "model", "parts": [{"text": "partial"}]}}],
@@ -205,9 +207,30 @@ def test_response_translator_finish_closes_stream_without_finish_reason():
     assert tr.finished is False
     chunks.extend(tr.finish())
     assert tr.finished is True
+    raw = b"".join(chunks).decode("utf-8")
+    assert "event: error" in raw and "finishReason" in raw
+    assert "message_stop" not in raw
+
+
+def test_a_blocked_prompt_is_an_error_not_an_empty_reply():
+    tr = gemini_translate.GeminiResponseTranslator()
+    chunks = list(tr.feed({"promptFeedback": {"blockReason": "SAFETY"}}))
+    raw = b"".join(chunks).decode("utf-8")
+    assert tr.finished is True
+    assert "event: error" in raw and "SAFETY" in raw
+    assert "message_stop" not in raw
+
+
+def test_a_finish_reason_still_closes_the_stream_cleanly():
+    tr = gemini_translate.GeminiResponseTranslator()
+    chunks = list(tr.feed({
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "done"}]},
+                        "finishReason": "STOP"}],
+    }))
+    assert tr.finished is True
+    assert list(tr.finish()) == []          # nothing left to close
     msg = assemble_message_from_sse(iter(chunks))
     assert msg["stop_reason"] == "end_turn"
-    assert msg["content"] == [{"type": "text", "text": "partial"}]
 
 
 def test_response_translator_maps_max_tokens_and_safety():
@@ -218,3 +241,31 @@ def test_response_translator_maps_max_tokens_and_safety():
         }))
         msg = assemble_message_from_sse(iter(chunks))
         assert msg["stop_reason"] == expected
+
+
+def test_a_schema_with_defs_and_refs_is_inlined_before_the_defs_are_dropped():
+    # Regression: $defs was stripped while $ref stayed, so the schema Gemini
+    # received pointed at definitions that were no longer there.
+    schema = {
+        "type": "object",
+        "properties": {"node": {"$ref": "#/$defs/Node"}},
+        "$defs": {"Node": {"type": "object",
+                           "properties": {"id": {"type": "string"},
+                                          "child": {"$ref": "#/$defs/Node"}}}},
+    }
+    out = gemini_translate._sanitize_schema(schema)
+    assert "$ref" not in json.dumps(out)
+    assert "$defs" not in json.dumps(out)
+    assert out["properties"]["node"]["properties"]["id"] == {"type": "string"}
+    # A self-reference cannot be inlined, so it is dropped rather than left
+    # pointing at a definition that no longer ships.
+    assert "child" not in out["properties"]["node"]["properties"]
+
+
+def test_an_unresolvable_ref_is_dropped_rather_than_left_dangling():
+    out = gemini_translate._sanitize_schema({
+        "type": "object",
+        "properties": {"a": {"type": "string"}, "b": {"$ref": "#/$defs/Missing"}},
+    })
+    assert "$ref" not in json.dumps(out)
+    assert set(out["properties"]) == {"a"}
