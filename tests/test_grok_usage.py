@@ -41,19 +41,34 @@ def test_without_usage_figures_there_is_a_plan_and_no_percent():
 
 
 @pytest.mark.parametrize("extra,percent", [
-    ({"usedPercent": 42.5}, 42.5),
-    ({"usedPercent": 240}, 100.0),                                       # clamped
-    ({"credits": {"used": "30", "limit": "120"}}, 25.0),                  # int64s arrive as strings
-    ({"usage": {"creditsUsed": 10, "creditsLimit": 40}}, 25.0),
-    ({"currentPeriod": {**PERIOD, "used": 3, "limit": 4}}, 75.0),
-    ({"credits": {"limit": {"val": "200"}, "remaining": {"val": "50"}}}, 75.0),
-    ({"credits": {"used": 20, "remaining": 80}}, 20.0),
-    ({"credits": {"used": 5, "limit": 0}}, None),                         # a zero limit is not a ratio
-    ({"credits": {"used": "lots", "limit": 10}}, None),
-    ({"credits": {"used": float("nan"), "limit": 10}}, None),
+    ({"config": {"creditUsagePercent": 42.5}}, 42.5),          # the shape a real login reported
+    ({"config": {"creditUsagePercent": 240}}, 100.0),          # clamped
+    ({"config": {"creditUsagePercent": "30"}}, 30.0),          # a numeric string still reads
+    ({"config": {"creditUsagePercent": "lots"}}, None),
+    ({"config": {"creditUsagePercent": float("nan")}}, None),
+    ({"config": {"creditUsagePercent": None}}, None),
 ])
-def test_the_percent_is_derived_from_whatever_fields_exist(extra, percent):
+def test_the_percent_comes_from_the_one_observed_field(extra, percent):
     assert grok_observation.parse_billing({**KNOWN_SHAPE, **extra}).percent == percent
+
+
+@pytest.mark.parametrize("extra", [
+    {"usedPercent": 42.5},
+    {"credits": {"used": "30", "limit": "120"}},
+    {"usage": {"creditsUsed": 10, "creditsLimit": 40}},
+    {"currentPeriod": {**PERIOD, "used": 3, "limit": 4}},
+    {"credits": {"limit": {"val": "200"}, "remaining": {"val": "50"}}},
+    {"credits": {"used": 20, "remaining": 80}},
+    # The one that would park a healthy account: a single product's figures
+    # inside productUsage are not the account's allowance.
+    {"config": {"creditUsagePercent": 0, "productUsage": {"used": 100, "limit": 100}}},
+])
+def test_guessed_used_and_limit_pairs_never_become_a_percent(extra):
+    percent = grok_observation.parse_billing({**KNOWN_SHAPE, **extra}).percent
+    if "config" in extra and extra["config"].get("creditUsagePercent") is not None:
+        assert percent == 0.0          # the observed field still wins
+    else:
+        assert percent is None
 
 
 @pytest.mark.parametrize("body", [
@@ -66,13 +81,13 @@ def test_figures_outside_credit_fields_never_become_a_percent(body):
 
 
 def test_a_derived_percent_lands_as_a_weekly_snapshot_reset_at_the_period_end():
-    snap = _snapshot({**KNOWN_SHAPE, "credits": {"used": 30, "limit": 120}})
+    snap = _snapshot({**KNOWN_SHAPE, "config": {"creditUsagePercent": 25}})
     assert isinstance(snap, observation.UsageSnapshot)
     assert (snap.percent, snap.window_label, snap.resets_at, snap.percent_7d) == (25.0, "weekly", END_DT, None)
 
 
 def test_a_zero_percent_reading_is_still_a_reading():
-    assert _snapshot({**KNOWN_SHAPE, "usedPercent": 0}).percent == 0.0
+    assert _snapshot({**KNOWN_SHAPE, "config": {"creditUsagePercent": 0}}).percent == 0.0
 
 
 @pytest.mark.parametrize("body", [None, [], "x", 7, {}, {"currentPeriod": "soon"}, {"subscriptionTier": ["x"]},
@@ -115,7 +130,7 @@ def test_the_probe_reads_billing_with_the_bearer_and_nothing_else(monkeypatch):
     def fake(request, timeout):
         seen.update(url=request.full_url, method=request.get_method(),
                     headers={k.lower(): v for k, v in request.header_items()}, data=request.data)
-        return _Response({**KNOWN_SHAPE, "usedPercent": 12})
+        return _Response({**KNOWN_SHAPE, "config": {"creditUsagePercent": 12}})
 
     monkeypatch.setattr(usage_probe, "_urlopen", fake)
     result = usage_probe.fetch_grok_usage(_Cred())
@@ -282,7 +297,7 @@ def test_a_tick_puts_a_grok_account_on_its_weekly_window_and_records_its_tier(da
 
     def fake(request, timeout):
         urls.append(request.full_url)
-        return _Response({**KNOWN_SHAPE, "usedPercent": 31})
+        return _Response({**KNOWN_SHAPE, "config": {"creditUsagePercent": 31}})
 
     monkeypatch.setattr(usage_probe, "_urlopen", fake)
     scheduler.note_activity()
@@ -307,7 +322,7 @@ def test_a_tick_with_no_usage_figures_still_records_the_tier_and_no_percent(daem
 def test_a_full_window_read_parks_the_account_until_the_reset(daemon_env, monkeypatch):
     daemon, gw, scheduler, profile_repo = daemon_env
     p = _stored_grok_login(profile_repo)
-    monkeypatch.setattr(usage_probe, "_urlopen", lambda request, timeout: _Response({**KNOWN_SHAPE, "usedPercent": 100}))
+    monkeypatch.setattr(usage_probe, "_urlopen", lambda request, timeout: _Response({**KNOWN_SHAPE, "config": {"creditUsagePercent": 100}}))
     scheduler.note_activity()
     daemon._run_usage_probe_tick()
     rt = gw.runtime_snapshot()[p.id]
@@ -362,7 +377,7 @@ def _billing(monkeypatch, body):
 def test_fetch_info_on_a_grok_account_records_the_tier_xai_reports(grok_server, monkeypatch):
     base, daemon, profile_repo = grok_server
     p = _stored_grok_login(profile_repo)
-    _billing(monkeypatch, {**KNOWN_SHAPE, "usedPercent": 31})
+    _billing(monkeypatch, {**KNOWN_SHAPE, "config": {"creditUsagePercent": 31}})
     status, body = _fetch_info(base, daemon, p.id)
     assert (status, body["ok"], body["status"]) == (200, True, 200)
     assert body["profile"]["plan"] == "SuperGrok Lite" and body["profile"]["usage_5h_percent"] == 31.0
@@ -424,10 +439,10 @@ def test_the_tier_is_found_under_any_plausible_spelling_or_wrapper(body, plan):
 
 
 @pytest.mark.parametrize("body", [
-    {"data": {"credits": {"used": 30, "limit": 120}}},
-    {"result": {"used": 30, "limit": 120}},
-    {"credits": {"limit": 120, "balance": 90}},
-    {"data": {"usedPercent": 25}},
+    {"config": {"creditUsagePercent": 25}},
+    {"data": {"config": {"creditUsagePercent": 25}}},
+    {"result": {"creditUsagePercent": 25}},
+    {"credits": {"creditUsagePercent": 25}},
 ])
 def test_credits_nested_under_a_wrapper_still_give_a_percent(body):
     assert grok_observation.parse_billing(body).percent == 25.0

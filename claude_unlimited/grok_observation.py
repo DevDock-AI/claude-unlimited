@@ -124,10 +124,12 @@ def _norm(key) -> str:
     return re.sub(r"[^a-z0-9]", "", str(key).lower())
 
 
-_PERCENT_KEYS = ("creditusagepercent", "usedpercent", "percentused", "usagepercent", "usedpercentage", "percentageused", "usagepercentage")
-_USED_KEYS = ("used", "usage", "creditsused", "usedcredits", "consumed", "creditused")
-_LIMIT_KEYS = ("limit", "allowance", "creditslimit", "creditlimit", "totalcredits", "quota", "includedcredits", "cap")
-_REMAINING_KEYS = ("remaining", "creditsremaining", "remainingcredits", "creditremaining", "balance", "creditbalance")
+# The one field a real login reported for the allowance: creditUsagePercent,
+# inside the `config` wrapper. Nothing else is read as a percentage. Guessing
+# from generic used/limit pairs is how a single product's figures inside
+# `productUsage` would be taken for the whole allowance and park a healthy
+# account, so those keys are gone rather than merely deprioritised.
+_PERCENT_KEYS = ("creditusagepercent",)
 
 
 _CREDIT_OBJECT_WORDS = ("credit", "usage", "quota", "balance", "currentperiod", "period")
@@ -194,19 +196,14 @@ def _flatten(body, depth: int = 0, out: Optional[dict] = None) -> dict:
 
 
 def _derive_percent(fields: dict) -> Optional[float]:
+    """The observed allowance figure, clamped. None when the response does not
+    carry one, which is the honest answer: the account then shows no
+    percentage rather than a number assembled out of unrelated fields."""
     for key in _PERCENT_KEYS:
-        if key in fields:
-            value = fields[key]
+        value = fields.get(key)
+        if value is not None:
             return max(0.0, min(100.0, value))
-    pick = lambda keys: next((fields[k] for k in keys if k in fields), None)   # noqa: E731
-    used, limit, remaining = pick(_USED_KEYS), pick(_LIMIT_KEYS), pick(_REMAINING_KEYS)
-    if limit is None and used is not None and remaining is not None:
-        limit = used + remaining
-    if used is None and limit is not None and remaining is not None:
-        used = limit - remaining
-    if used is None or limit is None or limit <= 0:
-        return None
-    return max(0.0, min(100.0, used / limit * 100.0))
+    return None
 
 
 def parse_billing(body) -> Optional[Billing]:
