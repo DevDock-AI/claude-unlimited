@@ -323,6 +323,16 @@ allowance takes the account out of rotation until it renews.
 environment only. Pooling and serving a subscription this way is your own responsibility with
 xAI's terms; see `docs/adr/0011-grok-subscription-backend.md` for what is verified and what is not.
 
+### What xAI sees, and the risk you are taking
+
+Grok accounts are served over xAI's private Grok CLI backend, and requests are identified as the
+`grok` CLI: the CLI's own `User-Agent`, its client-version header, and conversation and session
+ids in its header names. The traffic is Claude Code's, not the Grok CLI's.
+
+xAI has not said whether this is allowed. It may go against their terms, and an account used
+this way could be limited or restricted. That risk is yours, on your own account. The same
+warning is shown when you run `add-grok-account`, in the Dashboard's Grok pane, and in Help.
+
 ### Purchased credits
 
 A ChatGPT account can hold purchased credits on top of its plan. Claude Unlimited reads the
