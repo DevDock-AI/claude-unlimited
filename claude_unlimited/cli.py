@@ -2166,6 +2166,13 @@ def add_grok_account(device_auth: bool = False) -> int:
 def _add_grok_account_in(home: Path, device_auth: bool) -> int:
     from . import grok_backend, openai_credential
 
+    print("Before you sign in, read this:")
+    print("")
+    print("  Requests served by a Grok account are Claude Code traffic, sent to xAI's Grok CLI")
+    print("  backend and identified as the grok CLI. xAI has not said whether that is allowed,")
+    print("  and it may go against their terms. The account you add could be limited or")
+    print("  restricted because of it. Add it only if you are comfortable with that risk.")
+    print("")
     print("Signing in to the Grok account you want to add — this uses an isolated GROK_HOME, so it")
     print("will NOT affect the `grok` login in ~/.grok.\n")
     login_proc = _run_tool(["grok", "login", "--device-auth" if device_auth else "--oauth"],

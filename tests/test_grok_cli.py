@@ -501,3 +501,26 @@ def test_the_grok_path_needs_the_local_credential_and_never_reaches_the_claude_p
 def test_the_codex_route_still_says_codex(running_proxy_server):
     status, body = _codex_post(running_proxy_server, "/codex/v1/responses", "wrong")
     assert status == 401 and "claude-unlimited codex" in json.loads(body)["error"]["message"]
+
+
+def test_add_grok_account_warns_about_the_identity_before_it_signs_in(monkeypatch, tmp_path, capsys):
+    """The disclosure is a condition of shipping this, so it is pinned: the
+    warning names the impersonation, the terms risk and the account risk, and
+    it is printed before `grok login` runs."""
+    from claude_unlimited import cli as cli_module
+
+    order = []
+
+    def fake_run_tool(argv, env=None):
+        order.append(("login", argv))
+        class _Done:
+            returncode = 1        # stop after the warning; nothing else runs
+        return _Done()
+
+    monkeypatch.setattr(cli_module, "_run_tool", fake_run_tool)
+    assert cli_module._add_grok_account_in(tmp_path / "home", False) == 1
+    out = " ".join(capsys.readouterr().out.split())      # the warning is line-wrapped
+    assert "identified as the grok CLI" in out
+    assert "may go against their terms" in out
+    assert "limited or restricted" in out
+    assert order and order[0][1][:2] == ["grok", "login"]

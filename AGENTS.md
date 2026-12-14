@@ -62,9 +62,10 @@ To stop it starting on login: `claude-unlimited uninstall`.
 
 **Adding a subscription account requires a real human at a browser.**
 
-`claude-unlimited add-account` and `add-codex-account` open a browser and run
-an OAuth login against Anthropic or OpenAI. That means entering someone's
-credentials into a real login page.
+`claude-unlimited add-account`, `add-codex-account` and `add-grok-account` open
+a browser (or a device-code page) and run an OAuth login against Anthropic,
+OpenAI or xAI. That means entering someone's credentials into a real login
+page.
 
 **Do not attempt this on the user's behalf.** Do not type their password, do
 not complete a login form, do not handle a one-time code. Run the command only
@@ -147,7 +148,10 @@ injected, so the suite runs offline and cannot spend someone's quota.
   active, a read of each subscription account's usage from the provider's
   read-only usage endpoint every 5–10 minutes (`keep_usage_fresh`, paused after
   30 minutes idle, never sends a message); and, riding that same usage tick,
-  a read-only account-profile lookup for a Claude (OAuth) account whose plan is
+  a read of a Grok account's `/v1/billing` (the same tick, the same limits:
+  only while the user is active, backed off, never for a disabled or
+  auth-invalid account) and a token refresh against `auth.x.ai` when a stored
+  Grok token is near expiry; and a read-only account-profile lookup for a Claude (OAuth) account whose plan is
   still unknown, at most once per 24 hours per account (the attempt time is
   stored, so a failure waits too), only while the user is active, never for
   disabled or auth-invalid accounts, and never for Codex or API-key accounts. It
