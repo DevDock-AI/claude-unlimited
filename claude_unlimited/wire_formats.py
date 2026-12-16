@@ -24,12 +24,14 @@ from __future__ import annotations
 
 from typing import Callable, Iterator, Optional, Protocol
 
+from .gemini_translate import GeminiResponseTranslator, anthropic_request_to_gemini
 from .openai_models import OpenAIModelTarget
 from .openai_translate import ResponseTranslator, anthropic_request_to_openai
 
 ANTHROPIC_MESSAGES = "anthropic_messages"
 OPENAI_RESPONSES = "openai_responses"
 OPENAI_CHAT_COMPLETIONS = "openai_chat_completions"
+GEMINI_GENERATE_CONTENT = "gemini_generate_content"
 
 
 class ResponseStream(Protocol):
@@ -62,6 +64,12 @@ class WireFormat:
         # substituting a Codex model for one of those would be nonsense.
         self.uses_model_ladder = uses_model_ladder
 
+    def endpoint_for_model(self, model: str) -> str:
+        """Return the endpoint path (and optional query string) for `model`."""
+        if "{model}" in self.endpoint_path:
+            return self.endpoint_path.format(model=model)
+        return self.endpoint_path
+
 
 FORMATS: dict[str, WireFormat] = {
     OPENAI_RESPONSES: WireFormat(
@@ -69,6 +77,13 @@ FORMATS: dict[str, WireFormat] = {
         endpoint_path="/responses",
         to_provider=anthropic_request_to_openai,
         response_stream=ResponseTranslator,
+        uses_model_ladder=True,
+    ),
+    GEMINI_GENERATE_CONTENT: WireFormat(
+        name=GEMINI_GENERATE_CONTENT,
+        endpoint_path="/models/{model}:streamGenerateContent?alt=sse",
+        to_provider=anthropic_request_to_gemini,
+        response_stream=GeminiResponseTranslator,
         uses_model_ladder=True,
     ),
 }

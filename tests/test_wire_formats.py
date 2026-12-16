@@ -51,8 +51,14 @@ def test_response_streams_are_per_response_not_shared():
 
 
 def test_only_codex_served_formats_walk_the_model_ladder():
-    # The ladder describes the Codex lineup. Applying it to a local server,
-    # which serves arbitrary model names, would substitute nonsense.
+    # Only curated provider backends (Responses API and Gemini) walk a model
+    # fallback ladder; local/arbitrary servers must not.
     for name, fmt in wf.FORMATS.items():
         if fmt.uses_model_ladder:
-            assert name == wf.OPENAI_RESPONSES
+            assert name in (wf.OPENAI_RESPONSES, wf.GEMINI_GENERATE_CONTENT)
+
+
+def test_gemini_wire_format_endpoint_for_model():
+    fmt = wf.get(wf.GEMINI_GENERATE_CONTENT)
+    assert fmt.endpoint_for_model("gemini-4-neon") == "/models/gemini-4-neon:streamGenerateContent?alt=sse"
+    assert wf.get(wf.OPENAI_RESPONSES).endpoint_for_model("gpt-5") == "/responses"

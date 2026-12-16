@@ -385,6 +385,9 @@
   "help.exhausted.sub": "What your client is told, and what gets logged",
   "help.exhausted.body": "When every enabled account has used up its window, requests are answered with 503 and the message \"Claude Unlimited — all profiles are out of capacity\", along with the time the first window reopens and a Retry-After header for clients that honour one. It is said once per outage — a single Activity line and a single notification, however many requests are rejected meanwhile — and Activity records \"Capacity is back\" when an account can serve again.",
   "help.exhausted.difference": "A pool whose accounts are all disabled or need re-authentication reports \"No eligible Profile is available\" instead: that is a configuration problem, not a quota one, and the two are never reported as the same thing.",
+  "help.gemini.title": "Gemini (Google AI Studio)",
+  "help.gemini.sub": "A Google API key in the pool, next to your Claude accounts",
+  "help.gemini.body": "Add one in Add profile → Gemini with a Google AI Studio API key: no browser login, no subscription. A Gemini Profile routes your Claude models through Gemini models, so it takes part in rotation and in session distribution like any other account, and each Profile can pin its own base URL, model and reasoning effort. Settings → Gemini model mapping is where the Claude → Gemini table lives, with a row per Claude model. Usage is read from the tokens Google reports on each reply, and the context window of each Gemini model is budgeted the same way a Codex window is, so a turn that would overflow it stays on an account that can hold it.",
   "help.more.title": "Where everything else happens",
   "help.more.body": "Adding and removing Profiles, thresholds, priority, budget caps, Export/Import, and notifications are all managed right here in the Dashboard — not on the command line. The commands above are only for the daemon's own lifecycle.",
   "profile.tokens_used": "Tokens used",
@@ -718,5 +721,17 @@
   "profiles.long_lived_tag": "Long-lived token · expires {date}",
   "profiles.long_lived_expired": "Long-lived token expired",
   "profiles.long_lived_tooltip": "Added from claude setup-token. It cannot be refreshed: paste a new token before it expires.",
-  "help.cmd.add_account_token": "No browser on that machine? Run claude setup-token there instead and paste the token in Add profile → Claude subscription → Paste a long-lived token, with the Account UUID from ~/.claude.json. It lasts about a year and cannot be renewed automatically; the card shows when it expires."
+  "help.cmd.add_account_token": "No browser on that machine? Run claude setup-token there instead and paste the token in Add profile → Claude subscription → Paste a long-lived token, with the Account UUID from ~/.claude.json. It lasts about a year and cannot be renewed automatically; the card shows when it expires.",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Route through Gemini models via a Google AI Studio API key",
+  "modal.add_profile.gemini_base_url_label": "Base URL (blank = generativelanguage.googleapis.com; https:// only)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Gemini API key",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Currently mapped from whichever Claude model is requested — see Gemini model mapping in Settings",
+  "profiles.kind_gemini_api": "Gemini API",
+  "profiles.kind_gemini_badge": "Gemini API",
+  "settings.gemini_parity.col_model": "Gemini model",
+  "settings.gemini_parity.col_effort": "Gemini effort",
+  "settings.gemini_parity.cost_note": "Higher tiers and higher thinking effort increase Gemini token usage."
 }

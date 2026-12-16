@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
-from . import activity, codex_cli, eco, refresh_backoff, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, usage_history, usage_probe, usage_tracking
+from . import activity, codex_cli, eco, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, usage_history, usage_probe, usage_tracking
 from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
@@ -109,6 +109,21 @@ def _client_label(headers: dict) -> str:
     if not ua:
         return "unknown"
     return ua[:60]
+
+
+def _bills_per_token(profile: Profile) -> bool:
+    """Whether this Profile is charged per token rather than by subscription,
+    so a token_threshold budget applies.
+
+    Kind "api" always is. A registry kind is per-token when it authenticates
+    with an API key rather than the kind's own subscription login (a Gemini
+    key, a Grok key); those used to fall through every budget check. A Claude
+    OAuth Profile never is, whatever auth_mode a leftover field carries."""
+    if profile.kind in ("api", "oauth"):
+        return profile.kind == "api"
+    if responses_backend.for_kind(profile.kind) is not None:
+        return getattr(profile, "auth_mode", None) == "api_key"
+    return getattr(profile, "auth_mode", None) == "api_key"
 
 
 def _filter_openai_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -622,7 +637,7 @@ def _request_guard(body: bytes, parsed: Optional[dict], pool: Pool) -> Optional[
     today's behaviour — rather than blocking Anthropic traffic."""
     if len(body) < gpt_windows.CERTAINLY_FITS_BYTES:
         return None
-    codex = [p for p in pool.profiles if p.kind == "codex" and p.enabled]
+    codex = [p for p in pool.profiles if p.enabled and responses_backend.for_profile(p) is not None]
     if not codex:
         return None
     try:
@@ -630,22 +645,25 @@ def _request_guard(body: bytes, parsed: Optional[dict], pool: Pool) -> Optional[
             parsed = _parsed_request(body)
         estimate = gpt_windows.estimate_input_tokens(body, parsed)
         requested = _requested_model(parsed)
-        try:
-            rows = openai_models.normalize_parity(getattr(pool.settings, "model_parity", None))
-        except Exception:
-            rows = None
+        parity_rows: dict = {}   # backend kind -> its normalized parity list (None if broken)
         windows: dict = {}
         over = set()
         for profile in codex:
+            backend = responses_backend.for_profile(profile)
+            if backend.kind not in parity_rows:
+                try:
+                    parity_rows[backend.kind] = backend.normalize_parity(responses_backend.parity_for(backend, pool.settings))
+                except Exception:
+                    parity_rows[backend.kind] = None
             try:
-                target = openai_models.map_model(
+                target = backend.map_model(
                     requested, override_model=profile.codex_model,
-                    override_reasoning_effort=profile.codex_reasoning_effort, parity=rows)
+                    override_reasoning_effort=profile.codex_reasoning_effort, parity=parity_rows[backend.kind])
                 model = target.model
             except Exception:
                 model = profile.codex_model  # unknown → assumed at the floor
-            info = gpt_windows.window_for(model, getattr(profile, "auth_mode", None),
-                                          getattr(profile, "base_url", None))
+            info = backend.window_for(model, getattr(profile, "auth_mode", None),
+                                      getattr(profile, "base_url", None))
             windows[profile.id] = info
             if estimate > info.budget:
                 over.add(profile.id)
@@ -955,11 +973,11 @@ class Gateway:
         # built an object per stored event made both scale with the size of
         # the user's whole history.
         tokens_by_profile = None
-        if any(p.kind == "api" and p.token_threshold for p in pool.profiles):
+        if any(_bills_per_token(p) and p.token_threshold for p in pool.profiles):
             tokens_by_profile = usage_history.totals_by_profile()
 
         def _over_token_budget(p: Profile) -> bool:
-            if p.kind != "api" or not p.token_threshold or tokens_by_profile is None:
+            if not _bills_per_token(p) or not p.token_threshold or tokens_by_profile is None:
                 return False
             return tokens_by_profile.get(p.id, {}).get("tokens", 0) >= p.token_threshold
 
@@ -1046,7 +1064,8 @@ class Gateway:
                     # credential behind it is now valid.
                     new_state = ProfileState.ELIGIBLE
                     self._queue_recovered_usage_read(p.id)
-                elif (rt.state == ProfileState.DRAINING and p.kind in ("oauth", "codex")
+                elif (rt.state == ProfileState.DRAINING
+                        and (p.kind == "oauth" or responses_backend.for_kind(p.kind) is not None)
                         and rt.last_usage_percent is not None and rt.last_usage_percent < p.switch_threshold):
                     # Raising switch_threshold can put a DRAINING Profile
                     # back under its own threshold without any new request
@@ -1055,7 +1074,7 @@ class Gateway:
                     # here, instead of leaving it stuck until the next
                     # real request notices.
                     new_state = ProfileState.ELIGIBLE
-                elif (rt.state == ProfileState.EXHAUSTED and p.kind == "api"
+                elif (rt.state == ProfileState.EXHAUSTED and _bills_per_token(p)
                         and p.token_threshold and not _over_token_budget(p)):
                     # Same idea for a token-budget-triggered EXHAUSTED —
                     # raising token_threshold above the current lifetime
@@ -1076,7 +1095,7 @@ class Gateway:
                     # the one the user just bought credits for.
                     new_state = ProfileState.ELIGIBLE
                 elif (new_state == ProfileState.ELIGIBLE and not may_spend_credits
-                        and p.kind == "codex" and rt.last_usage_percent is not None
+                        and responses_backend.for_kind(p.kind) is not None and rt.last_usage_percent is not None
                         and rt.last_usage_percent >= p.switch_threshold):
                     # And turning it back off must stop the spending now, for
                     # the same reason — a Profile only ELIGIBLE because credits
@@ -1349,7 +1368,11 @@ class Gateway:
             # else falls through and relays upstream exactly as before, so
             # a Claude Profile keeps serving Anthropic's own live list.
             if method == "GET" and path.startswith("/v1/models"):
-                listing = connectors.models_listing(profile.kind, pool.settings.model_parity)
+                models_backend = responses_backend.for_profile(profile)
+                listing = connectors.models_listing(
+                    profile.kind,
+                    (responses_backend.parity_for(models_backend, pool.settings)
+                     if models_backend is not None else pool.settings.model_parity))
                 if listing is not None:
                     return self._models_listing_response(profile, path, listing)
 
@@ -1405,7 +1428,7 @@ class Gateway:
                 return GatewayResult(status=REQUEST_TOO_LARGE_STATUS, headers={}, body_chunks=None,
                                       profile_id=None, error="request_too_large")
 
-            if profile.kind == "codex":
+            if responses_backend.for_profile(profile) is not None:
                 result = self._handle_codex(profile, credential, method, path, headers, eco_body, now,
                                              forced_profile_id, previous_profile_id, pool,
                                              branch_routed=branch_routed, eco_stats=eco_stats,
@@ -1830,10 +1853,11 @@ class Gateway:
         Deliberately delegates to openai_bridge.refresh_now() rather than
         calling openai_login itself, so this path and the per-request path
         share one backoff clock — see that function's docstring."""
-        if p.kind != "codex" or rt.state == ProfileState.DISABLED:
+        backend = responses_backend.for_profile(p)
+        if backend is None or rt.state == ProfileState.DISABLED:
             return None
-        if p.auth_mode != "chatgpt_subscription":
-            return None  # a raw OpenAI API key has no refresh token to try
+        if p.auth_mode != backend.subscription_auth_mode:
+            return None  # a raw API key has no refresh token to try
         if not openai_bridge.refresh_attempt_due(p.id):
             return None  # before the keychain read, same reasoning as above
         try:
@@ -1850,7 +1874,7 @@ class Gateway:
             return None
         try:
             refreshed = openai_bridge.refresh_now(
-                p.id, cred, profile_name=p.name,
+                p.id, cred, profile_name=p.name, kind=p.kind,
                 cooldown=self._REAUTH_RECOVERY_COOLDOWN_SECONDS if was_auth_invalid else None)
         except Exception:
             refreshed = None
@@ -1898,10 +1922,12 @@ class Gateway:
             self._in_flight.add(profile.id)
             self._in_flight_since.setdefault(profile.id, time.monotonic())
 
+        backend = responses_backend.for_profile(profile)
+        provider = backend.provider
         try:
             branch = project_attribution.branch_key(headers, body)
             result = openai_bridge.run(profile, credential, body,
-                                        parity=pool.settings.model_parity,
+                                        parity=responses_backend.parity_for(backend, pool.settings),
                                         context=openai_bridge.ConversationContext(
                                             claude_session_id=branch[0] if branch else None,
                                             agent_id=(branch[1] if branch and branch[1] != project_attribution.MAIN_BRANCH
@@ -1912,11 +1938,11 @@ class Gateway:
                 self._mark_profile_idle(profile.id)
                 self._observe_network_failure(profile.id, now)
             if forced_profile_id is not None:
-                activity.record("error", f"{profile.name} — could not reach OpenAI",
+                activity.record("error", f"{profile.name} — could not reach {provider}",
                                  meta=f"pinned profile, not rotating ({exc})")
                 return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                                       error="upstream_unreachable")
-            activity.record("error", f"{profile.name} — could not reach OpenAI",
+            activity.record("error", f"{profile.name} — could not reach {provider}",
                              meta=f"network error, rotating to next eligible profile ({exc})")
             return None
         except BaseException:
@@ -1928,7 +1954,16 @@ class Gateway:
             raise
 
         codex_headers = _filter_openai_headers(result.headers)
-        observation = openai_observation.classify(result.status, codex_headers, now)
+        # The classifier needs the body to tell an invalid key from an
+        # unsupported region (Gemini says so only there), so an error body is
+        # read once and handed back to the client unchanged.
+        error_text = None
+        if result.status >= 400:
+            raw_error = b"".join(result.body_chunks)
+            error_text = raw_error.decode("utf-8", errors="replace")
+            result = openai_bridge.OpenAIBridgeResult(
+                status=result.status, headers=result.headers, body_chunks=iter([raw_error]))
+        observation = backend.classify(result.status, codex_headers, now, error_text=error_text)
         # Credits ride along on both 200s and 429s and never decide a state on
         # their own, so they are recorded before the observation is folded in:
         # the QuotaExhausted branch in router._apply reads credits_has to
@@ -2410,7 +2445,7 @@ class Gateway:
             payload = _json.dumps({"input_tokens": estimate}).encode("utf-8")
             return GatewayResult(status=200, headers={"content-type": "application/json"},
                                   body_chunks=iter([payload]), profile_id=profile.id)
-        payload = b'{"type":"error","error":{"type":"not_found_error","message":"Not supported for a codex Profile."}}'
+        payload = b'{"type":"error","error":{"type":"not_found_error","message":"Not supported for a ' + profile.kind.encode() + b' Profile."}}'
         return GatewayResult(status=404, headers={"content-type": "application/json"},
                               body_chunks=iter([payload]), profile_id=profile.id)
 
@@ -2431,8 +2466,8 @@ class Gateway:
         exactly like a first run."""
         if not persisted:
             return
-        if kind == "codex":
-            # A Codex Profile's clock lives in openai_bridge, not here; same
+        if responses_backend.for_kind(kind) is not None:
+            # A Responses-API Profile's clock lives in openai_bridge, not here; same
             # fields, same wall-clock conversion, restored into that module.
             rl = persisted.get("refresh_rate_limited_streak")
             fl = persisted.get("refresh_failure_streak")
@@ -3581,7 +3616,7 @@ class Gateway:
             try:
                 if p.kind == "oauth":
                     recovered = self._maybe_check_oauth_credential(p, rt)
-                elif p.kind == "codex":
+                elif responses_backend.for_kind(p.kind) is not None:
                     recovered = self._maybe_check_codex_credential(p, rt)
             except Exception:
                 recovered = None   # a credential check must never break a poll

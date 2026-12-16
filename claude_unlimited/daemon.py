@@ -51,6 +51,7 @@ from . import connection_test
 from . import context_window
 from . import daemon_installer
 from . import export_import
+from . import gemini_models
 from . import hud
 from . import i18n
 from . import model_catalogue
@@ -58,6 +59,7 @@ from . import notifications
 from . import openai_models
 from . import openai_observation
 from . import placeholder_token
+from . import responses_backend
 from . import pricing
 from . import profiles as profile_repo
 from . import project_attribution
@@ -257,7 +259,7 @@ def _window_label_for_display(p, runtime, label_attr: str, resets_attr: str):
     if runtime is None:
         return None
     recorded = getattr(runtime, label_attr, None)
-    if recorded or p.kind != "codex":
+    if recorded or responses_backend.for_profile(p) is None:
         return recorded
     return openai_observation.label_from_reset_distance(
         getattr(runtime, resets_attr, None), datetime.now(timezone.utc))
@@ -309,7 +311,8 @@ def _context_1m_preview(pool) -> dict:
     if codex:
         entries = []
         for p in codex:
-            summary = openai_models.codex_profile_windows(p, pool.settings.model_parity)
+            backend = responses_backend.for_profile(p)
+            summary = backend.profile_windows(p, responses_backend.parity_for(backend, pool.settings))
             entries.append({"id": p.id, "name": p.name, **summary})
         preview["guard"] = {"profiles": entries, "assumed": any(e["assumed"] for e in entries)}
     return preview
@@ -808,6 +811,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # not offer — the "a new model shipped, decide what it costs
                 # you" signal the Dashboard raises a banner for.
                 "unmapped": openai_models.unmapped_claude_models(load_pool().settings.model_parity),
+            })
+            return
+
+        if path == "/api/gemini/model-map":
+            # The saved rows (the defaults when unset), what a Reset would
+            # restore, and the dropdown contents, so the page never carries its
+            # own copy.
+            self._send_json(200, {
+                "mapping": gemini_models.automatic_mapping(load_pool().settings.gemini_model_parity),
+                "selectable_models": gemini_models.selectable_models(),
+                "claude_selectable_models": openai_models.selectable_claude_models(),
+                "reasoning_efforts": list(gemini_models.EFFORTS),
+                "defaults": gemini_models.default_parity_rows(),
             })
             return
 
@@ -1761,7 +1777,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 s = update_settings(**body)
-                if "model_parity" in body:
+                if "model_parity" in body or "gemini_model_parity" in body:
                     from . import openai_bridge
                     openai_bridge.forget_model_substitutions()
                 self._send_json(200, {"settings": asdict(s)})
@@ -1960,8 +1976,9 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
 
     now = datetime.now(timezone.utc)
     try:
-        if profile.kind == "codex":
-            observation = openai_observation.classify(status, _filter_openai_headers(headers), now)
+        backend = responses_backend.for_profile(profile)
+        if backend is not None:
+            observation = backend.classify(status, _filter_openai_headers(headers), now)
             # The plan a codex credential's JWT claims can disagree with what
             # the backend reports; the header is the authority.
             plan = {k.lower(): v for k, v in headers.items()}.get("x-codex-plan-type")
