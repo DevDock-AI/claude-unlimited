@@ -298,3 +298,32 @@ def test_model_substitution_stays_on_the_host_that_rejected_it(monkeypatch, kind
     models = [json.loads(c.requests[0]["body"])["model"] for c in conns]
     assert models[1] != "shared-model"
     assert models == ["shared-model", models[1], "shared-model", models[1]]
+
+
+def test_grok_omits_tool_choice_when_request_has_no_tools_without_changing_codex(monkeypatch):
+    no_tools = json.dumps({
+        "model": "claude-haiku-5-5",
+        "max_tokens": 32,
+        "messages": [{"role": "user", "content": "ping"}],
+    }).encode()
+    with_tools = json.dumps({
+        "model": "claude-haiku-5-5",
+        "max_tokens": 32,
+        "tools": [{"name": "echo", "description": "Echo", "input_schema": {"type": "object"}}],
+        "messages": [{"role": "user", "content": "ping"}],
+    }).encode()
+    grok = _profile()
+    codex = _profile(kind="codex", auth_mode="chatgpt_subscription")
+    conns = _install_fake_connections(monkeypatch, [_turn("1"), _turn("2"), _turn("3")])
+
+    list(run(grok, _cred(), no_tools).body_chunks)
+    list(run(grok, _cred(), with_tools).body_chunks)
+    list(run(codex, _cred(), no_tools).body_chunks)
+
+    sent_grok_no_tools = json.loads(conns[0].requests[0]["body"])
+    sent_grok_with_tools = json.loads(conns[1].requests[0]["body"])
+    sent_codex_no_tools = json.loads(conns[2].requests[0]["body"])
+
+    assert "tool_choice" not in sent_grok_no_tools
+    assert sent_grok_with_tools["tool_choice"] == "auto"
+    assert sent_codex_no_tools["tool_choice"] == "auto"

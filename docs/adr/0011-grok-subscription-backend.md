@@ -33,8 +33,8 @@ daemon and CLI. A second Responses kind would have meant finding every one.
   `grok_model_parity`, overridable per Profile, unknown models mapped by family.
 - **Quota** is one weekly window. A billing read (`GET /billing?format=credits`,
   the same read-only, user-present, backed-off probe as the other providers)
-  gives the tier and period end. The percent is derived from whatever used,
-  limit, remaining or percent fields exist, and is absent when none do.
+  gives the period end (`billingPeriodEnd`) and percent (`config.creditUsagePercent`,
+  the only percent field read; absent when missing).
   `usage_limit_reached` / `usage_pool_exhausted` park the account until the
   period end (one hour when unknown); `concurrency_limit` / `global_rate_limit`
   are short cooldowns. A full window is unroutable until it resets.
@@ -48,17 +48,12 @@ daemon and CLI. A second Responses kind would have meant finding every one.
 
 ## Unverified assumptions
 
-Found by reading the CLI and its cache, not by a published contract:
+Remaining items found by reading the CLI and its cache, not yet confirmed by a
+published contract or a live failure:
 
-- The refresh request: form-encoded `grant_type`, `refresh_token`, `client_id`
-  to `https://auth.x.ai/oauth2/token`; a JSON answer with `access_token` and an
-  optional rotated `refresh_token`.
-- The `x-grok-*` headers beyond conv-id and session-id (agent-id, turn-idx,
-  client-version values), and that the backend accepts them from this client.
-- The billing usage fields. Only `subscriptionTier` and `currentPeriod` are
-  known, so the percent logic is a guess that fails safe to "no percent".
-- The error body shape the CLI acts on for a spent pool (modelled on Codex's),
-  and the upstream path set and methods the CLI calls.
+- The error body shape the CLI acts on for a spent pool (`usage_limit_reached`
+  / `usage_pool_exhausted`, modelled on Codex's), and the upstream path set and
+  methods for the CLI relay.
 - Whether `GROK_AUTH_PROVIDER_COMMAND` runs through a shell; the install pointer
   printed when `grok` is missing.
 - The request size cap (Codex's 50 MB is reused) and the 256K windows.
@@ -68,19 +63,30 @@ never a wrong one.
 
 ## Live run
 
-None of it has been run against a real xAI account. The three things a live
-account would prove are all outstanding, because no such account was available
-while this was written:
+Verified against a real SuperGrok Lite account on 2026-12-16:
 
-- **Token refresh** against `https://auth.x.ai/oauth2/token`, including a
-  rotated refresh token.
-- **One full turn** through `/responses` with the `x-grok-*` headers, end to
-  end, with the model map in place.
+- **Login & billing read:** `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
+  returned HTTP 200 with `{config: {currentPeriod, creditUsagePercent, productUsage, billingPeriodStart, billingPeriodEnd, ...}}`, parsed cleanly into the weekly usage headers (98.0% used, 10080-minute window, period reset timestamp).
+- **Token refresh:** form-encoded `grant_type=refresh_token` against
+  `https://auth.x.ai/oauth2/token` with the login's `client_id` refreshed an
+  expired access token, returned a rotated `refresh_token` and new `expires_at`,
+  and persisted the rotated pair in the secret store.
+- **Full turn & connection probe:** `POST https://cli-chat-proxy.grok.com/v1/responses`
+  with the `x-grok-*` headers and `grok_models` parity (`claude-haiku-5-5` →
+  `grok-4.7-build-fast`, effort `low`) returned HTTP 200 SSE that translated
+  into Anthropic SSE (`message_start`, `content_block_*`, `message_delta` with
+  `end_turn` and input/output/cache-read/reasoning token usage, `message_stop`)
+  both with tools and without tools, and `connection_test` returned `ok: True`
+  (HTTP 200). The live run caught one wire difference: xAI rejects `tool_choice`
+  with HTTP 400 (`invalid-argument`) when no `tools` are supplied, so
+  `openai_bridge.run` now drops `tool_choice` on tool-less Grok requests while
+  leaving Codex unchanged.
+
+Still **not** exercised against a live account:
+
 - **A spent-account error**, the body that parks an account until its period
-  ends. This one may not be reachable on demand even with an account.
-
-Each is covered by tests against recorded and hand-built shapes, not by a live
-call, so treat the wire details above as unconfirmed until someone runs it.
+  ends (the test account was at 98% weekly credits, not 100% exhausted, so that
+  error path remains covered only by unit tests against modelled shapes).
 
 ## Terms
 
@@ -94,5 +100,6 @@ the terms, which is why it is off by default.
 - A change to a Responses kind is checked against both. The CLI relay is a
   second copy of the Codex one (kept apart so Codex's tests and wire rules are
   untouched); folding both under one spec is the obvious follow-up.
-- Every Grok behaviour above was exercised only against fakes; nothing here
-  has run against a live xAI account. See Live run.
+- Login, billing read, OIDC token refresh (with refresh-token rotation), and
+  full streaming `/v1/responses` turns have been verified against a live xAI
+  account; the spent-account error shape remains unconfirmed live (see Live run).
