@@ -66,6 +66,22 @@ Found by reading the CLI and its cache, not by a published contract:
 All of it fails soft: an unreadable answer is an error or an absent number,
 never a wrong one.
 
+## Live run
+
+None of it has been run against a real xAI account. The three things a live
+account would prove are all outstanding, because no such account was available
+while this was written:
+
+- **Token refresh** against `https://auth.x.ai/oauth2/token`, including a
+  rotated refresh token.
+- **One full turn** through `/responses` with the `x-grok-*` headers, end to
+  end, with the model map in place.
+- **A spent-account error**, the body that parks an account until its period
+  ends. This one may not be reachable on demand even with an account.
+
+Each is covered by tests against recorded and hand-built shapes, not by a live
+call, so treat the wire details above as unconfirmed until someone runs it.
+
 ## Terms
 
 Pooling a subscription and serving it through a third-party proxy is the
@@ -79,4 +95,4 @@ the terms, which is why it is off by default.
   second copy of the Codex one (kept apart so Codex's tests and wire rules are
   untouched); folding both under one spec is the obvious follow-up.
 - Every Grok behaviour above was exercised only against fakes; nothing here
-  has run against a live xAI account.
+  has run against a live xAI account. See Live run.
