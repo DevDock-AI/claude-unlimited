@@ -1319,7 +1319,7 @@ function planBadge(p) {
   if (p.kind === 'grok') {
     // p.plan is xAI's own tier name ("SuperGrok Lite"), shown as reported; an
     // api_key Profile has no subscription tier.
-    const grokLabel = p.auth_mode === 'api_key' ? t('profiles.kind_codex_api_key_badge') : (p.plan || t('profiles.kind_grok_badge'));
+    const grokLabel = p.auth_mode === 'api_key' ? t('profiles.kind_grok_api_key_badge') : (p.plan || t('profiles.kind_grok_badge'));
     return `<span class="plan-badge grok">${GROK_ICON}<span>${esc(grokLabel)}</span></span>`;
   }
   if (p.kind === 'codex') {
@@ -3667,6 +3667,9 @@ function selectType(type) {
   const codexApiKey = type === 'codex' && _selectedCodexAuthMode === 'api_key';
   document.getElementById('codexAddAccountPane').style.display = codexChatgpt ? '' : 'none';
   // Grok accounts are CLI-created (cu add-grok-account), like Claude's: a pane with the command, no form.
+  // The api_key mode grok_backend already supports (a Profile pointed at api.x.ai) is not offered here yet:
+  // it would need its own credential field and base URL beside this pane, so for now it is left out rather
+  // than half-wired, and every Grok Profile this dashboard can show came from the CLI.
   document.getElementById('grokAddAccountPane').style.display = type === 'grok' ? '' : 'none';
 
   // manualPane (name + credential + advanced settings) covers 'api' and

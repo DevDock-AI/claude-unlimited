@@ -2273,6 +2273,11 @@ _CHATGPT_REAUTH_HINT = (
     "`claude-unlimited add-codex-account` and log into the same ChatGPT account: it refreshes the "
     "existing Profile in place instead of adding a new one."
 )
+_GROK_REAUTH_HINT = (
+    "`reauth` re-authenticates Claude accounts. To re-authenticate a Grok account, run "
+    "`claude-unlimited add-grok-account` and log into the same Grok account: it refreshes the "
+    "existing Profile in place instead of adding a new one."
+)
 
 
 def reauth(port: int) -> int:
@@ -2299,10 +2304,13 @@ def reauth(port: int) -> int:
 
     oauth_profiles = [p for p in pool.profiles if p.kind == "oauth"]
     chatgpt_profiles = [p for p in pool.profiles if p.kind == "codex" and p.auth_mode == "chatgpt_subscription"]
+    grok_profiles = [p for p in pool.profiles if p.kind == "grok" and p.auth_mode == "grok_subscription"]
     if not oauth_profiles:
         if chatgpt_profiles:
             print(_CHATGPT_REAUTH_HINT)
-        else:
+        if grok_profiles:
+            print(_GROK_REAUTH_HINT)
+        if not chatgpt_profiles and not grok_profiles:
             print("No OAuth (subscription) Profiles are configured yet — run `claude-unlimited add-account` first.")
         return 0
 
@@ -2311,9 +2319,14 @@ def reauth(port: int) -> int:
         needs_reauth_ids = {item["id"] for item in live if item.get("state") == "auth_invalid"}
         candidates = [p for p in oauth_profiles if p.id in needs_reauth_ids]
         if not candidates:
+            other_kind = False
             if any(p.id in needs_reauth_ids for p in chatgpt_profiles):
                 print(_CHATGPT_REAUTH_HINT)
-            else:
+                other_kind = True
+            if any(p.id in needs_reauth_ids for p in grok_profiles):
+                print(_GROK_REAUTH_HINT)
+                other_kind = True
+            if not other_kind:
                 print("No OAuth Profile currently needs re-authentication.")
             return 0
     else:
@@ -2425,7 +2438,8 @@ def main(argv=None) -> int:
                          "session and add it as a codex-kind Profile")
     reauth_p = sub.add_parser("reauth", help="re-authenticate a Claude OAuth Profile that needs it "
                                               "(defaults to whichever ones the daemon reports as needing it); "
-                                              "for a ChatGPT/Codex account, run add-codex-account again")
+                                              "for a ChatGPT/Codex or Grok account, run add-codex-account "
+                                              "or add-grok-account again")
     reauth_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     desktop_p = sub.add_parser("desktop", help="configure the Claude desktop app to use the pool, then launch it")
     desktop_p.add_argument("--port", type=int, default=DEFAULT_PORT)
