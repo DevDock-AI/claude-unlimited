@@ -12,6 +12,12 @@ from . import codex_state
 from .openai_models import OpenAIModelTarget
 from .openai_translate import TranslatedUsage
 
+# Documented Gemini 3+ bypass sentinel for functionCall parts whose original
+# thoughtSignature is unavailable (e.g., continuing a tool loop after rotating
+# from Claude/Codex or after a daemon restart).
+# https://ai.google.dev/gemini-api/docs/thought-signatures
+_SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+
 _STRIP_SCHEMA_KEYS = frozenset({
     "$schema",
     "additionalProperties",
@@ -267,6 +273,7 @@ def anthropic_request_to_gemini(
                 if anchors:
                     sig_by_call, fallback_sig = _signature_maps(reasoning_lookup(anchors) or [])
             used_fallback = False
+            seen_tool_use = False
 
             for block in raw_content:
                 if not isinstance(block, dict):
@@ -298,6 +305,9 @@ def anthropic_request_to_gemini(
                     if not sig and fallback_sig and not used_fallback:
                         sig = fallback_sig
                         used_fallback = True
+                    if not sig and not seen_tool_use:
+                        sig = _SKIP_THOUGHT_SIGNATURE
+                    seen_tool_use = True
                     if sig:
                         part["thoughtSignature"] = sig
                     parts.append(part)

@@ -269,3 +269,33 @@ def test_an_unresolvable_ref_is_dropped_rather_than_left_dangling():
     })
     assert "$ref" not in json.dumps(out)
     assert set(out["properties"]) == {"a"}
+
+
+def test_missing_thought_signature_falls_back_to_skip_validator_on_first_call_only():
+    # Continuing a tool loop after rotating from Claude/Codex or after a daemon
+    # restart leaves no stored Gemini thoughtSignature in memory.
+    body = {
+        "messages": [
+            {"role": "user", "content": "check both"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_claude_1", "name": "bash", "input": {"cmd": "ls"}},
+                    {"type": "tool_use", "id": "toolu_claude_2", "name": "bash", "input": {"cmd": "pwd"}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_claude_1", "content": "a.py"},
+                    {"type": "tool_result", "tool_use_id": "toolu_claude_2", "content": "/tmp"},
+                ],
+            },
+        ]
+    }
+    out = gemini_translate.anthropic_request_to_gemini(
+        body, OpenAIModelTarget("gemini-4-neon", "high"), reasoning_lookup=lambda _anchors: []
+    )
+    model_parts = out["contents"][1]["parts"]
+    assert model_parts[0]["thoughtSignature"] == "skip_thought_signature_validator"
+    assert "thoughtSignature" not in model_parts[1]
