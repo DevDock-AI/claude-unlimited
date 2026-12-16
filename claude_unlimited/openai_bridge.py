@@ -568,9 +568,15 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         attempt_target = replace(target, model=model, reasoning_effort=effort)
         lookup = ((lambda anchors, m=model: codex_state.reasoning_for(profile.id, m, anchors))
                   if replay_reasoning else None)
-        payload = json.dumps(fmt.to_provider(
+        provider_body = fmt.to_provider(
             anthropic_body, attempt_target, reasoning_lookup=lookup,
-            prompt_cache_key=ids.prompt_cache_key if ids else None)).encode("utf-8")
+            prompt_cache_key=ids.prompt_cache_key if ids else None)
+        if backend.kind == "grok" and not provider_body.get("tools"):
+            # xAI's /v1/responses rejects tool_choice when no tools are supplied
+            # (400 invalid-argument), which hits tool-less side calls and Test
+            # connection probes. Leave Codex's payload untouched.
+            provider_body.pop("tool_choice", None)
+        payload = json.dumps(provider_body).encode("utf-8")
         headers = backend.build_headers(cred, is_subscription=is_subscription, ids=ids,
                                         turn_state=turn_token, turn_index=turn)
         headers["Content-Length"] = str(len(payload))
