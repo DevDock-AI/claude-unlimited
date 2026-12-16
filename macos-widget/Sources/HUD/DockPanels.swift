@@ -254,6 +254,7 @@ extension DockPalette {
         static let bad    = Color(red: 0.753, green: 0.149, blue: 0.149)   // #C02626
         static let accent = Color(red: 0.039, green: 0.431, blue: 0.588)   // #0A6E96
         static let codex  = Color(red: 0.059, green: 0.478, blue: 0.431)   // #0F7A6E
+        static let grok   = Color(red: 0.227, green: 0.239, blue: 0.271)   // #3A3D45
         static let claude = Color(red: 0.659, green: 0.271, blue: 0.165)   // #A8452A
     }
 
@@ -314,6 +315,7 @@ extension DockPalette {
     func kind(_ kind: String) -> Color {
         switch kind {
         case "codex": return isDark ? Palette.codex : Lit.codex
+        case "grok":  return isDark ? Palette.grok : Lit.grok
         case "api":   return textDim
         default:      return isDark ? Palette.accent : Lit.accent
         }
@@ -326,6 +328,7 @@ extension DockPalette {
         guard !isDark else { return ProviderRegistry.spec(for: kind).color }
         switch kind {
         case "codex": return Lit.codex
+        case "grok":  return Lit.grok
         case "oauth": return Lit.claude
         default:      return Color(white: 0.36)
         }

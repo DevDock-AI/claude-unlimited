@@ -1999,6 +1999,16 @@
           </div>
           <div class="field-sub" data-i18n="help.cmd.add_codex_account">Opens your browser, logs into a ChatGPT/Codex account through an isolated session, and adds it as a Profile routed through GPT models — mirrors add-account exactly. Never affects any account already signed into `codex` on this machine, so it's safe to run again for each additional account.</div>
         </div>
+        <div class="cmd-row">
+          <div class="code-row">
+            <code id="cmd-add-grok-account">cu add-grok-account</code>
+            <div class="copy-btn" data-copy-target="cmd-add-grok-account">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              <span data-i18n="settings.network.copy">Copy</span>
+            </div>
+          </div>
+          <div class="field-sub" data-i18n="help.cmd.add_grok_account">Logs into a Grok (SuperGrok / Grok Build) subscription through an isolated GROK_HOME and adds it as a Profile routed through Grok models. Never affects the `grok` login in ~/.grok on this machine, so it&#39;s safe to run again for each additional account. Run it again for the same account to refresh a Profile that needs re-authenticating.</div>
+        </div>
         <div class="divider"></div>
         <div class="cmd-row">
           <div class="code-row">
@@ -2054,6 +2064,16 @@
           <div class="field-sub" data-i18n="help.cmd.codex">Launches OpenAI's codex CLI served from the pool's ChatGPT-subscription accounts, rotating between them as each reaches its limit. Turn it on first under Settings → Routing → Codex CLI. --profile &lt;name&gt; pins the session to one ChatGPT account; every other argument passes straight through to codex. With more than one enabled ChatGPT account and no --profile, it asks — like code — whether to rotate across them or use one. Your own codex login and ~/.codex are left alone.</div>
         </div>
         <div class="divider"></div>
+        <div class="cmd-row">
+          <div class="code-row">
+            <code id="cmd-grok">cu grok</code>
+            <div class="copy-btn" data-copy-target="cmd-grok">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              <span data-i18n="settings.network.copy">Copy</span>
+            </div>
+          </div>
+          <div class="field-sub" data-i18n="help.cmd.grok">Launches xAI&#39;s own grok CLI served from the pool&#39;s Grok-subscription accounts, rotating between them as each reaches its limit. Turn it on first under Settings → Routing → Grok CLI, and read the note there about xAI&#39;s terms. --profile &lt;name&gt; pins the session to one Grok account; every other argument passes straight through to grok. Your own grok login and ~/.grok are left alone.</div>
+        </div>
         <div class="cmd-row">
           <div class="code-row">
             <code id="cmd-desktop">cu desktop</code>
@@ -2920,7 +2940,7 @@
       <div id="pd_grok_fields" style="display:none">
         <div class="input-row">
           <div class="field-group">
-            <div class="field-label" data-i18n="modal.add_profile.codex_model_label">Model override</div>
+            <div class="field-label" data-i18n="modal.add_profile.grok_model_label">Model override</div>
             <div class="select-input" id="pd_grok_model" data-value="">
               <span class="select-value"></span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
@@ -2928,7 +2948,7 @@
             <div class="field-help" id="pd_grok_model_help"></div>
           </div>
           <div class="field-group">
-            <div class="field-label" data-i18n="modal.add_profile.codex_reasoning_label">Reasoning effort override</div>
+            <div class="field-label" data-i18n="modal.add_profile.grok_reasoning_label">Reasoning effort override</div>
             <div class="select-input" id="pd_grok_reasoning" data-value="">
               <span class="select-value"></span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
