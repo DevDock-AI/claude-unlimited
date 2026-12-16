@@ -7,7 +7,6 @@ import json
 
 import pytest
 
-import claude_unlimited.openai_bridge as bridge_module
 from claude_unlimited import codex_state
 from claude_unlimited.openai_bridge import ConversationContext, run
 from claude_unlimited.openai_models import OpenAIModelTarget
@@ -184,7 +183,6 @@ def test_a_tool_loop_sends_stable_ids_the_turn_token_and_the_previous_reasoning(
 
 def test_rejected_reasoning_is_retried_once_without_it(monkeypatch):
     codex_state.remember_reasoning("p1", "gpt-5.6-sol", [codex_state.anchor_for_call("call_1")], [RS])
-    bridge_module._MODEL_SUBSTITUTIONS["gpt-5.6-sol"] = "gpt-5.6-sol"
     reject = FakeHTTPResponse(400, {}, json.dumps({"error": {"message": "The encrypted content could not be verified."}}).encode())
     conns = _install_fake_connections(monkeypatch, [reject, _stream("call_2")])
     result = run(_subscription_profile(), _cred(), _body(SECOND),
