@@ -1017,6 +1017,9 @@ class Gateway:
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, plan=p.plan,
+                    # Charged per token, so router.py treats it as a key rather
+                    # than as a subscription with a weekly window to spend.
+                    per_token=_bills_per_token(p),
                     state=restored_state,
                     credential_seen=p.credential_updated_at,
                     may_spend_credits=_may_spend_credits(p, pool.settings),
@@ -1117,6 +1120,10 @@ class Gateway:
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, state=new_state,
+                    # Re-read every tick, like plan: the rebuild below runs on
+                    # every poll and would otherwise drop a key back to a
+                    # subscription's weight.
+                    per_token=_bills_per_token(p),
                     # Configuration, re-read every tick: a plan found or changed
                     # by a later profile read must reach the router, and a
                     # rebuild that forgot it would drop it a second later.

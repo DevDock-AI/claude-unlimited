@@ -64,33 +64,47 @@ def _lookup_ref(root, ref: str):
     return None
 
 
-def _resolve_refs(schema, root, depth: int = 0, seen: frozenset = frozenset()):
+def _resolve_refs(schema, root, depth: int = 0, seen: frozenset = frozenset(), *, top: bool = True):
     """Replace every local `$ref` with the definition it names, so the schema
     that reaches Gemini has no references left. `$defs`/`definitions` are
-    dropped as they are consumed. A reference that cannot be resolved, or a
-    cycle, yields None: the caller then leaves that subschema out rather than
-    sending a pointer that goes nowhere."""
+    dropped as they are consumed, and only at the schema's top level: a
+    property that happens to be called `definitions` is a property, not a
+    table of definitions.
+
+    `depth` counts the `$ref` hops taken, not the nesting of the schema. It
+    used to count every nested dict, so an ordinary four-level object lost its
+    `properties` while keeping `required`, and anything past the limit came
+    back as None. A schema with no references at all is now untouched.
+
+    A reference that cannot be resolved yields None, and the caller leaves that
+    subschema out rather than sending a pointer that goes nowhere. A cycle is
+    inlined as the target's type alone: it cannot be expanded, but an enclosing
+    array still gets a valid `items` instead of being left as `type: array`
+    with nothing in it."""
     if not isinstance(schema, dict) or depth > 8:
         return None
     ref = schema.get("$ref")
     if isinstance(ref, str):
         target = _lookup_ref(root, ref)
-        if target is None or ref in seen:
+        if target is None:
             return None
-        return _resolve_refs(target, root, depth + 1, seen | {ref})
+        if ref in seen:
+            kind = target.get("type")
+            return {"type": kind} if isinstance(kind, str) and kind != "array" else {}
+        return _resolve_refs(target, root, depth + 1, seen | {ref}, top=False)
     out: dict = {}
     for key, value in schema.items():
-        if key in ("$defs", "definitions"):
+        if top and key in ("$defs", "definitions"):
             continue
         if isinstance(value, dict):
-            resolved = _resolve_refs(value, root, depth + 1, seen)
+            resolved = _resolve_refs(value, root, depth, seen, top=False)
             if resolved is not None:
                 out[key] = resolved
         elif isinstance(value, list):
             items = []
             for item in value:
                 if isinstance(item, dict):
-                    resolved = _resolve_refs(item, root, depth + 1, seen)
+                    resolved = _resolve_refs(item, root, depth, seen, top=False)
                     if resolved is not None:
                         items.append(resolved)
                 else:
@@ -98,6 +112,11 @@ def _resolve_refs(schema, root, depth: int = 0, seen: frozenset = frozenset()):
             out[key] = items
         else:
             out[key] = value
+    # Gemini requires `items` on an array. If it did not survive (an
+    # unresolvable or cyclic reference), drop the subschema rather than send
+    # an array that names no element type.
+    if out.get("type") == "array" and "items" not in out:
+        return None
     return out
 
 

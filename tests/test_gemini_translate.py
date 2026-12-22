@@ -257,9 +257,55 @@ def test_a_schema_with_defs_and_refs_is_inlined_before_the_defs_are_dropped():
     assert "$ref" not in json.dumps(out)
     assert "$defs" not in json.dumps(out)
     assert out["properties"]["node"]["properties"]["id"] == {"type": "string"}
-    # A self-reference cannot be inlined, so it is dropped rather than left
-    # pointing at a definition that no longer ships.
-    assert "child" not in out["properties"]["node"]["properties"]
+    # A self-reference cannot be inlined, so it becomes the target's type
+    # alone: the loop stops without leaving a pointer at a definition that no
+    # longer ships.
+    assert out["properties"]["node"]["properties"]["child"] == {"type": "object"}
+
+
+def test_a_deeply_nested_schema_with_no_refs_comes_back_unchanged():
+    # Regression: depth counted every nested dict, including the `properties`
+    # maps, so a schema a few levels deep lost `properties` and kept
+    # `required`. Depth now counts `$ref` hops only.
+    def nested(levels):
+        node = {"type": "string"}
+        for level in range(levels):
+            node = {
+                "type": "object",
+                "properties": {f"level{level}": node, "definitions": {"type": "string"}},
+                "required": [f"level{level}"],
+            }
+        return node
+
+    schema = nested(6)
+    assert gemini_translate._sanitize_schema(schema) == schema
+
+
+def test_a_property_named_definitions_or_defs_is_not_mistaken_for_a_table():
+    # $defs/definitions are dropped as they are consumed, but only at the
+    # schema's top level: a property that happens to carry one of those names
+    # is a property.
+    schema = {"type": "object",
+              "properties": {"definitions": {"type": "string"}, "$defs": {"type": "integer"}}}
+    out = gemini_translate._sanitize_schema(schema)
+    assert set(out["properties"]) == {"definitions", "$defs"}
+
+
+def test_a_recursive_ref_never_leaves_an_array_without_items():
+    # Gemini requires `items` on an array. A cycle used to resolve to None and
+    # take `items` with it, leaving `type: array` and nothing else.
+    schema = {
+        "type": "object",
+        "properties": {"tree": {"$ref": "#/$defs/Node"}},
+        "$defs": {"Node": {"type": "object",
+                           "properties": {"name": {"type": "string"},
+                                          "children": {"type": "array",
+                                                       "items": {"$ref": "#/$defs/Node"}}}}},
+    }
+    out = gemini_translate._sanitize_schema(schema)
+    children = out["properties"]["tree"]["properties"]["children"]
+    assert children["type"] == "array"
+    assert "items" in children
 
 
 def test_an_unresolvable_ref_is_dropped_rather_than_left_dangling():

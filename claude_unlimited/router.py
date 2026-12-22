@@ -63,6 +63,13 @@ class ProfileRuntime:
     resets_at_7d: Optional[datetime] = None
     window_label: Optional[str] = None  # None means "assume 5h"; see observation.UsageSnapshot
     kind: Optional[str] = None  # the Profile's kind (oauth/api/codex); None reads as oauth
+    # Charged per token rather than by subscription: kind "api", or a registry
+    # kind that authenticates with a key (a Gemini key). Set by
+    # gateway._sync_snapshot from _bills_per_token, never derived here. The
+    # router holds no Profile to ask, and Profile.auth_mode defaults to
+    # "api_key" even on a Claude subscription, so reading that would flatten
+    # every subscription's distribute weight.
+    per_token: bool = False
     plan: Optional[str] = None  # the Profile's detected plan; sizes its distribute-mode share (plan_capacity), never a switch threshold
     window_label_7d: Optional[str] = None  # None means "assume 7d" (Anthropic) or "no second window" (codex); the Dashboard tells them apart by whether last_usage_percent_7d is also None
     # Per-model weekly windows (e.g. Fable), from usage reads only. The Fable
@@ -518,7 +525,7 @@ def _weekly_spend_rate(p: ProfileRuntime, now: datetime) -> Optional[float]:
         percent, resets_at, ceiling = p.last_usage_percent_7d, p.resets_at_7d, 100.0
     elif p.window_label == "weekly":
         percent, resets_at, ceiling = p.last_usage_percent, p.resets_at, p.switch_threshold
-    elif (p.kind == "api" or getattr(p, "auth_mode", None) == "api_key"
+    elif (p.kind == "api" or p.per_token
           or (responses_backend.for_kind(p.kind) is not None
               and (p.window_label is not None or p.last_usage_percent is not None))):
         return None
@@ -564,7 +571,7 @@ def _capacity_factors(candidates: list) -> dict[str, float]:
     for p in candidates:
         # A key billed per token has no plan size to weight; it stays neutral
         # at the median rather than being counted as an empty plan.
-        if p.kind == "api" or getattr(p, "auth_mode", None) == "api_key":
+        if p.kind == "api" or p.per_token:
             continue
         size = plan_capacity.capacity(p.kind, p.plan)
         if size is not None and math.isfinite(size) and size > 0:

@@ -270,3 +270,30 @@ def test_a_token_budget_covers_a_gemini_key_not_only_kind_api(isolated_env):
         token_threshold=1000,
     )
     assert gateway_module._bills_per_token(config.load_pool().profiles[0]) is True
+
+
+def test_a_gemini_key_reaches_the_router_as_a_per_token_key(isolated_env):
+    """router.py never sees a Profile, so the gateway has to carry the fact
+    across as per_token. Without it distribute mode weighed the key like a
+    subscription with a full week left, which is the bug the reviewer measured
+    at 0.595 against 0.1 for an api key."""
+    from claude_unlimited.gateway import Gateway
+
+    created = profile_repo.create_profile(name="Gemini key", kind="gemini",
+                                          credential="AIza-per-token-key-12345", auth_mode="api_key")
+    gw = Gateway()
+    for _ in range(3):          # _sync_snapshot rebuilds the runtime every tick
+        gw.runtime_snapshot()
+        assert gw._runtime[created.id].per_token is True
+
+
+def test_a_claude_subscription_is_not_per_token_despite_its_default_auth_mode(isolated_env):
+    # Profile.auth_mode defaults to "api_key" for every kind, so reading it
+    # would mark every Claude subscription per-token and flatten its weight.
+    from claude_unlimited.gateway import Gateway
+
+    created = profile_repo.create_profile(name="Claude", kind="oauth", credential="tok-long-enough",
+                                          account_uuid="u1")
+    gw = Gateway()
+    gw.runtime_snapshot()
+    assert gw._runtime[created.id].per_token is False
