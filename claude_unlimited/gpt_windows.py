@@ -33,6 +33,7 @@ from typing import Optional
 CODEX_BACKEND_WINDOWS: dict[str, tuple[int, int]] = {
     "gpt-6.2-sol": (500_000, 872_000),      # cache 2026-12-01; budget capped below
     "gpt-6.2-astra": (272_000, 872_000),    # cache 2026-12-01
+    "gpt-6.3-astra": (272_000, 872_000),    # cache 2026-12-22
     "gpt-6.1-sol": (500_000, 872_000),      # cache 2026-10-31 (client 0.166.0); budget capped below
     "gpt-6.1-terra": (500_000, 872_000),    # cache 2026-10-31 (client 0.166.0); budget capped below
     "gpt-6-astra": (272_000, 872_000),      # cache 2026-09-21, visibility list
