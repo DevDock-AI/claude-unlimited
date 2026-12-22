@@ -155,7 +155,7 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
 
 
 def _test_responses_connection(profile, credential: str, backend, settings) -> dict:
-    """A Responses-API Profile (codex, grok) has no Anthropic-compatible upstream to build a
+    """A Responses-API Profile (codex, grok, gemini) has no Anthropic-compatible upstream to build a
     proxy.UpstreamRequest for. openai_bridge.run() owns its own HTTP call
     and response translation, so this bypasses proxy.py and upstream.py."""
     from . import openai_bridge

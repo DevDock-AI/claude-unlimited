@@ -26,7 +26,7 @@ forwarded upstream**. Adding a Dashboard route means adding it to `_VIEW_ROUTES`
 
 ## Profile kinds
 
-A Profile is one account. Four kinds share the same rotation, thresholds and Dashboard:
+A Profile is one account. Five kinds share the same rotation, thresholds and Dashboard:
 
 | kind | What it is | How it talks upstream |
 |---|---|---|
@@ -34,13 +34,16 @@ A Profile is one account. Four kinds share the same rotation, thresholds and Das
 | `api` | An Anthropic API key or compatible gateway | Proxied byte-for-byte |
 | `codex` | A ChatGPT/Codex subscription | Translated to and from OpenAI's Responses API |
 | `grok` | A Grok (xAI SuperGrok) subscription | Translated the same way, to `cli-chat-proxy.grok.com` |
+| `gemini` | A Google AI Studio API key | Translated to and from Gemini's `generateContent` |
 
-`codex` and `grok` are the Responses-API kinds. Their per-kind facts (endpoint, headers,
+`codex`, `grok` and `gemini` are the Responses-API kinds. Their per-kind facts (endpoint, headers,
 refresh, model map, context windows, quota classifier) live in `responses_backend.BACKENDS`;
 the bridge, gateway, router and usage probe ask it instead of testing the kind. Grok's pieces
 are `grok_backend.py` (login, headers, refresh), `grok_models.py` (model map, windows),
 `grok_observation.py` (quota from billing and error classes) and `grok_cli.py` (serving the
-`grok` CLI). See `docs/adr/0011-grok-subscription-backend.md`.
+`grok` CLI). See `docs/adr/0011-grok-subscription-backend.md`. Gemini's are
+`gemini_backend.py` (headers, error classifier), `gemini_models.py` (model map, windows) and
+`gemini_translate.py`, with its wire format in `wire_formats.py`.
 
 They differ in credential handling, transport and quota signals. A change verified on one
 kind is not verified on the others — this is the project's most repeated defect.

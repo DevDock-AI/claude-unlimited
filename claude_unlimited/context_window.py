@@ -132,7 +132,7 @@ def _one_million_decision(mode: str, profiles, forced_profile, env,
 
 
 def codex_profiles_in_route(profiles, forced_profile) -> list:
-    """The Responses-API Profiles (Codex, Grok: the name predates the second)
+    """The Responses-API Profiles (Codex, Grok, Gemini: the name predates the others)
     the capacity guard would be sizing for a session launched over this
     route — the ones the preview and the launch note name with their
     windows. Same route rule as _one_million_decision()."""
