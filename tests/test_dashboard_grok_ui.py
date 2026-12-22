@@ -30,6 +30,13 @@ def test_a_grok_card_names_its_tier_and_weekly_window_like_a_codex_one(rendered)
     assert "Plus" in rendered["codex_card"] and "7d weekly" in rendered["codex_card"]
 
 
+def test_the_table_shows_a_gemini_key_its_token_limit_like_an_api_key(rendered):
+    cells = rendered["threshold_cells"]
+    assert cells["grok"] == "98%"
+    assert cells["gemini"] == cells["api"] and "%" not in cells["gemini"]
+    assert cells["gemini_unset"] and "%" not in cells["gemini_unset"]
+
+
 def test_a_grok_card_with_no_tier_yet_says_grok(rendered):
     assert rendered["grok_badge_no_plan"] == "Grok"
 

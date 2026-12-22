@@ -1587,6 +1587,12 @@ function modelUsageChips(p) {
   return chips ? `<div class="model-usage-line">${chips}</div>` : '';
 }
 
+// Billed per token (an API or Gemini key): limited by token_threshold, not by
+// a percentage of a plan window.
+function isTokenBudgetKind(p) {
+  return p.kind === 'api' || p.kind === 'gemini';
+}
+
 // API-kind Profile analogue of renderUsageBar — an absolute token count
 // against a token_threshold budget instead of a percentage against a
 // switch_threshold. The budget IS the full width of the bar (no separate
@@ -1677,7 +1683,7 @@ function renderProfileCard(p) {
       </div>`;
   // codex uses switch_threshold like oauth (its backend returns
   // percentage-based quota headers); only api kind gets the token budget.
-  const usageBlock = (p.kind !== 'api' && p.kind !== 'gemini') ? `${bar5h}${bar7d}${modelUsageBars(p)}` : `
+  const usageBlock = !isTokenBudgetKind(p) ? `${bar5h}${bar7d}${modelUsageBars(p)}` : `
     ${tokensRow}
     <div class="bar-group">
       <div class="bar-label-row"><span>${esc(t('profile.cost_estimated'))}</span><span class="mono-num">${p.cost_usd_total !== null ? '$' + p.cost_usd_total.toFixed(2) : '—'}</span></div>
@@ -1849,7 +1855,7 @@ function renderProfileTableRow(p) {
       </div>
       ${usageCells}
       <div class="threshold-chip" data-action="threshold" title="${esc(t('profiles.edit_threshold'))}">
-        ${p.kind === 'api' ? (p.token_threshold ? esc(formatTokenCount(p.token_threshold)) : esc(t('modal.detail.token_threshold_placeholder'))) : `${p.switch_threshold}%`}
+        ${isTokenBudgetKind(p) ? (p.token_threshold ? esc(formatTokenCount(p.token_threshold)) : esc(t('modal.detail.token_threshold_placeholder'))) : `${p.switch_threshold}%`}
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-.7L19 8.5a2 2 0 0 0 0-2.8l-.7-.7a2 2 0 0 0-2.8 0L4.7 15.8 4 20Z"/></svg>
       </div>
       <div class="priority-cell"><div class="priority-num">${p.priority}</div></div>
@@ -1931,7 +1937,7 @@ async function loadProfilesTable(opts = {}) {
       const row = chip.closest('.row');
       const id = row.dataset.id;
       const current = _lastProfiles.find((p) => p.id === id);
-      if (current && current.kind === 'api') {
+      if (current && isTokenBudgetKind(current)) {
         const next = window.prompt(t('profiles.prompt_token_threshold'), current.token_threshold != null ? String(current.token_threshold) : '');
         if (next === null) return;
         const trimmed = next.trim();

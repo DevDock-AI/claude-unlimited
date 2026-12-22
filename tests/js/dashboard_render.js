@@ -82,6 +82,15 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   const out = {};
   out.grok_card = text(run(`renderProfileCard(${JSON.stringify(grok)})`));
   out.codex_card = text(run(`renderProfileCard(${JSON.stringify(codex)})`));
+  // A key billed per token shows its token limit in the table, never a percentage.
+  const key = { ...grok, name: 'Key', auth_mode: 'api_key', plan: null, usage_5h_percent: null, token_threshold: null, tokens_total: 0, cost_usd_total: null };
+  out.threshold_cells = {};
+  for (const [name, p] of Object.entries({
+    gemini: { ...key, kind: 'gemini', token_threshold: 2000000 }, gemini_unset: { ...key, kind: 'gemini' },
+    api: { ...key, kind: 'api', token_threshold: 2000000 }, grok })) {
+    const html = run(`renderProfileTableRow(${JSON.stringify(p)})`);
+    out.threshold_cells[name] = text(html.match(/data-action="threshold"[^>]*>([\s\S]*?)<svg/)[1]);
+  }
   out.grok_badge_no_plan = text(run(`planBadge(${JSON.stringify({ ...grok, plan: null })})`));
 
   run(`openProfileDetailModal('g1')`);
