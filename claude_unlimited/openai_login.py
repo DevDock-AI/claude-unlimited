@@ -16,6 +16,7 @@ import json
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Optional
@@ -24,6 +25,16 @@ from typing import Optional
 # public OAuth client id for a PKCE public client.
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 TOKEN_ENDPOINT = "https://auth.openai.com/oauth/token"
+
+
+@dataclass(frozen=True)
+class TokenEndpoint:
+    """Where and how a refresh_token is exchanged. Codex's is the module
+    constants below, sent as JSON; Grok's OIDC endpoint takes the standard
+    form-encoded body and a client id that differs per login."""
+    url: str
+    client_id: str
+    form_encoded: bool = False
 
 
 class OpenAILoginError(RuntimeError):
@@ -37,6 +48,7 @@ class RefreshedTokens:
     access_token: str
     refresh_token: Optional[str]
     id_token: Optional[str]
+    expires_in: Optional[float] = None
 
 
 def _parse_curl_header_dump(raw: bytes) -> dict:
@@ -118,20 +130,23 @@ def _post_json(url: str, payload: bytes, timeout: float,
     return _post_json_via_urllib(url, payload, timeout, extra_headers)
 
 
-def refresh_access_token(refresh_token: str, timeout: float = 30.0) -> RefreshedTokens:
+def refresh_access_token(refresh_token: str, timeout: float = 30.0,
+                         endpoint: Optional[TokenEndpoint] = None) -> RefreshedTokens:
     """Exchanges a stored refresh_token for a new access token: POST
     auth.openai.com/oauth/token with JSON body {client_id, grant_type:
     "refresh_token", refresh_token}, the same shape the Codex CLI sends.
 
     No retry-with-backoff here, unlike oauth_login.py: gateway.py's shared
     _try_refresh already owns retry, backoff and rate-limit handling."""
-    payload = json.dumps({
-        "client_id": CLIENT_ID,
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-    }).encode("utf-8")
+    endpoint = endpoint or TokenEndpoint(TOKEN_ENDPOINT, CLIENT_ID)
+    fields = {"client_id": endpoint.client_id, "grant_type": "refresh_token", "refresh_token": refresh_token}
+    if endpoint.form_encoded:
+        payload = urllib.parse.urlencode(fields).encode("utf-8")
+        extra = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+    else:
+        payload, extra = json.dumps(fields).encode("utf-8"), None
 
-    status, _headers, body = _post_json(TOKEN_ENDPOINT, payload, timeout)
+    status, _headers, body = _post_json(endpoint.url, payload, timeout, extra)
 
     if status >= 400:
         detail = body.decode("utf-8", errors="replace")[:300]
@@ -141,6 +156,8 @@ def refresh_access_token(refresh_token: str, timeout: float = 30.0) -> Refreshed
         data = json.loads(body)
     except json.JSONDecodeError as exc:
         raise OpenAILoginError(f"Token refresh returned invalid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise OpenAILoginError("Token refresh response was not a JSON object.")
 
     access_token = data.get("access_token")
     if not access_token:
@@ -150,4 +167,5 @@ def refresh_access_token(refresh_token: str, timeout: float = 30.0) -> Refreshed
         access_token=access_token,
         refresh_token=data.get("refresh_token"),  # may be absent; caller keeps the old one
         id_token=data.get("id_token"),
+        expires_in=data["expires_in"] if isinstance(data.get("expires_in"), (int, float)) else None,
     )

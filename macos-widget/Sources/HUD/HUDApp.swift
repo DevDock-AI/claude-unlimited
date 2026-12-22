@@ -16,6 +16,7 @@ enum Palette {
     static let good      = Color(red: 0.208, green: 0.816, blue: 0.498)   // #35D07F
     static let bad       = Color(red: 1.0,   green: 0.361, blue: 0.361)   // #FF5C5C
     static let codex     = Color(red: 0.184, green: 0.851, blue: 0.769)   // #2FD9C4
+    static let grok      = Color(red: 0.788, green: 0.788, blue: 0.824)   // #C9C9D2
     static let claude    = Color(red: 0.851, green: 0.467, blue: 0.341)   // #D97757
 
     // `track`, `hairline` and `hairSoft` used to live here as fixed
@@ -37,6 +38,7 @@ enum Palette {
     static func kind(_ kind: String) -> Color {
         switch kind {
         case "codex": return codex
+        case "grok":  return grok
         case "api":   return textDim
         default:      return accent
         }
@@ -153,6 +155,7 @@ func kindLabel(_ kind: String) -> String {
     switch kind {
     case "oauth": return "Claude"
     case "codex": return "Codex"
+    case "grok":  return "Grok"
     case "api":   return "API"
     default:      return kind.isEmpty ? "" : kind.prefix(1).uppercased() + kind.dropFirst()
     }

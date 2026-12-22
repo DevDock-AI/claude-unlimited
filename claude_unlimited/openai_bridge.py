@@ -64,6 +64,7 @@ class OpenAIBridgeResult:
     status: int
     headers: dict[str, str]
     body_chunks: Iterator[bytes]
+    error_text: Optional[str] = None   # an error response's body, for the kinds that classify on it (grok)
 
 
 def _uuid7() -> str:
@@ -154,7 +155,7 @@ def _installation_id() -> str:
 # daemon lifetime, not one on every request. Deliberately not persisted: a
 # model that comes back, or an account that gains access to one, should be
 # retried after a restart rather than written off permanently.
-_MODEL_SUBSTITUTIONS: dict[str, str] = {}
+_MODEL_SUBSTITUTIONS: dict[tuple[Optional[str], str], str] = {}
 _MODEL_SUBSTITUTION_LOCK = threading.Lock()
 
 # Matched against the error body, not the status code: the backend answers 400
@@ -233,20 +234,20 @@ def forget_model_substitutions() -> None:
         _EFFORT_SUBSTITUTIONS.clear()
 
 
-def _substitute_model(model: str) -> str:
+def _substitute_model(host: Optional[str], model: str) -> str:
     with _MODEL_SUBSTITUTION_LOCK:
         seen = set()
-        while model in _MODEL_SUBSTITUTIONS and model not in seen:
+        while (host, model) in _MODEL_SUBSTITUTIONS and model not in seen:
             seen.add(model)
-            model = _MODEL_SUBSTITUTIONS[model]
+            model = _MODEL_SUBSTITUTIONS[host, model]
         return model
 
 
-def _remember_substitution(rejected: str, accepted: str) -> None:
+def _remember_substitution(host: Optional[str], rejected: str, accepted: str) -> None:
     if rejected == accepted:
         return
     with _MODEL_SUBSTITUTION_LOCK:
-        _MODEL_SUBSTITUTIONS[rejected] = accepted
+        _MODEL_SUBSTITUTIONS[host, rejected] = accepted
 
 
 def _build_headers(cred: openai_credential.StoredOpenAICredential, *, is_subscription: bool,
@@ -299,7 +300,8 @@ def _refresh_if_needed(profile: Profile, cred: openai_credential.StoredOpenAICre
     has no refresh_token or expiry to check. A failure is a silent no-op:
     the request goes out with whatever credential is on hand, and a 401 from
     the request itself is what drives AUTH_INVALID."""
-    if not cred.refresh_token or not openai_credential.is_expiring_soon(cred.access_token):
+    if not cred.refresh_token or not openai_credential.is_expiring_soon(
+            cred.access_token, fallback_expires_at=cred.expires_at):
         return cred
     return refresh_now(profile.id, cred, profile_name=profile.name, kind=profile.kind) or cred
 
@@ -452,6 +454,8 @@ def refresh_now(profile_id: str,
         refresh_token=refreshed.refresh_token or cred.refresh_token,
         account_id=cred.account_id,
         id_token=refreshed.id_token or cred.id_token,
+        client_id=cred.client_id,
+        expires_at=time.time() + refreshed.expires_in if refreshed.expires_in else None,
     )
     try:
         from . import profiles as profile_repo
@@ -521,11 +525,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     # is honoured as the first candidate but is not the only one: a pinned
     # model that gets retired should degrade to a working one rather than take
     # the Profile down with it.
-    # Gated with the ladder, not before it: the memo is a process-global dict
-    # keyed by model name alone, so a substitution learned against the Codex
-    # backend would otherwise be applied to a same-named model on a completely
-    # different server.
-    first_choice = _substitute_model(target.model) if fmt.uses_model_ladder else target.model
+    first_choice = _substitute_model(parts.hostname, target.model) if fmt.uses_model_ladder else target.model
     candidates = [first_choice]
     if fmt.uses_model_ladder:
         # Scoped to formats served by the Codex backend, whose lineup the
@@ -568,9 +568,15 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         attempt_target = replace(target, model=model, reasoning_effort=effort)
         lookup = ((lambda anchors, m=model: codex_state.reasoning_for(profile.id, m, anchors))
                   if replay_reasoning else None)
-        payload = json.dumps(fmt.to_provider(
+        provider_body = fmt.to_provider(
             anthropic_body, attempt_target, reasoning_lookup=lookup,
-            prompt_cache_key=ids.prompt_cache_key if ids else None)).encode("utf-8")
+            prompt_cache_key=ids.prompt_cache_key if ids else None)
+        if backend.kind == "grok" and not provider_body.get("tools"):
+            # xAI's /v1/responses rejects tool_choice when no tools are supplied
+            # (400 invalid-argument), which hits tool-less side calls and Test
+            # connection probes. Leave Codex's payload untouched.
+            provider_body.pop("tool_choice", None)
+        payload = json.dumps(provider_body).encode("utf-8")
         headers = backend.build_headers(cred, is_subscription=is_subscription, ids=ids,
                                         turn_state=turn_token, turn_index=turn)
         headers["Content-Length"] = str(len(payload))
@@ -584,7 +590,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             raise OpenAIBridgeError(f"Could not reach {parts.hostname}: {exc}") from exc
 
         if resp.status < 400:
-            _remember_substitution(target.model, model)
+            _remember_substitution(parts.hostname, target.model, model)
             served_model = model
             break
 
@@ -630,7 +636,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             message = raw.decode("utf-8", errors="replace")[:2000]
             yield json.dumps({"type": "error", "error": {"type": "api_error", "message": message}}).encode("utf-8")
 
-        return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks())
+        return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks(),
+                                  error_text=text)
 
     assert resp is not None and conn is not None  # candidates is never empty
     response_headers = dict(resp.getheaders())
