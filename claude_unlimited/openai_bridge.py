@@ -629,6 +629,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         # free to drop, because it is an optimization, not the conversation.
         if (replay_reasoning and status == 400
                 and ("encrypted" in text.lower() or "reasoning" in text.lower()
+                     or "signature" in text.lower()   # Gemini's word for it
                      or _looks_like_context_overflow(text))):
             attempts.insert(index, (model, False))
             continue

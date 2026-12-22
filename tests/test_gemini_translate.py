@@ -181,20 +181,32 @@ def test_response_translator_thinking_text_tool_use_and_usage():
     assert msg["usage"]["input_tokens"] == 150
     assert msg["usage"]["cache_read_input_tokens"] == 50
     assert msg["usage"]["output_tokens"] == 70
-    assert msg["content"][0] == {"type": "thinking", "thinking": "Let me think..."}
-    assert msg["content"][1] == {"type": "text", "text": "Checking now."}
-    assert msg["content"][2]["type"] == "tool_use"
-    assert msg["content"][2]["name"] == "bash"
-    assert msg["content"][2]["input"] == {"cmd": "pwd"}
-    assert msg["content"][2]["id"].startswith("toolu_gem_")
+    assert [b["type"] for b in msg["content"]] == ["text", "tool_use"]
+    assert msg["content"][0] == {"type": "text", "text": "Checking now."}
+    assert msg["content"][1]["name"] == "bash"
+    assert msg["content"][1]["input"] == {"cmd": "pwd"}
+    assert msg["content"][1]["id"].startswith("toolu_gem_")
 
     anchors, items = tr.drain_reasoning()
-    assert codex_state.anchor_for_call(msg["content"][2]["id"]) in anchors
+    assert codex_state.anchor_for_call(msg["content"][1]["id"]) in anchors
     assert items == [{
         "type": "gemini_thought_signature",
-        "call_id": msg["content"][2]["id"],
+        "call_id": msg["content"][1]["id"],
         "encrypted_content": "sig-xyz",
     }]
+
+
+def test_thoughts_never_reach_the_client_but_their_signature_is_kept_and_the_stream_stays_alive():
+    # Anthropic refuses a thinking block it did not sign, so one in the history
+    # would break the session when it rotates to a Claude account.
+    tr = gemini_translate.GeminiResponseTranslator()
+    raw = b"".join(tr.feed({"candidates": [{"content": {"parts": [
+        {"thought": True, "text": "secret plan", "thoughtSignature": "sig-t"}]}}]})).decode()
+    assert "event: ping" in raw and "message_start" in raw
+    raw += b"".join(tr.feed({"candidates": [{"content": {"parts": [{"text": "done"}]},
+                                             "finishReason": "STOP"}]})).decode()
+    assert "secret plan" not in raw and "thinking" not in raw and "sig-t" not in raw
+    assert tr.drain_reasoning()[1] == [{"type": "gemini_thought_signature", "encrypted_content": "sig-t"}]
 
 
 def test_a_stream_that_ends_without_a_finish_reason_is_an_error_not_a_success():

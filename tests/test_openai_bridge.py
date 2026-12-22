@@ -572,6 +572,29 @@ def test_a_context_length_refusal_retries_once_without_replayed_reasoning(monkey
     assert result.status == 200
 
 
+def test_a_refused_gemini_thought_signature_retries_once_with_the_skip_sentinel(monkeypatch):
+    codex_state.clear()
+    codex_state.remember_reasoning("p1", "gemini-4-hydrogen", ["call:toolu_1"],
+                                   [{"type": "gemini_thought_signature", "call_id": "toolu_1",
+                                     "encrypted_content": "stale-signature"}])
+    conns = _install_fake_connections(monkeypatch, [
+        _model_error("Corrupted thought signature."),
+        FakeHTTPResponse(200, {"content-type": "text/event-stream"}, b"data: " + json.dumps(
+            {"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]}).encode() + b"\n\n"),
+    ])
+    body = json.dumps({"model": "claude-sonnet-5-5", "messages": [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "x", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]},
+    ]}).encode()
+    result = run(Profile(id="p1", name="Gemini", kind="gemini", auth_mode="api_key"), _cred(), body)
+    b"".join(result.body_chunks)
+
+    assert result.status == 200 and len(conns) == 2
+    sent = [c.requests[0]["body"].decode() for c in conns]
+    assert "stale-signature" in sent[0]
+    assert "stale-signature" not in sent[1] and "skip_thought_signature_validator" in sent[1]
+
+
 # ---------------------------------------------------------------------------
 # Follow-ups from the PR #1 merge review.
 #

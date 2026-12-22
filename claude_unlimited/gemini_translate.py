@@ -552,34 +552,17 @@ class GeminiResponseTranslator:
             is_thought = part.get("thought") is True
 
             if is_thought:
-                text = part.get("text")
-                if text:
-                    yield from self._ensure_started()
-                    if self._open_block_type != "thinking":
-                        yield from self._close_open_block()
-                        self._block_index += 1
-                        self._open_block_type = "thinking"
-                        yield self._sse("content_block_start", {
-                            "type": "content_block_start",
-                            "index": self._block_index,
-                            "content_block": {"type": "thinking", "thinking": ""},
-                        })
-                    yield self._sse("content_block_delta", {
-                        "type": "content_block_delta",
-                        "index": self._block_index,
-                        "delta": {"type": "thinking_delta", "thinking": text},
-                    })
+                # Never sent on as a thinking block. Claude Code replays history,
+                # and Anthropic refuses a thinking block it did not sign, so the
+                # session would break the moment it rotated to a Claude account.
+                # A ping keeps the stream alive while Gemini thinks.
+                yield from self._ensure_started()
+                yield self._sse("ping", {"type": "ping"})
                 if isinstance(sig, str) and sig:
                     self.reasoning_items.append({
                         "type": "gemini_thought_signature",
                         "encrypted_content": sig,
                     })
-                    if self._open_block_type == "thinking":
-                        yield self._sse("content_block_delta", {
-                            "type": "content_block_delta",
-                            "index": self._block_index,
-                            "delta": {"type": "signature_delta", "signature": sig},
-                        })
             elif "functionCall" in part and isinstance(part["functionCall"], dict):
                 fc = part["functionCall"]
                 yield from self._ensure_started()
