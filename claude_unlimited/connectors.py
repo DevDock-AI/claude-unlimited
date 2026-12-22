@@ -41,6 +41,9 @@ class ConnectorSpec:
     # (model_id, display_name) pairs the daemon answers with locally, for a
     # kind whose backend speaks a different protocol.
     models_provider: Optional[Callable[[], list[tuple[str, str]]]] = None
+    # Served through openai_bridge, with the per-kind details in
+    # responses_backend.BACKENDS (which must list exactly the kinds flagged here).
+    responses_backend: bool = False
 
 
 CONNECTORS: dict[str, ConnectorSpec] = {
@@ -66,6 +69,7 @@ CONNECTORS: dict[str, ConnectorSpec] = {
         profile_fields=("codex_home", "codex_model", "codex_reasoning_effort"),
         quota_style="percent",
         models_provider=_codex_models,
+        responses_backend=True,
     ),
 }
 

@@ -25,12 +25,11 @@ from dataclasses import dataclass, replace
 from typing import Iterator, Optional
 from urllib.parse import urlsplit
 
-from . import activity, codex_state, openai_credential, openai_login, refresh_backoff
+from . import activity, codex_state, openai_credential, openai_login, refresh_backoff, responses_backend
 from . import openai_translate
 from .upstream import _connect as upstream_connect
 from .openai_translate import user_turn_index
 from .config import Profile
-from .openai_models import fallback_models, map_model
 from . import wire_formats
 
 CHATGPT_BACKEND_URL = "https://chatgpt.com/backend-api/codex/responses"
@@ -302,7 +301,7 @@ def _refresh_if_needed(profile: Profile, cred: openai_credential.StoredOpenAICre
     the request itself is what drives AUTH_INVALID."""
     if not cred.refresh_token or not openai_credential.is_expiring_soon(cred.access_token):
         return cred
-    return refresh_now(profile.id, cred, profile_name=profile.name) or cred
+    return refresh_now(profile.id, cred, profile_name=profile.name, kind=profile.kind) or cred
 
 
 def refresh_attempt_due(profile_id: str) -> bool:
@@ -365,8 +364,10 @@ def refresh_now(profile_id: str,
                 cred: openai_credential.StoredOpenAICredential,
                 *, cooldown: Optional[float] = None,
                 profile_name: Optional[str] = None,
+                kind: str = "codex",
                 ) -> Optional[openai_credential.StoredOpenAICredential]:
-    """The ONE place that calls openai_login.refresh_access_token.
+    """The ONE place that refreshes a Responses-API login (the backend
+    registered for `kind` says how; Codex via openai_login.refresh_access_token).
 
     Shared by _refresh_if_needed (the per-request path, for whichever Profile
     was just chosen) and gateway.py's sync-driven recovery (which covers idle
@@ -407,7 +408,7 @@ def refresh_now(profile_id: str,
         _refresh_in_progress.add(profile_id)
 
     try:
-        refreshed = openai_login.refresh_access_token(cred.refresh_token)
+        refreshed = responses_backend.get(kind).refresh(cred)
     except openai_login.OpenAILoginError as exc:
         # A 429 is a rate limit, not a dead refresh_token, and backs off far
         # longer than the normal cooldown; anything else escalates on its own.
@@ -432,7 +433,7 @@ def refresh_now(profile_id: str,
                 notifications.notify_if_enabled(
                     "needs_attention", "Claude Unlimited",
                     f"{profile_name or profile_id}: renewing its sign-in was refused — "
-                    "run `claude-unlimited add-codex-account` again.",
+                    f"run `claude-unlimited {responses_backend.get(kind).login_command}` again.",
                     load_pool().settings)
             except Exception:
                 pass   # a notification must never break a refresh path
@@ -483,6 +484,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     except (json.JSONDecodeError, KeyError) as exc:
         raise OpenAIBridgeError(f"Stored codex credential is malformed: {exc}") from exc
 
+    backend = responses_backend.for_profile(profile)
+    if backend is None:
+        raise OpenAIBridgeError(f"Profile kind {profile.kind!r} is not served by the Responses bridge.")
     is_subscription = profile.auth_mode != "api_key"
     if is_subscription:
         cred = _refresh_if_needed(profile, cred)
@@ -492,7 +496,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     except json.JSONDecodeError as exc:
         raise OpenAIBridgeError(f"Request body was not valid JSON: {exc}") from exc
 
-    target = map_model(
+    target = backend.map_model(
         anthropic_body.get("model"),
         override_model=profile.codex_model,
         override_reasoning_effort=profile.codex_reasoning_effort,
@@ -500,17 +504,17 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     )
     fmt = wire_formats.get(getattr(profile, "wire_format", None))
     if is_subscription:
-        url = CHATGPT_BACKEND_URL
+        url = backend.subscription_url
     else:
-        base = (profile.base_url or "https://api.openai.com/v1").rstrip("/")
+        base = (profile.base_url or backend.api_base_url).rstrip("/")
         url = f"{base}{fmt.endpoint_path}"
     parts = urlsplit(url)
     if parts.scheme != "https":
-        # Codex profiles are https-only (plain http is an API-profile feature
-        # for local servers); profiles.py refuses this on save, and this
-        # catches a config edited by hand.
-        raise OpenAIBridgeError(f"Refusing to send a Codex request over {parts.scheme or 'no scheme'}: "
-                                "the Base URL must start with https://.")
+        # Responses-API profiles are https-only (plain http is an API-profile
+        # feature for local servers); profiles.py refuses this on save, and
+        # this catches a config edited by hand.
+        raise OpenAIBridgeError(f"Refusing to send a {backend.kind.capitalize()} request over "
+                                f"{parts.scheme or 'no scheme'}: the Base URL must start with https://.")
 
     # Start from whatever this backend last accepted in place of the mapped
     # model, then walk the ladder if that is rejected too. A Profile override
@@ -527,7 +531,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         # Scoped to formats served by the Codex backend, whose lineup the
         # ladder describes. A local server serves arbitrary model names, so
         # substituting a Codex model for a rejected one would be nonsense.
-        candidates += [m for m in fallback_models(first_choice) if m not in candidates]
+        candidates += [m for m in backend.fallback_models(first_choice) if m not in candidates]
 
     # Only agent turns (requests offering tools) belong to the conversation.
     # Claude Code's side calls — the auto-mode safety classifier, titles —
@@ -567,7 +571,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         payload = json.dumps(fmt.to_provider(
             anthropic_body, attempt_target, reasoning_lookup=lookup,
             prompt_cache_key=ids.prompt_cache_key if ids else None)).encode("utf-8")
-        headers = _build_headers(cred, is_subscription=is_subscription, ids=ids, turn_state=turn_token)
+        headers = backend.build_headers(cred, is_subscription=is_subscription, ids=ids,
+                                        turn_state=turn_token, turn_index=turn)
         headers["Content-Length"] = str(len(payload))
 
         try:
