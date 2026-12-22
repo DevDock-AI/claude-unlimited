@@ -120,3 +120,19 @@ def test_without_the_grok_cli_it_points_at_the_install(env, monkeypatch, tmp_pat
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     assert cli.add_grok_account() == 1
     assert "Install Grok Build" in capsys.readouterr().err and _leftovers(tmp_path) == []
+
+
+def test_a_login_left_by_a_killed_run_is_swept_but_not_one_in_progress(tmp_path):
+    from claude_unlimited import grok_cli
+    root, outside = tmp_path / "grok-accounts", tmp_path / "outside"
+    for d in (root / "old", root / "current", outside):
+        d.mkdir(parents=True)
+        (d / "auth.json").write_text("synthetic")
+    (root / "link").symlink_to(outside)
+    now = (root / "current").stat().st_mtime
+    os.utime(root / "old", (now - 7200, now - 7200))
+    os.utime(outside, (now - 7200, now - 7200))
+    grok_cli.sweep_login_dirs(root, now=now)
+    assert sorted(p.name for p in root.iterdir()) == ["current", "link"]
+    assert (outside / "auth.json").exists()
+    grok_cli.sweep_login_dirs(tmp_path / "missing")   # nothing there is fine

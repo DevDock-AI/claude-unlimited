@@ -69,7 +69,7 @@ from . import project_usage
 from . import session_tokens
 from . import updater
 from . import usage_history
-from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, ensure_app_dir, load_pool, update_settings
+from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool, update_settings
 from .gateway import Gateway, GatewayResult
 from .proxy import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE_BODY, REQUEST_TOO_LARGE_STATUS
 from .router import PoolSnapshot, branch_shares, spending_on_credits
@@ -2467,6 +2467,7 @@ def _oauth_refresh_loop() -> None:
             _gateway.runtime_snapshot()
         except Exception:
             pass
+        grok_cli.sweep_login_dirs(GROK_ACCOUNTS_DIR)   # a login a killed add-grok-account left behind
 
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:

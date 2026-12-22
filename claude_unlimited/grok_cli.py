@@ -22,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
@@ -134,6 +135,30 @@ def send(cred: openai_credential.StoredOpenAICredential, payload: Optional[bytes
 
 
 # ---- launching `grok` ----------------------------------------------------------------------
+
+# Far longer than any sign-in takes, device code included, so a login still in
+# progress in another terminal is never touched.
+_ABANDONED_LOGIN_SECONDS = 3600
+
+
+def sweep_login_dirs(root: Path, now: Optional[float] = None) -> None:
+    """Removes what a killed `add-grok-account` left under `root`.
+
+    That command deletes its throwaway GROK_HOME on every exit, but a kill or a
+    closed terminal skips the cleanup and can leave a live token in auth.json.
+    No Profile ever points into `root`. Best-effort."""
+    cutoff = (time.time() if now is None else now) - _ABANDONED_LOGIN_SECONDS
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if not entry.is_symlink() and entry.is_dir() and entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
 
 def home_dir(app_dir: Path) -> Path:
     return app_dir / HOME_LEAF

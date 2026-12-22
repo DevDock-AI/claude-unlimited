@@ -2164,13 +2164,17 @@ def add_grok_account(device_auth: bool = False) -> int:
     Mirrors add_codex_account(): one interactive step, then the credential is
     moved into secret_store (openai_credential's shape) and the plaintext
     auth.json goes with the whole directory, which is removed on every exit,
-    success or not. The daemon never shells out to `grok` again: requests and
+    success or not (a killed run's is swept later, see
+    grok_cli.sweep_login_dirs). The daemon never shells out to `grok` again: requests and
     refreshes use grok_backend.py's direct HTTPS calls."""
+    from . import grok_cli
+
     _banner()
     if not shutil.which("grok"):
         print(f"The Grok CLI (`grok`) was not found on PATH. {GROK_INSTALL_HINT}", file=sys.stderr)
         return 1
 
+    grok_cli.sweep_login_dirs(GROK_ACCOUNTS_DIR)
     GROK_ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     home = GROK_ACCOUNTS_DIR / secrets.token_hex(8)
     home.mkdir()
