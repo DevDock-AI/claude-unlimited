@@ -319,10 +319,24 @@ class AccountProfile:
 # are false for them too (and for a free account), so the Ultra fallback below
 # must not claim them.
 _NON_PERSONAL_ORG_TYPES = ("team", "enterprise", "api", "console", "free")
+# Only seat tiers observed in a real /api/oauth/profile response belong here.
+# A guessed string would show a standard seat as Team Premium and weight it
+# 6x Pro instead of 1.5x Pro in distribute mode.
+_TEAM_PREMIUM_SEAT_TIERS = frozenset({
+    "team_tier_1",
+})
 
 
 def _has_word(hints: str, word: str) -> bool:
     return re.search(rf"(?<![a-z]){word}(?![a-z])", hints) is not None
+
+
+def _is_team_premium_seat(account: AccountProfile) -> bool:
+    """A premium seat is one whose seat tier says so. A missing seat_tier is
+    NOT read as premium: the has_claude_max flag says nothing about a Team
+    seat's tier, and guessing premium would weight the account 6x Pro."""
+    seat = (account.seat_tier or "").strip().lower()
+    return seat in _TEAM_PREMIUM_SEAT_TIERS or "premium" in seat
 
 
 def plan_from_account(account: AccountProfile) -> Optional[str]:
@@ -342,8 +356,7 @@ def plan_from_account(account: AccountProfile) -> Optional[str]:
     hints = " ".join(filter(None, (account.organization_type, account.rate_limit_tier,
                                    account.subscription_type))).lower()
     if "team" in (account.organization_type or "").lower():
-        # A Team seat has neither personal flag; its seat tier names premium.
-        return "team_premium" if "premium" in (account.seat_tier or "").lower() else "team"
+        return "team_premium" if _is_team_premium_seat(account) else "team"
     if "enterprise" in (account.organization_type or "").lower():
         return "enterprise"
     if "ultra" in hints or "20x" in hints:
