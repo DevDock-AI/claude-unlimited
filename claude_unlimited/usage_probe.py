@@ -83,7 +83,16 @@ _BACKOFF = {
     "failure": (FAILURE_BACKOFF_SECONDS, FAILURE_BACKOFF_CEILING_SECONDS),
 }
 
-_urlopen = urllib.request.urlopen  # the one network seam
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib keeps Authorization when it follows a redirect to another host,
+    so a usage read never follows one: a 3xx comes back as a failed read."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_urlopen = urllib.request.build_opener(_NoRedirect).open  # the one network seam
 
 
 def provider_for(profile) -> Optional[str]:

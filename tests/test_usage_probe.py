@@ -7,9 +7,11 @@ that exercises the HTTP layer installs its own fake.
 
 import email.message
 import json
+import threading
 import time
 import urllib.error
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -18,6 +20,8 @@ import claude_unlimited.observation as observation
 import claude_unlimited.openai_observation as openai_observation
 import claude_unlimited.usage_probe as usage_probe
 from claude_unlimited.usage_probe import Candidate, ProbeResult, Scheduler
+
+REAL_URLOPEN = usage_probe._urlopen  # conftest refuses the seam in tests; the loopback test below puts it back
 
 # Response shapes as the real endpoints returned them (2026-09-15), with every
 # identifying field removed.
@@ -732,3 +736,29 @@ def test_a_plan_lookup_is_never_sent_while_idle_or_for_other_accounts(plan_env, 
     clock["now"] += usage_probe.IDLE_AFTER_SECONDS + 1
     daemon._run_usage_probe_tick()
     assert lookups == [] and _plan(profile_repo, idle.id) is None
+
+
+def test_a_usage_read_never_follows_a_redirect_with_the_token(monkeypatch):
+    monkeypatch.setattr(usage_probe, "_urlopen", REAL_URLOPEN)
+    seen = []
+
+    class Redirecting(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/elsewhere")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Redirecting)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        status, _, body = usage_probe._get(f"http://127.0.0.1:{server.server_port}/usage",
+                                           {"Authorization": "Bearer FAKE"})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (status, body) == (302, None)
+    assert seen == ["/usage"]

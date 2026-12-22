@@ -92,12 +92,12 @@ def thread_key(parsed: dict, headers: dict) -> Optional[str]:
 def outbound_headers(client_headers: dict, cred: openai_credential.StoredOpenAICredential,
                      content_length: Optional[int]) -> dict:
     lowered = {k.lower(): v for k, v in client_headers.items()}
-    bearer = lowered.get("authorization", "")
-    local = bearer[len("Bearer "):] if bearer.startswith("Bearer ") else bearer
+    bearer = lowered.get("authorization", "").strip()
+    local = bearer[len("Bearer "):].strip() if bearer.lower().startswith("bearer ") else bearer
     headers = {name: value for name, value in lowered.items()
                if value and (name in _FORWARDED_REQUEST_HEADERS or name.startswith("x-grok-"))}
-    if local and headers.get("x-xai-token-auth") == local:
-        del headers["x-xai-token-auth"]      # never forward our own local credential upstream
+    if local:       # never forward our own local credential upstream, in whatever form a header carries it
+        headers = {name: value for name, value in headers.items() if local not in value}
     headers["Authorization"] = f"Bearer {cred.access_token}"
     if content_length is not None:
         headers["Content-Length"] = str(content_length)
