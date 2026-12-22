@@ -393,7 +393,9 @@ def fetch_account_profile(access_token: str, timeout: float = 15.0) -> AccountPr
     includes user:profile, and do work. The 403 is turned into a clearer
     message below."""
 
-    req = urllib.request.Request(PROFILE_URL, headers={"Authorization": f"Bearer {access_token}"})
+    req = urllib.request.Request(PROFILE_URL)
+    # Unredirected: urllib would otherwise resend the token to wherever a redirect points.
+    req.add_unredirected_header("Authorization", f"Bearer {access_token}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())

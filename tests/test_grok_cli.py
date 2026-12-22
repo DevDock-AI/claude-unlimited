@@ -152,6 +152,14 @@ def test_outbound_headers_swap_the_credential_and_forward_the_identity():
     assert "Content-Length" not in grok_cli.outbound_headers(headers, cred, None)
 
 
+@pytest.mark.parametrize("authorization", ["Bearer sk-cu-local", "bearer sk-cu-local", "sk-cu-local"])
+@pytest.mark.parametrize("header", ["x-xai-token-auth", "x-grok-anything"])
+def test_the_local_credential_is_dropped_from_any_header_that_carries_it(authorization, header):
+    cred = StoredOpenAICredential(access_token="REAL", refresh_token=None, account_id="u")
+    out = grok_cli.outbound_headers({"Authorization": authorization, header: "Bearer sk-cu-local"}, cred, None)
+    assert out == {"Authorization": "Bearer REAL"}
+
+
 def test_the_conversation_is_keyed_by_the_clis_conv_id():
     assert grok_cli.thread_key({}, {"X-Grok-Conv-Id": "c1", "x-grok-session-id": "s"}) == "c1"
     assert grok_cli.thread_key({"prompt_cache_key": "k"}, {}) == "k"

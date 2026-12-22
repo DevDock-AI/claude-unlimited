@@ -177,6 +177,21 @@ def test_fetch_account_profile_parses_real_response_shape(monkeypatch):
     assert profile.has_claude_max is True
 
 
+def test_fetch_account_profile_sends_the_token_but_never_past_a_redirect(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["sent"] = req.get_header("Authorization")
+        followed = oauth_module.urllib.request.HTTPRedirectHandler().redirect_request(
+            req, None, 302, "Found", {}, "https://elsewhere.example/")
+        seen["after_redirect"] = followed.get_header("Authorization")
+        return _FakeHTTPResponse(json.dumps({"account": {"uuid": "acct-1234"}}).encode())
+
+    monkeypatch.setattr(oauth_module.urllib.request, "urlopen", fake_urlopen)
+    fetch_account_profile("real-token")
+    assert seen == {"sent": "Bearer real-token", "after_redirect": None}
+
+
 def test_fetch_account_profile_raises_on_missing_uuid(monkeypatch):
     def fake_urlopen(req, timeout=None):
         return _FakeHTTPResponse(json.dumps({"account": {}}).encode())
