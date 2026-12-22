@@ -678,7 +678,7 @@ def eco_totals(events: list[UsageEvent]) -> dict:
             modes[e.eco_mode] = modes.get(e.eco_mode, 0) + e.merged_requests
         if e.eco_tokens_saved:
             saved_tokens += e.eco_tokens_saved
-            price = pricing.find_price(e.model)
+            price = pricing.find_price(e.model, at=datetime.fromisoformat(e.timestamp))
             if price is not None:
                 # Saved tokens are INPUT tokens (ECO only shortens what is
                 # sent), and prices are per MILLION tokens.

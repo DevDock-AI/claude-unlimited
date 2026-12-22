@@ -304,3 +304,35 @@ def test_gpt_6x_default_targets_are_priced():
     for model, out in (("gpt-6.1-sol", 10), ("gpt-6.1-terra", 5), ("gpt-6-luna", 0.50)):
         price = find_price(model)
         assert price is not None and price.output_per_mtok == out
+
+
+def _utc(*args):
+    from datetime import datetime, timezone
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+def test_gemini_38_flash_doubles_on_new_years_day():
+    before = pricing.find_price("gemini-3.8-flash", at=_utc(2026, 12, 31, 23, 59))
+    after = pricing.find_price("gemini-3.8-flash", at=_utc(2027, 1, 1))
+    assert (before.input_per_mtok, before.cache_read_per_mtok, before.output_per_mtok) == (0.75, 0.075, 3.75)
+    assert (after.input_per_mtok, after.cache_read_per_mtok, after.output_per_mtok) == (1.50, 0.15, 7.50)
+    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    assert pricing.estimate_cost_usd("gemini-3.8-flash", usage, at=_utc(2027, 1, 2)) == pytest.approx(9.0)
+
+
+def test_gemini_4_cache_writes_are_billed_from_january_12():
+    usage = {"input_tokens": 102_050, "output_tokens": 0, "cache_read_input_tokens": 0}
+    before = pricing.estimate_cost_usd("gemini-4-carbon", usage, at=_utc(2027, 1, 11, 23))
+    after = pricing.estimate_cost_usd("gemini-4-carbon", usage, at=_utc(2027, 1, 12))
+    assert before == pytest.approx(102_050 * 4 / 1e6)
+    assert after == pytest.approx((2_050 * 4 + 100_000 * 5) / 1e6)
+
+
+@pytest.mark.parametrize("model,usage", [
+    ("gemini-4-carbon", {"input_tokens": 4_000, "cache_read_input_tokens": 0}),          # too short to cache
+    ("gemini-4-carbon", {"input_tokens": 2_450, "cache_read_input_tokens": 7_950}),      # small follow-up
+    ("gemini-3.5-flash-lite", {"input_tokens": 100_000, "cache_read_input_tokens": 0}),  # not a Gemini 4
+])
+def test_no_gemini_cache_write_is_charged_where_none_happens(model, usage):
+    assert (pricing.estimate_cost_usd(model, usage, at=_utc(2027, 2, 1))
+            == pricing.estimate_cost_usd(model, usage, at=_utc(2027, 1, 5)))

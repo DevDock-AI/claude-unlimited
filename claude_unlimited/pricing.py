@@ -22,7 +22,8 @@ one that would also match ("claude-opus-4").
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import re
 from typing import Optional
 
@@ -33,7 +34,7 @@ PRICING_FETCHED = "2026-10-31"
 OPENAI_PRICING_SOURCE = "https://platform.openai.com/docs/pricing"
 OPENAI_PRICING_FETCHED = "2026-09-17"
 GEMINI_PRICING_SOURCE = "https://ai.google.dev/gemini-api/docs/pricing"
-GEMINI_PRICING_FETCHED = "2026-12-13"
+GEMINI_PRICING_FETCHED = "2026-12-22"
 
 # Anthropic prices prompt-cache traffic as fixed multiples of the base input
 # rate (uniform across every model family in the table below). Used only
@@ -59,11 +60,17 @@ ANTHROPIC_CACHE_WRITE_MULTIPLIERS = (CACHE_WRITE_5M_INPUT_MULTIPLIER,
 # Anthropic uses.
 OPENAI_CACHE_WRITE_MULTIPLIERS = (1.0, 1.0)
 
-# Gemini prices prompt-cache reads at a fixed fraction of input and has no
-# billed cache WRITES at all: the Gemini 4 models only support implicit
-# caching, which the pricing page describes as a read discount with no write
-# charge. So a write bills as ordinary input, the same 1.0x pair as OpenAI.
-GEMINI_CACHE_WRITE_MULTIPLIERS = (1.0, 1.0)
+# Gemini 4 caching is implicit. Writes bill as ordinary input until 2027-01-12
+# and at 1.25x input from then on; reads stay at 0.05x. Google's usage reply
+# has no field for tokens written, so estimate_cost_usd works them out from the
+# documented rules (https://ai.google.dev/gemini-api/docs/caching): a prompt
+# under 4,096 tokens is not cached, and every request recomputes its last 2,050
+# tokens at the plain input rate, writing the rest only when there are at least
+# that many new ones.
+GEMINI_CACHE_WRITE_MULTIPLIER = 1.25
+GEMINI_CACHE_WRITES_BILLED_FROM = datetime(2027, 1, 12, tzinfo=timezone.utc)
+_GEMINI_CACHE_MIN_PROMPT_TOKENS = 4096
+_GEMINI_CACHE_TAIL_TOKENS = 2050
 
 
 @dataclass(frozen=True)
@@ -132,13 +139,10 @@ MODEL_PRICES: tuple[ModelPrice, ...] = (
     ModelPrice("gpt-6-astra", 10, 12.50, 10, 1, 50),
 
     # Google AI Studio (Gemini API) paid-tier standard rates, per 1M tokens,
-    # read 2026-12-13 from GEMINI_PRICING_SOURCE. Cache-read is the page's
+    # read 2026-12-22 from GEMINI_PRICING_SOURCE. Cache-read is the page's
     # "Context caching price"; implicit caching only, so both write columns
-    # carry the input rate (see GEMINI_CACHE_WRITE_MULTIPLIERS).
-    #
-    # gemini-3.8-flash rises on 2027-01-01: input $0.75 -> $1.50, output
-    # $3.75 -> $7.50, cache read $0.075 -> $0.15. The row below is the rate in
-    # force today; a run after that date is estimated low until it is updated.
+    # carry the input rate. Announced changes are in PRICE_CHANGES and
+    # GEMINI_CACHE_WRITES_BILLED_FROM, which take over on their dates.
     ModelPrice("gemini-4-carbon", 4.00, 4.00, 4.00, 0.20, 20.00),
     ModelPrice("gemini-4-neon", 3.00, 3.00, 3.00, 0.15, 15.00),
     ModelPrice("gemini-4-hydrogen", 1.50, 1.50, 1.50, 0.075, 7.50),
@@ -165,6 +169,25 @@ MODEL_PRICES: tuple[ModelPrice, ...] = (
     ModelPrice("gpt-5-nano", 0.05, 0.05, 0.05, 0.005, 0.40),
     ModelPrice("gpt-5", 1.25, 1.25, 1.25, 0.125, 10),
 )
+
+
+# Announced changes to a MODEL_PRICES row: (effective from, the row then),
+# oldest first. Google states dates without a timezone; UTC is used.
+PRICE_CHANGES: tuple[tuple[datetime, ModelPrice], ...] = (
+    (datetime(2027, 1, 1, tzinfo=timezone.utc),
+     ModelPrice("gemini-3.8-flash", 1.50, 1.50, 1.50, 0.15, 7.50)),
+)
+
+
+def _in_force(price: ModelPrice, at: datetime) -> ModelPrice:
+    """The literal row's rates on `at`."""
+    for since, changed in PRICE_CHANGES:
+        if changed.prefix == price.prefix and at >= since:
+            price = changed
+    if price.prefix.startswith("gemini-4-") and at >= GEMINI_CACHE_WRITES_BILLED_FROM:
+        write = price.input_per_mtok * GEMINI_CACHE_WRITE_MULTIPLIER
+        price = replace(price, cache_write_5m_per_mtok=write, cache_write_1h_per_mtok=write)
+    return price
 
 
 def _price_from_model_info(info, cache_write_multipliers=None) -> Optional[ModelPrice]:
@@ -230,11 +253,13 @@ def _newest_in_family(normalized: str, candidates) -> Optional[ModelPrice]:
 _USE_CURRENT_CATALOGUE = object()  # sentinel: default to model_catalogue.current()
 
 
-def find_price(model: Optional[str], catalogue=_USE_CURRENT_CATALOGUE) -> Optional[ModelPrice]:
+def find_price(model: Optional[str], catalogue=_USE_CURRENT_CATALOGUE,
+               at: Optional[datetime] = None) -> Optional[ModelPrice]:
     """Longest-prefix match, catalogue first, MODEL_PRICES literals when
     the catalogue is unavailable or doesn't carry the model at all.
     `catalogue` exists for tests: pass a Catalogue to inject one, or None
-    to force the literal fallback."""
+    to force the literal fallback. `at` is when the request ran (default
+    now), for a model whose announced price change has a date."""
     if not model:
         return None
     if catalogue is _USE_CURRENT_CATALOGUE:
@@ -279,10 +304,11 @@ def find_price(model: Optional[str], catalogue=_USE_CURRENT_CATALOGUE) -> Option
         # catalogue that only knows Sonnet 5) — its sibling's rate is wrong.
         if best is None or best_len >= len(best.prefix):
             return best_info
-    return best
+    return None if best is None else _in_force(best, at or datetime.now(timezone.utc))
 
 
-def estimate_cost_usd(model: Optional[str], usage: Optional[dict]) -> Optional[float]:
+def estimate_cost_usd(model: Optional[str], usage: Optional[dict],
+                      at: Optional[datetime] = None) -> Optional[float]:
     """Returns None when the model isn't recognized, rather than silently
     guessing $0 or some default rate. `usage` is the raw Anthropic usage
     dict: input_tokens, output_tokens, cache_creation_input_tokens,
@@ -292,7 +318,8 @@ def estimate_cost_usd(model: Optional[str], usage: Optional[dict]) -> Optional[f
     payload doesn't report which TTL (5m vs 1h) was used."""
     if not usage:
         return None
-    price = find_price(model)
+    at = at or datetime.now(timezone.utc)
+    price = find_price(model, at=at)
     if price is None:
         return None
 
@@ -303,6 +330,11 @@ def estimate_cost_usd(model: Optional[str], usage: Optional[dict]) -> Optional[f
 
     multiplier = 1.0
     normalized = (model or "").lower()
+    if (normalized.startswith("gemini-4-") and at >= GEMINI_CACHE_WRITES_BILLED_FROM and not cache_write_tokens
+            and input_tokens + cache_read_tokens >= _GEMINI_CACHE_MIN_PROMPT_TOKENS
+            and input_tokens >= 2 * _GEMINI_CACHE_TAIL_TOKENS):
+        cache_write_tokens = input_tokens - _GEMINI_CACHE_TAIL_TOKENS
+        input_tokens = _GEMINI_CACHE_TAIL_TOKENS
     for prefix, (threshold, tier_multiplier) in LONG_PROMPT_TIERS.items():
         if normalized.startswith(prefix) and input_tokens + cache_write_tokens + cache_read_tokens > threshold:
             multiplier = tier_multiplier
