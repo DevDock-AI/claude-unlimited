@@ -106,6 +106,13 @@ def no_background_threads_outliving_a_test(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_held_credentials():
+    """A login held after a failed save must not leak into the next test."""
+    from claude_unlimited import unsaved_credentials
+    unsaved_credentials.forget_all()
+
+
+@pytest.fixture(autouse=True)
 def no_real_process_signals(monkeypatch):
     """The suite must never find or signal a real process.
 

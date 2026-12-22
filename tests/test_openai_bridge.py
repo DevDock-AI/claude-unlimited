@@ -977,3 +977,45 @@ def test_a_malformed_status_line_is_a_bridge_error_not_a_crash(monkeypatch):
     with pytest.raises(bridge_module.OpenAIBridgeError):
         result = run(_subscription_profile(), _cred(), body)
         list(result.body_chunks)
+
+
+# ---- a Gemini key refused one model, or all of them --------------------------
+
+def _gemini_403():
+    return FakeHTTPResponse(403, {"content-type": "application/json"}, json.dumps({"error": {
+        "status": "PERMISSION_DENIED", "message": "You do not have permission to access this model."}}).encode())
+
+
+def _gemini_ok():
+    return FakeHTTPResponse(200, {"content-type": "text/event-stream"}, b"data: " + json.dumps(
+        {"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]}).encode() + b"\n\n")
+
+
+def _gemini_run(profile_id):
+    body = json.dumps({"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "hi"}]}).encode()
+    result = run(Profile(id=profile_id, name="Gemini", kind="gemini", auth_mode="api_key"), _cred(), body)
+    b"".join(result.body_chunks)
+    return result
+
+
+def test_a_gemini_key_refused_one_model_uses_the_next_and_only_that_key_remembers(monkeypatch):
+    bridge_module.forget_model_substitutions()
+    conns = _install_fake_connections(monkeypatch, [_gemini_403(), _gemini_ok(), _gemini_ok(), _gemini_ok()])
+    assert _gemini_run("key-a").status == 200 and len(conns) == 2
+    assert _gemini_run("key-a").status == 200 and len(conns) == 3   # straight to the one that worked
+    assert _gemini_run("key-b").status == 200 and len(conns) == 4
+    paths = [c.requests[0]["path"] if "path" in c.requests[0] else c.requests[0]["url"] for c in conns]
+    assert paths[1] == paths[2] != paths[0] == paths[3]
+    bridge_module.forget_model_substitutions()
+
+
+def test_a_gemini_key_refused_every_model_counts_as_a_bad_key(monkeypatch):
+    from datetime import datetime, timezone
+    from claude_unlimited import gemini_backend, gemini_models
+    from claude_unlimited.observation import AuthInvalid
+    bridge_module.forget_model_substitutions()
+    conns = _install_fake_connections(monkeypatch, [_gemini_403() for _ in gemini_models.LADDER])
+    result = _gemini_run("key-a")
+    assert result.status == 403 and len(conns) == len(gemini_models.LADDER)
+    assert isinstance(gemini_backend.classify(403, {}, datetime.now(timezone.utc), error_text=result.error_text),
+                      AuthInvalid)

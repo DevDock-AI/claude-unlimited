@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, gemini_models, grok_models, net_scope, oauth_credential, openai_credential, secret_store
+from . import activity, connectors, gemini_models, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -580,6 +580,7 @@ def delete_profile(profile_id: str) -> None:
     # an orphaned Keychain entry is harmless, whereas a config row
     # referencing a missing secret is not.
     secret_store.delete_token(profile_id)
+    unsaved_credentials.forget(profile_id)
     _remove_isolated_login_artifacts(existing)
     activity.record("config", f"{existing.name} removed")
 

@@ -24,8 +24,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from . import activity as activity_module
-from . import openai_credential, secret_store
-from .profiles import _same_chatgpt_user, validate_auth_mode
+from . import oauth_credential, openai_credential, secret_store, unsaved_credentials
+from .profiles import _same_chatgpt_user, update_credential_raw, validate_auth_mode
 from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, save_pool
 
 BUNDLE_VERSION = 1
@@ -102,6 +102,10 @@ def build_export_bundle(
                 cred = secret_store.get_token(p.id)
             except Exception as exc:
                 raise ExportImportError(f"Could not read credential for {p.name!r} from Keychain: {exc}") from exc
+            # A refreshed login the keystore would not take beats the spent one
+            # it still holds. Both encodings name the refresh token alike.
+            cred = unsaved_credentials.newer_than(
+                p.id, oauth_credential.decode(cred).refresh_token, update_credential_raw) or cred
             exported.append(asdict(ExportedProfile(
                 name=p.name, kind=p.kind, base_url=p.base_url, auth_mode=p.auth_mode,
                 priority=p.priority, switch_threshold=p.switch_threshold, enabled=p.enabled,

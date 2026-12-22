@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
-from . import activity, codex_cli, eco, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, usage_history, usage_probe, usage_tracking
+from . import activity, codex_cli, eco, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, unsaved_credentials, usage_history, usage_probe, usage_tracking
 from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
@@ -1801,7 +1801,7 @@ class Gateway:
             stored = secret_store.get_token(p.id)
         except Exception:
             return None
-        cred = oauth_credential.decode(stored)
+        cred = self._latest_oauth_credential(p.id, stored)
         if not cred.refresh_token:
             return None
         was_auth_invalid = rt.state == ProfileState.AUTH_INVALID
@@ -1832,14 +1832,7 @@ class Gateway:
             return None
         if refreshed is None:
             return None  # still within the shared backoff window — not due yet
-        try:
-            profile_repo.update_credential(
-                p.id, refreshed.access_token,
-                refresh_token=refreshed.refresh_token or cred.refresh_token,
-                expires_at=refreshed.expires_at,
-            )
-        except Exception:
-            return None
+        self._save_refreshed_oauth(p, cred, refreshed)
         if was_auth_invalid:
             activity.record("rotation", f"{p.name} — token refreshed automatically, back online")
             return ProfileState.ELIGIBLE
@@ -1870,7 +1863,7 @@ class Gateway:
         if not openai_bridge.refresh_attempt_due(p.id):
             return None  # before the keychain read, same reasoning as above
         try:
-            cred = openai_credential.decode(secret_store.get_token(p.id))
+            cred = openai_bridge.latest_credential(p.id, openai_credential.decode(secret_store.get_token(p.id)))
         except Exception:
             return None
         if not cred.refresh_token:
@@ -2922,6 +2915,29 @@ class Gateway:
             except Exception:
                 pass   # a notification must never break a refresh path
 
+    @staticmethod
+    def _latest_oauth_credential(profile_id: str, stored: str) -> "oauth_credential.StoredOAuthCredential":
+        """The login read from the keystore, or the refreshed one that replaced
+        it when the keystore would not take the replacement."""
+        cred = oauth_credential.decode(stored)
+        held = unsaved_credentials.newer_than(profile_id, cred.refresh_token, profile_repo.update_credential_raw)
+        return oauth_credential.decode(held) if held is not None else cred
+
+    @staticmethod
+    def _save_refreshed_oauth(profile: Profile, spent: "oauth_credential.StoredOAuthCredential",
+                              refreshed: "oauth_login.LoginTokens") -> None:
+        """Stores a refreshed login. Anthropic ROTATES the refresh token, so the
+        one just spent is dead: a replacement the keystore will not take is held
+        in memory (and the save retried) instead of being lost."""
+        refresh_token = refreshed.refresh_token or spent.refresh_token
+        unsaved_credentials.store(
+            profile.id, profile.name, spent.refresh_token,
+            oauth_credential.encode(oauth_credential.StoredOAuthCredential(
+                access_token=refreshed.access_token, refresh_token=refresh_token,
+                expires_at=refreshed.expires_at)),
+            lambda: profile_repo.update_credential(profile.id, refreshed.access_token,
+                                                   refresh_token=refresh_token, expires_at=refreshed.expires_at))
+
     def _maybe_refresh_credential(self, profile: Profile, stored: str) -> str:
         """Proactively refreshes an OAuth Profile's access token before it's
         used, if it's within oauth_credential.EXPIRING_SOON_BUFFER_MS of its
@@ -2945,7 +2961,7 @@ class Gateway:
         real access token exactly as before this existed, so a real 401
         still correctly lands the Profile on AUTH_INVALID rather than this
         method blocking the request pipeline on a refresh failure."""
-        cred = oauth_credential.decode(stored)
+        cred = self._latest_oauth_credential(profile.id, stored)
         if not cred.refresh_token or not oauth_credential.is_expiring_soon(cred):
             return cred.access_token
         try:
@@ -2956,28 +2972,7 @@ class Gateway:
             return cred.access_token
         if refreshed is None:
             return cred.access_token  # still within the shared backoff window — not due yet
-        try:
-            profile_repo.update_credential(
-                profile.id, refreshed.access_token,
-                refresh_token=refreshed.refresh_token or cred.refresh_token,
-                expires_at=refreshed.expires_at,
-            )
-        except Exception as exc:
-            # Anthropic ROTATES the refresh token on every refresh: the one we
-            # just spent is now dead server-side. If persisting the replacement
-            # fails we are left holding an invalidated token, every future
-            # refresh fails with invalid_grant, and the Profile ends up needing
-            # a full manual re-auth. This used to be a bare `pass`, so the one
-            # failure that causes exactly that left no trace anywhere and had
-            # to be inferred. This request still succeeds on the
-            # token we just got — but say so loudly, because it is the last
-            # one that will work.
-            activity.record("error", f"{profile.name} — could not save refreshed credential",
-                             meta=f"re-auth will be required: {str(exc)[:160]}")
-            notifications.notify_if_enabled(
-                "needs_attention", "Claude Unlimited",
-                f"{profile.name}: could not save its refreshed login — it will need re-authentication.",
-                load_pool().settings)
+        self._save_refreshed_oauth(profile, cred, refreshed)
         return refreshed.access_token
 
     def force_active(self, profile_id: str) -> bool:

@@ -26,7 +26,7 @@ from typing import Iterator, Optional
 from urllib.parse import urlsplit
 
 from . import activity, codex_state, openai_credential, openai_login, refresh_backoff, responses_backend
-from . import openai_translate
+from . import gemini_backend, openai_translate, unsaved_credentials
 from .upstream import _connect as upstream_connect
 from .openai_translate import user_turn_index
 from .config import Profile
@@ -300,10 +300,21 @@ def _refresh_if_needed(profile: Profile, cred: openai_credential.StoredOpenAICre
     has no refresh_token or expiry to check. A failure is a silent no-op:
     the request goes out with whatever credential is on hand, and a 401 from
     the request itself is what drives AUTH_INVALID."""
+    cred = latest_credential(profile.id, cred)
     if not cred.refresh_token or not openai_credential.is_expiring_soon(
             cred.access_token, fallback_expires_at=cred.expires_at):
         return cred
     return refresh_now(profile.id, cred, profile_name=profile.name, kind=profile.kind) or cred
+
+
+def latest_credential(profile_id: str,
+                      cred: openai_credential.StoredOpenAICredential,
+                      ) -> openai_credential.StoredOpenAICredential:
+    """`cred` as read from the keystore, or the refreshed login that replaced
+    it when the keystore would not take the replacement."""
+    from . import profiles as profile_repo
+    held = unsaved_credentials.newer_than(profile_id, cred.refresh_token, profile_repo.update_credential_raw)
+    return openai_credential.decode(held) if held is not None else cred
 
 
 def refresh_attempt_due(profile_id: str) -> bool:
@@ -457,15 +468,17 @@ def refresh_now(profile_id: str,
         client_id=cred.client_id,
         expires_at=time.time() + refreshed.expires_in if refreshed.expires_in else None,
     )
-    try:
-        from . import profiles as profile_repo
+    encoded = openai_credential.encode(new_cred)
+    from . import profiles as profile_repo
+    # Held in memory if the keystore refuses it: the refresh token stored there
+    # is now spent.
+    unsaved_credentials.store(
+        profile_id, profile_name or profile_id, cred.refresh_token, encoded,
         # update_credential_raw, NOT update_credential: the latter re-encodes
         # through oauth_credential.py's Anthropic-specific blob shape, which
         # would wrap this already-encoded JSON string inside another one and
         # break every future decode.
-        profile_repo.update_credential_raw(profile_id, openai_credential.encode(new_cred))
-    except Exception:
-        pass  # the refreshed credential still serves this request even if persisting failed
+        lambda: profile_repo.update_credential_raw(profile_id, encoded))
     return new_cred
 
 
@@ -522,7 +535,10 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     # is honoured as the first candidate but is not the only one: a pinned
     # model that gets retired should degrade to a working one rather than take
     # the Profile down with it.
-    first_choice = _substitute_model(parts.hostname, target.model) if fmt.uses_model_ladder else target.model
+    # What a Gemini key may use is decided per key (project), so what one key
+    # was refused says nothing about the next one.
+    model_scope = f"{parts.hostname}#{profile.id}" if backend.kind == "gemini" else parts.hostname
+    first_choice = _substitute_model(model_scope, target.model) if fmt.uses_model_ladder else target.model
     candidates = [first_choice]
     if fmt.uses_model_ladder:
         # Scoped to formats served by the Codex backend, whose lineup the
@@ -555,6 +571,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     served_model = None
     attempts = [(m, replay_reasoning) for m in candidates]
     effort_fixed: set = set()
+    no_access: set = set()   # models this Gemini key was refused
     index = 0
     while index < len(attempts):
         model, replay_reasoning = attempts[index]
@@ -594,7 +611,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             raise OpenAIBridgeError(f"Could not reach {attempt_parts.hostname}: {exc}") from exc
 
         if resp.status < 400:
-            _remember_substitution(parts.hostname, target.model, model)
+            _remember_substitution(model_scope, target.model, model)
             served_model = model
             break
 
@@ -634,7 +651,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             attempts.insert(index, (model, False))
             continue
 
-        if model != candidates[-1] and _looks_like_model_rejection(status, text):
+        if backend.kind == "gemini" and gemini_backend.refuses_only_the_model(status, text):
+            no_access.add(model)
+        if model != candidates[-1] and (model in no_access or _looks_like_model_rejection(status, text)):
             continue
 
         def _error_chunks(raw: bytes = raw) -> Iterator[bytes]:
@@ -642,7 +661,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             yield json.dumps({"type": "error", "error": {"type": "api_error", "message": message}}).encode("utf-8")
 
         return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks(),
-                                  error_text=text)
+                                  # Refused on every model there is: that is
+                                  # the key, so classify it as a bare 403.
+                                  error_text=None if no_access.issuperset(candidates) else text)
 
     assert resp is not None and conn is not None  # candidates is never empty
     response_headers = dict(resp.getheaders())

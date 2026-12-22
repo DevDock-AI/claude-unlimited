@@ -21,11 +21,14 @@ def set_token(profile_id: str, token: str) -> None:
     # is needed. Deleting first would risk losing the credential entirely if
     # the add then failed (locked Keychain, disk full, permission denial).
     service = _service(profile_id)
-    subprocess.run(
+    cp = subprocess.run(
         ["security", "add-generic-password", "-U", "-a", profile_id, "-s", service, "-w", token],
-        check=True,
         stdout=subprocess.DEVNULL,
     )
+    if cp.returncode != 0:
+        # Not check=True: that exception's text is the whole command line,
+        # token included, and callers put exception text in logs and replies.
+        raise subprocess.CalledProcessError(cp.returncode, ["security", "add-generic-password"])
 
 
 def get_token(profile_id: str) -> str:
