@@ -213,6 +213,22 @@ def test_update_profile_rejects_unknown_field(fake_store):
         profiles.update_profile(p.id, kind="api")
 
 
+def test_a_subscription_profile_cannot_be_switched_to_an_api_key_pointed_elsewhere(fake_store):
+    # Switching auth_mode would send the stored ChatGPT login to the new base_url.
+    p = profiles.create_profile(name="GPT", kind="codex", credential="tok-12345678",
+                                auth_mode="chatgpt_subscription", account_uuid="u1")
+    with pytest.raises(profiles.ValidationError):
+        profiles.update_profile(p.id, auth_mode="api_key", base_url="https://other.example/v1")
+    assert profiles.load_pool().get(p.id).auth_mode == "chatgpt_subscription"
+    # Re-sending the same mode, as an export round trip does, is still fine.
+    assert profiles.update_profile(p.id, auth_mode="chatgpt_subscription", priority=3).priority == 3
+
+
+def test_an_api_profile_may_still_switch_between_its_own_auth_modes(fake_store):
+    p = profiles.create_profile(name="Key", kind="api", credential="sk-12345678", auth_mode="api_key")
+    assert profiles.update_profile(p.id, auth_mode="bearer").auth_mode == "bearer"
+
+
 def test_update_missing_profile_raises(fake_store):
     with pytest.raises(profiles.ProfileRepositoryError):
         profiles.update_profile("nonexistent", priority=1)

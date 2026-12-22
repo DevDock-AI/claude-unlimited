@@ -483,6 +483,15 @@ def update_profile(profile_id: str, **changes) -> Profile:
         existing = pool.get(profile_id)
         if existing is None:
             raise ProfileRepositoryError(f"No profile with id {profile_id!r}.")
+        # The stored credential belongs to the auth_mode it was saved with. A
+        # subscription login switched to "api_key" would be sent, with a new
+        # base_url, to whatever host that names, so only an api-kind Profile
+        # (whose modes are two ways of sending the same key) may change it.
+        if (existing.kind != "api" and "auth_mode" in changes
+                and changes["auth_mode"] != existing.auth_mode):
+            raise ValidationError(
+                f"A {existing.kind} Profile's auth_mode cannot be changed; "
+                "add a new Profile for the other sign-in method.")
 
         updated = replace(existing, **changes)
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
