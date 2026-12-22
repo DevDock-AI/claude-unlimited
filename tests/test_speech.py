@@ -247,7 +247,8 @@ def test_every_setting_survives_a_save_and_load(pool_env):
                    "model_parity": {"rows": []}, "eco_tier": "light", "speech_level": "ultra",
                    "codex_spend_credits": True, "return_to_preferred": True, "codex_cli_serving": True,
                    "fable_limit_all_profiles": True, "context_1m": "prefer_200k",
-                   "grok_model_parity": [{"claude_model": "claude-opus-5-5"}], "grok_cli_serving": True}
+                   "grok_model_parity": [{"claude_model": "claude-opus-5-5"}], "grok_cli_serving": True,
+                   "gemini_model_parity": [{"claude_model": "claude-opus-5-5"}]}
     assert set(non_default) == {f.name for f in fields(Settings)}, "add the new field to this test"
     save_pool(Pool(profiles=[], settings=Settings(**non_default)))
     loaded = load_pool().settings

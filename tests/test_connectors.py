@@ -48,4 +48,4 @@ def test_only_oauth_requires_account_uuid():
 
 
 def test_every_kind_is_registered():
-    assert set(connectors.CONNECTORS) == {"oauth", "api", "codex", "grok"}
+    assert set(connectors.CONNECTORS) == {"oauth", "api", "codex", "grok", "gemini"}

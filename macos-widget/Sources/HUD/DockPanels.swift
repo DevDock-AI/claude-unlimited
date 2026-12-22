@@ -256,6 +256,7 @@ extension DockPalette {
         static let codex  = Color(red: 0.059, green: 0.478, blue: 0.431)   // #0F7A6E
         static let grok   = Color(red: 0.227, green: 0.239, blue: 0.271)   // #3A3D45
         static let claude = Color(red: 0.659, green: 0.271, blue: 0.165)   // #A8452A
+        static let gemini = Color(red: 0.102, green: 0.451, blue: 0.910)   // #1A73E8
     }
 
     var good: Color { isDark ? Palette.good : Lit.good }
@@ -316,6 +317,7 @@ extension DockPalette {
         switch kind {
         case "codex": return isDark ? Palette.codex : Lit.codex
         case "grok":  return isDark ? Palette.grok : Lit.grok
+        case "gemini": return isDark ? Palette.gemini : Lit.gemini
         case "api":   return textDim
         default:      return isDark ? Palette.accent : Lit.accent
         }
@@ -330,6 +332,7 @@ extension DockPalette {
         case "codex": return Lit.codex
         case "grok":  return Lit.grok
         case "oauth": return Lit.claude
+        case "gemini": return Lit.gemini
         default:      return Color(white: 0.36)
         }
     }

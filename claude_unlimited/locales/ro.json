@@ -388,6 +388,9 @@
   "help.grok.title": "Grok (xAI)",
   "help.grok.sub": "Un abonament SuperGrok în pool, și grok CLI al xAI servit din el",
   "help.grok.body": "Adaugă unul cu cu add-grok-account: se autentifică într-un GROK_HOME de unică folosință, păstrează credențialul în keychain-ul sistemului și nu atinge niciodată ~/.grok al tău. Apoi contul intră în rotație ca un cont cu limită săptămânală, cu modelele Claude mapate la modele Grok în Setări. cu grok pornește în schimb grok CLI real pe pool, după ce activezi asta în Setări. add-grok-account afișează avertismentul înainte de autentificare, și merită citit de două ori: cererile pe care le servește un cont Grok sunt traficul Claude Code, trimis către backendul Grok CLI al xAI și identificat drept grok CLI, cu user agentul, versiunea clientului și ID-urile conversației. xAI nu a spus dacă acest lucru este permis și poate încălca termenii lor, așa că un cont folosit astfel poate fi limitat sau restricționat. Riscul este al tău.",
+  "help.gemini.title": "Gemini (Google AI Studio)",
+  "help.gemini.sub": "O cheie API Google în pool, lângă conturile tale Claude",
+  "help.gemini.body": "Adaugă una în Adaugă profil → Gemini cu o cheie API Google AI Studio: fără autentificare în browser, fără abonament. Un profil Gemini direcționează modelele tale Claude prin modele Gemini, deci participă la rotație și la distribuirea sesiunilor ca orice alt cont, iar fiecare profil își poate fixa propriul URL de bază, model și efort de raționament. În Setări → Maparea modelelor Gemini se află tabelul Claude → Gemini, cu un rând pentru fiecare model Claude. Consumul este citit din tokenii pe care Google îi raportează la fiecare răspuns, iar fereastra de context a fiecărui model Gemini este bugetată la fel ca o fereastră Codex, așa că un tur care nu ar încăpea rămâne pe un cont care îl poate duce.",
   "help.more.title": "Unde se întâmplă restul",
   "help.more.body": "Adăugarea și eliminarea Profilurilor, pragurile, prioritatea, limitele de buget, Export/Import și notificările sunt gestionate chiar aici, în Dashboard — nu din linia de comandă. Comenzile de mai sus sunt doar pentru ciclul de viață al daemon-ului însuși.",
   "profile.tokens_used": "Tokenuri folosite",
@@ -746,5 +749,17 @@
   "settings.grok_parity.col_model": "Model Grok",
   "settings.grok_parity.col_effort": "Efort Grok",
   "settings.grok_parity.cost_note": "Nivelurile și eforturile mai mari consumă mai mult din limita săptămânală a unui plan Grok.",
-  "modal.detail.grok_model_help_auto": "Momentan mapat din modelul Claude cerut — vezi Maparea modelelor Grok în Setări"
+  "modal.detail.grok_model_help_auto": "Momentan mapat din modelul Claude cerut — vezi Maparea modelelor Grok în Setări",
+  "modal.add_profile.kind_gemini": "Gemini (Google AI Studio)",
+  "modal.add_profile.type_gemini_desc": "Direcționează prin modelele Gemini cu o cheie API Google AI Studio",
+  "modal.add_profile.gemini_base_url_label": "URL de bază (gol = generativelanguage.googleapis.com; doar https://)",
+  "modal.add_profile.gemini_base_url_placeholder": "https://generativelanguage.googleapis.com/v1beta",
+  "modal.add_profile.gemini_credential_label": "Cheie API Gemini",
+  "modal.add_profile.gemini_credential_placeholder": "AIza...",
+  "modal.detail.gemini_model_help_auto": "Momentan mapat din modelul Claude cerut — vezi Maparea modelelor Gemini în Setări",
+  "profiles.kind_gemini_api": "API Gemini",
+  "profiles.kind_gemini_badge": "API Gemini",
+  "settings.gemini_parity.col_model": "Model Gemini",
+  "settings.gemini_parity.col_effort": "Efort Gemini",
+  "settings.gemini_parity.cost_note": "Nivelurile și eforturile de gândire mai mari cresc consumul de tokeni Gemini."
 }

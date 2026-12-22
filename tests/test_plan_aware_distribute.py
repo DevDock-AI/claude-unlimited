@@ -233,3 +233,29 @@ def test_every_degenerate_capacity_in_the_pool_leaves_the_weights_unchanged(monk
     monkeypatch.setattr(plan_capacity, "capacity", lambda kind, plan: 0)
     candidates = [weekly("a", plan="x"), weekly("b", 80.0, 30, plan="y")]
     assert _branch_weights(candidates, NOW) == old_branch_weights(candidates, NOW)
+
+
+# ---- a key billed per token weighs as a key, not as a subscription ----------
+
+def test_a_gemini_key_weighs_as_a_key_rather_than_as_a_fresh_subscription():
+    # router.py is handed a snapshot, not a Profile, so the old
+    # getattr(p, "auth_mode") was always None and a Gemini key in a mixed pool
+    # weighed like a subscription with a whole week left (0.595 against 0.1 for
+    # an api key). gateway sets per_token from _bills_per_token for this.
+    subscription = weekly("sub", percent_7d=20.0, hours=100.0)
+    key = rt("gemini-key", kind="gemini", per_token=True)
+    api_key = rt("api-key", kind="api")
+    weights = _branch_weights([subscription, key, api_key], NOW)
+    assert weights["gemini-key"] == pytest.approx(router._MIN_BRANCH_WEIGHT)
+    assert weights["gemini-key"] == weights["api-key"]
+    assert weights["sub"] > weights["gemini-key"]
+
+
+def test_a_subscription_keeps_its_weekly_weight():
+    # Profile.auth_mode defaults to "api_key" even on a Claude subscription.
+    # Copying that field onto the runtime would flatten every subscription to
+    # the floor, so per_token comes from the credential, not from auth_mode.
+    weights = _branch_weights([weekly("sub", percent_7d=20.0, hours=100.0),
+                               rt("other", last_usage_percent_7d=20.0,
+                                  resets_at_7d=NOW + timedelta(hours=100))], NOW)
+    assert weights["sub"] > router._MIN_BRANCH_WEIGHT

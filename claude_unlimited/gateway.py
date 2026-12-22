@@ -111,6 +111,21 @@ def _client_label(headers: dict) -> str:
     return ua[:60]
 
 
+def _bills_per_token(profile: Profile) -> bool:
+    """Whether this Profile is charged per token rather than by subscription,
+    so a token_threshold budget applies.
+
+    Kind "api" always is. A registry kind is per-token when it authenticates
+    with an API key rather than the kind's own subscription login (a Gemini
+    key, a Grok key); those used to fall through every budget check. A Claude
+    OAuth Profile never is, whatever auth_mode a leftover field carries."""
+    if profile.kind in ("api", "oauth"):
+        return profile.kind == "api"
+    if responses_backend.for_kind(profile.kind) is not None:
+        return getattr(profile, "auth_mode", None) == "api_key"
+    return getattr(profile, "auth_mode", None) == "api_key"
+
+
 def _filter_openai_headers(headers: dict[str, str]) -> dict[str, str]:
     """The codex-kind analogue of proxy.filter_response_headers — restricts
     an OpenAI backend response's headers to openai_observation.py's own
@@ -961,11 +976,11 @@ class Gateway:
         # built an object per stored event made both scale with the size of
         # the user's whole history.
         tokens_by_profile = None
-        if any(p.kind == "api" and p.token_threshold for p in pool.profiles):
+        if any(_bills_per_token(p) and p.token_threshold for p in pool.profiles):
             tokens_by_profile = usage_history.totals_by_profile()
 
         def _over_token_budget(p: Profile) -> bool:
-            if p.kind != "api" or not p.token_threshold or tokens_by_profile is None:
+            if not _bills_per_token(p) or not p.token_threshold or tokens_by_profile is None:
                 return False
             return tokens_by_profile.get(p.id, {}).get("tokens", 0) >= p.token_threshold
 
@@ -1002,6 +1017,9 @@ class Gateway:
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, plan=p.plan,
+                    # Charged per token, so router.py treats it as a key rather
+                    # than as a subscription with a weekly window to spend.
+                    per_token=_bills_per_token(p),
                     state=restored_state,
                     credential_seen=p.credential_updated_at,
                     may_spend_credits=_may_spend_credits(p, pool.settings),
@@ -1062,7 +1080,7 @@ class Gateway:
                     # here, instead of leaving it stuck until the next
                     # real request notices.
                     new_state = ProfileState.ELIGIBLE
-                elif (rt.state == ProfileState.EXHAUSTED and p.kind == "api"
+                elif (rt.state == ProfileState.EXHAUSTED and _bills_per_token(p)
                         and p.token_threshold and not _over_token_budget(p)):
                     # Same idea for a token-budget-triggered EXHAUSTED —
                     # raising token_threshold above the current lifetime
@@ -1102,6 +1120,10 @@ class Gateway:
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, state=new_state,
+                    # Re-read every tick, like plan: the rebuild below runs on
+                    # every poll and would otherwise drop a key back to a
+                    # subscription's weight.
+                    per_token=_bills_per_token(p),
                     # Configuration, re-read every tick: a plan found or changed
                     # by a later profile read must reach the router, and a
                     # rebuild that forgot it would drop it a second later.
