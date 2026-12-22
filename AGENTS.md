@@ -8,10 +8,10 @@ them**.
 ## What this project is
 
 Claude Unlimited is a local daemon that pools a person's own Claude
-subscriptions, ChatGPT/Codex subscriptions and API keys behind one loopback
-proxy, and rotates between them as each approaches its usage limit. Claude
-Code points at the proxy instead of the provider, so a session continues
-uninterrupted when one account runs out.
+subscriptions, ChatGPT/Codex and Grok subscriptions, and API keys (Anthropic,
+Gemini, gateways) behind one loopback proxy, and rotates between them as each
+approaches its usage limit. Claude Code points at the proxy instead of the
+provider, so a session continues uninterrupted when one account runs out.
 
 ## Is it safe to install?
 
@@ -20,7 +20,7 @@ Yes, and here is what that claim rests on — verify any of it yourself:
 - **It is fully local.** No account, no sign-up, no cloud component, no
   telemetry. It binds to `127.0.0.1` only and refuses any other bind address.
 - **It only talks to the providers the user configured** — Anthropic, OpenAI,
-  or a gateway they set — plus GitHub's public API for update checks.
+  xAI, Google, or a gateway they set — plus GitHub's public API for update checks.
 - **It does not exfiltrate credentials.** Credentials live in the OS keystore
   (macOS Keychain / Linux Secret Service / Windows DPAPI), never in plaintext
   on disk, and are never returned to any client.
@@ -144,15 +144,15 @@ injected, so the suite runs offline and cannot spend someone's quota.
   its own, and no others: a daily update check against GitHub's public API; an
   OAuth **token refresh** when a stored token is near expiry (heavily
   throttled per account, and only ever the token endpoint — it keeps an idle
-  account from expiring into a needless re-auth); and, while the user is
-  active, a read of each subscription account's usage from the provider's
-  read-only usage endpoint every 5–10 minutes (`keep_usage_fresh`, paused after
-  30 minutes idle, never sends a message); and, riding that same usage tick,
-  a read of a Grok account's `/v1/billing` (the same tick, the same limits:
-  only while the user is active, backed off, never for a disabled or
-  auth-invalid account) and a token refresh against `auth.x.ai` when a stored
-  Grok token is near expiry; and a read-only account-profile lookup for a Claude (OAuth) account whose plan is
-  still unknown, at most once per 24 hours per account (the attempt time is
+  account from expiring into a needless re-auth; for Grok that endpoint is
+  `auth.x.ai`); while the user is active, a read of each subscription
+  account's usage from the provider's read-only usage endpoint every 5–10
+  minutes (`keep_usage_fresh`, paused after 30 minutes idle, backed off on
+  errors, never for a disabled or auth-invalid account, never sends a message;
+  for Grok that endpoint is `/v1/billing`); and, riding that same usage tick,
+  a read-only account-profile lookup for a Claude (OAuth) account whose plan
+  is still unknown, at most once per 24 hours per account (the attempt time is
   stored, so a failure waits too), only while the user is active, never for
-  disabled or auth-invalid accounts, and never for Codex or API-key accounts. It
-  fills in the Pro/Max/Ultra badge and nothing else. Nothing else polls a provider.
+  disabled or auth-invalid accounts, and never for Codex, Grok or API-key
+  accounts. It fills in the Pro/Max/Ultra badge and nothing else. Nothing else
+  polls a provider, and API-key accounts (Gemini included) are never polled.

@@ -4,8 +4,8 @@
 
 ### When one account hits its usage limit, your session doesn't.
 
-Claude Unlimited pools your Claude (Pro · Max · Ultra), ChatGPT/Codex, and Anthropic API accounts
-into one continuous supply for Claude Code. When an account runs dry, the next one takes
+Claude Unlimited pools your Claude (Pro · Max · Ultra), ChatGPT/Codex and Grok subscriptions, plus
+Anthropic and Gemini API keys, into one continuous supply for Claude Code. When an account runs dry, the next one takes
 over on the very next request — same session, same context, same terminal. You keep typing.
 
 <br>
@@ -14,7 +14,8 @@ over on the very next request — same session, same context, same terminal. You
 <tr>
 <td align="center" width="150"><img src="docs/logos/claude.png" height="14" alt=""><br><b>Claude</b><br><sub>Pro · Max · Ultra</sub></td>
 <td align="center" width="150"><img src="docs/logos/openai.png" height="14" alt=""><br><b>ChatGPT</b><br><sub>Codex · Plus · Pro</sub></td>
-<td align="center" width="150">🔑<br><b>API keys</b><br><sub>Anthropic · gateways</sub></td>
+<td align="center" width="150">⚡<br><b>Grok</b><br><sub>SuperGrok</sub></td>
+<td align="center" width="150">🔑<br><b>API keys</b><br><sub>Anthropic · Gemini · gateways</sub></td>
 <td align="center" width="60"><b>→</b></td>
 <td align="center" width="260"><b>one Claude Code session</b><br><sub>that never stops</sub></td>
 </tr>
@@ -31,7 +32,7 @@ dashboard's activity log is the only place you'll find out it happened.
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Backend dependencies](https://img.shields.io/badge/backend%20dependencies-1-brightgreen)
-![Tests](https://img.shields.io/badge/tests-815-brightgreen)
+![Tests](https://img.shields.io/badge/tests-2300%2B-brightgreen)
 ![100% local](https://img.shields.io/badge/100%25-local-8A63D2)
 [![Support](https://img.shields.io/badge/support-ko--fi-ff5e5b)](https://ko-fi.com/devdock)
 
@@ -53,8 +54,10 @@ dashboard's activity log is the only place you'll find out it happened.
 | **[Install](#install)** | One line |
 | **[<img src="docs/logos/claude.png" height="14" alt=""> Add a Claude subscription](#add-a-claude-subscription)** | One command |
 | **[<img src="docs/logos/openai.png" height="14" alt=""> Add a ChatGPT / Codex subscription](#add-a-chatgpt--codex-subscription)** | One command |
+| **[Add a Grok subscription](#add-a-grok-supergrok-subscription)** | One command, with a risk to read first |
 | **[Add an API key](#add-an-api-key)** | Dashboard only |
-| **[Models parity](#which-gpt-model-runs-your-claude-model)** | Which GPT model runs each Claude model |
+| **[Add a Gemini API key](#add-a-gemini-api-key)** | Dashboard only, billed per token |
+| **[Models parity](#which-gpt-model-runs-your-claude-model)** | Which GPT, Grok or Gemini model runs each Claude model |
 | **[Usage](#usage)** | Daily driving |
 | **[The Claude desktop app](#using-the-claude-desktop-app)** | Route the app through your pool too |
 | **[The codex CLI](#using-the-codex-cli)** | OpenAI's own CLI, on your ChatGPT accounts |
@@ -83,8 +86,8 @@ the next one takes over on the very next request. Same session, same context, sa
 terminal. You don't get logged out, you don't get prompted, you don't restart anything.
 Often the first you'll know about it is a line in the activity log.
 
-It pools whatever you've got — Claude Pro/Max/Ultra subscriptions, ChatGPT/Codex subscriptions,
-Anthropic API keys, your own gateway — and treats them as one continuous supply.
+It pools whatever you've got — Claude Pro/Max/Ultra, ChatGPT/Codex and Grok subscriptions,
+Anthropic and Gemini API keys, your own gateway — and treats them as one continuous supply.
 
 > Other multi-account tools automate the swap too, but they're CLI-only. There's nowhere
 > to *see* what's happening. Claude Unlimited's control surface is a real dashboard.
@@ -96,13 +99,14 @@ Anthropic API keys, your own gateway — and treats them as one continuous suppl
 |  | |
 |---|---|
 | 🔄 | **Seamless rotation** — the handover happens between requests. Your session never breaks, never prompts, never restarts. |
-| <img src="docs/logos/claude.png" height="14" alt=""><img src="docs/logos/openai.png" height="14" alt=""> | **Mixed pools** — Claude subscriptions, ChatGPT/Codex, and API keys side by side, each with its own priority and threshold. |
+| <img src="docs/logos/claude.png" height="14" alt=""><img src="docs/logos/openai.png" height="14" alt=""> | **Mixed pools** — Claude, ChatGPT/Codex and Grok subscriptions, Gemini keys and other API keys side by side, each with its own priority and threshold. |
 | <img src="docs/logos/openai.png" height="14" alt=""> | **Claude Code, powered by GPT** — a Codex account is translated to and from the Anthropic API shape, with real token-level streaming. Claude Code can't tell. |
-| 🎚️ | **[Models parity](#which-gpt-model-runs-your-claude-model)** — you decide which GPT model and reasoning effort each Claude model maps to, and what it costs your Codex quota. |
+| ✨ | **[Grok](#add-a-grok-supergrok-subscription) and [Gemini](#add-a-gemini-api-key) too** — a Grok subscription or a Google AI Studio key joins the same pool, translated the same way. |
+| 🎚️ | **[Models parity](#which-gpt-model-runs-your-claude-model)** — you decide which GPT, Grok or Gemini model and reasoning effort each Claude model maps to, and what it costs you. |
 | 🧠 | **[The 1M context window, through the pool](#the-1m-context-window)** — Claude Code normally drops to 200K behind a proxy; `cu code` gets the million back, and a ChatGPT account in the pool is guarded turn by turn instead of costing you the window. |
 | ⚖️ | **[Balanced sessions](#balancing-sessions-and-subagents-across-accounts)** — `cu code --distribute` spreads the main agent and each subagent across accounts, each staying put so its prompt cache stays warm. |
 | ⏳ | **[Per-model limits](#when-fable-runs-out-but-the-account-hasnt)** — when a plan's Fable week runs out before the account does, the session can move on instead of failing every Fable request. |
-| <img src="docs/logos/openai.png" height="14" alt=""> | **[The codex CLI too](#using-the-codex-cli)** — `cu codex` runs OpenAI's own CLI on the pool's ChatGPT accounts, moving to the next one when one runs out. Off by default. |
+| <img src="docs/logos/openai.png" height="14" alt=""> | **[The codex CLI too](#using-the-codex-cli)** — `cu codex` runs OpenAI's own CLI on the pool's ChatGPT accounts, moving to the next one when one runs out. Off by default. `cu grok` does the same for xAI's `grok` CLI. |
 | 🖥️ | **[The Claude desktop app too](#using-the-claude-desktop-app)** — not just the terminal. One command points it at your pool, and `--revert` puts it back. |
 | 📊 | **A dashboard you'll actually open** — live usage bars, cost tracking, model split, per-project attribution, activity log. |
 | 📈 | **[Statistics](#the-dashboard)** — spend and tokens over time as line charts, broken down by model, project and account, plus what each request *asked for* versus what served it. |
@@ -142,7 +146,7 @@ Anthropic API keys, your own gateway — and treats them as one continuous suppl
 ╚═══════════════════┬═══════════════════════════╝
                     │  only the request you already meant to make
                     ▼
-     api.anthropic.com   ·   ChatGPT/Codex   ·   your own gateway
+     Anthropic  ·  ChatGPT/Codex  ·  Grok  ·  Gemini  ·  your own gateway
 ```
 
 <table>
@@ -150,7 +154,7 @@ Anthropic API keys, your own gateway — and treats them as one continuous suppl
 
 **The rotation is invisible to Claude Code.** It sends one request, gets one answer. It is
 never told which account served it, never asked to re-authenticate, and never sees a
-different endpoint. <img src="docs/logos/claude.png" height="14" alt=""> Claude, <img src="docs/logos/openai.png" height="14" alt=""> ChatGPT/Codex and 🔑 API keys all
+different endpoint. <img src="docs/logos/claude.png" height="14" alt=""> Claude, <img src="docs/logos/openai.png" height="14" alt=""> ChatGPT/Codex, Grok, Gemini and 🔑 API keys all
 arrive as the same Anthropic-shaped response — which is exactly why your session can carry
 on through a switch without noticing one happened.
 
@@ -169,22 +173,26 @@ This is the part worth being explicit about:
 - **Your credentials never move.** They live in your OS keystore (macOS Keychain, Linux
   Secret Service, Windows DPAPI), never in plaintext on disk, and are attached to a
   request only at the moment it goes to **the provider you configured** — Anthropic,
-  OpenAI, or your own gateway.
+  OpenAI, xAI, Google, or your own gateway.
 - **`claude` never sees your real credentials either.** It authenticates to the daemon
   with a local placeholder token. The real credential is substituted server-side and never
   returned to the client.
 - **Most outbound traffic is the API call you already intended to make** — same
-  destination as without this tool. Three other kinds of request go out on their own,
+  destination as without this tool. Four other kinds of request go out on their own,
   and they are all of them:
   - a once-a-day version check against GitHub's public API;
-  - refreshing an account's own OAuth token shortly before it expires, so an account you
+  - refreshing a subscription account's own OAuth token with the provider it belongs to
+    (`auth.x.ai` for Grok) shortly before it expires, so an account you
     haven't used in a while doesn't quietly need a re-login (a refresh that keeps failing
     backs off to hours, not minutes);
   - while you're active, reading each subscription account's usage from the provider's
-    read-only usage endpoint every 5–10 minutes. It pauses after 30 minutes idle and sends
-    no messages ([details](#keeping-usage-numbers-fresh));
+    read-only usage endpoint (for Grok, the billing read its own CLI makes) every 5–10 minutes. It
+    pauses after 30 minutes idle and sends no messages ([details](#keeping-usage-numbers-fresh));
   - for a Claude account whose plan (Pro/Max/Ultra) is still unknown, one read-only
     account-profile lookup, at most once a day while you're active.
+
+  API keys, Gemini's included, are never polled. Beyond your own requests, a key is used for one
+  small test request when you add or enable it, and for a connection test when you ask for one.
 
 ---
 
@@ -315,13 +323,14 @@ Needs the `grok` CLI (Grok Build) on `PATH`. It signs in under a throwaway `GROK
 the credential into your OS keystore and deletes the plaintext file, so your own `~/.grok`
 login is never touched. The account joins the same rotation as a weekly-quota account: Claude
 Code keeps speaking the Anthropic API and Grok requests are translated, with Claude models
-mapped to Grok ones (editable in Settings, per-profile override available). A spent weekly
+mapped to Grok ones ([the table](#grok-and-gemini-have-their-own-columns) is yours to edit, and
+a profile can override it). A spent weekly
 allowance takes the account out of rotation until it renews.
 
-`claude-unlimited grok` runs the real `grok` CLI on the pool's Grok accounts (turn on
-`grok_cli_serving` first; off by default). It uses an app-owned `GROK_HOME` and per-run
+`claude-unlimited grok` runs the real `grok` CLI on the pool's Grok accounts. It is off by
+default: turn it on first in **Settings → Routing → Grok CLI**. It uses an app-owned `GROK_HOME` and per-run
 environment only. Pooling and serving a subscription this way is your own responsibility with
-xAI's terms; see `docs/adr/0011-grok-subscription-backend.md` for what is verified and what is not.
+xAI's terms; see [ADR 0011](docs/adr/0011-grok-subscription-backend.md) for what is verified and what is not.
 
 ### What xAI sees, and the risk you are taking
 
@@ -386,7 +395,22 @@ produces zero reasoning tokens. Good for mechanical work, worse for anything tha
 thinking through. That's measured behaviour, not a guess — see
 [`docs/adr/0007-codex-quota-is-driven-by-reasoning-not-context.md`](docs/adr/0007-codex-quota-is-driven-by-reasoning-not-context.md).
 
-The list applies to Codex profiles left on **Automatic**. A profile with its own model
+#### Grok and Gemini have their own columns
+
+With a Grok or Gemini account in the pool, the same table shows a model and an effort column
+for it. The defaults:
+
+| Claude model | Runs as (Grok) | Grok effort | Runs as (Gemini) | Gemini effort |
+|---|---|---|---|---|
+| Claude Fable 5.2 | `grok-4.7` | xhigh | `gemini-4-carbon` | high |
+| Claude Opus 5.5 | `grok-4.7` | high | `gemini-4-neon` | high |
+| Claude Sonnet 5.5 | `grok-4.7` | medium | `gemini-4-hydrogen` | medium |
+| Claude Haiku 5.5 | `grok-4.7-build-fast` | low | `gemini-3.8-flash` | low |
+
+Grok takes `low` to `xhigh`, Gemini `low` to `high`. Higher models and efforts use more of a
+Grok plan's weekly limit, and cost more money on a Gemini key.
+
+The list applies to Codex, Grok and Gemini profiles left on **Automatic**. A profile with its own model
 override keeps using that instead, so you can pin one account to a specific model and let
 the rest follow the list.
 
@@ -426,6 +450,29 @@ If both are filled, the forced model is always sent first; the default is used o
 endpoint refuses the forced one. A refusal is remembered for that profile, so later requests
 go straight to the model that works. A "prompt is too long" error is never mistaken for a
 refused model.
+
+---
+
+## Add a Gemini API key
+
+✨ **Google AI Studio keys**
+
+Open **http://127.0.0.1:4317/** → **Add profile** → **Gemini (Google AI Studio)** and paste
+your key. There is no browser login and no CLI command for it. Claude Code keeps speaking the
+Anthropic API, and requests that land on this profile are translated to Gemini's API and back,
+streaming and tool calls included.
+
+- **It costs money per token.** On a paid-tier key, Google bills every request. It joins rotation like any other account,
+  so if you want it only as a last resort, give it the highest priority number.
+- **Set a limit.** A **token threshold** takes the profile out of rotation once it has used
+  that many tokens in total. The cost shown in the dashboard is an estimate from Google's
+  published paid-tier prices.
+- **Which model answers** is up to [the model table](#grok-and-gemini-have-their-own-columns),
+  or the profile's own override.
+- **No usage bar.** A key has no 5-hour or weekly window to show. If Google rate-limits it, the
+  profile cools down and another account takes over. Free-tier keys hit those limits quickly.
+- The **Base URL** can point somewhere else, `https://` only. Your key goes to whatever address
+  you enter.
 
 ---
 
@@ -479,16 +526,16 @@ wins over it, and a pinned branch keeps its own account until that account stops
 
 Usage normally arrives with real responses, so an account nobody has used lately would show
 a stale number or *not yet observed*. While you're active — sending requests through Claude
-Unlimited or using the dashboard — each Claude and ChatGPT-subscription account's usage is
-read every **5–10 minutes** from the provider's own read-only usage endpoint (the one Claude
-Code's `/usage` and the Codex CLI read). No messages are sent.
+Unlimited or using the dashboard — each Claude, ChatGPT and Grok subscription account's
+usage is read every **5–10 minutes** from the provider's own read-only usage endpoint (the one
+Claude Code's `/usage`, the Codex CLI and the `grok` CLI read). No messages are sent.
 
 - **Pauses after 30 minutes idle**, and resumes the moment you're back.
 - **Skips an account that real traffic just refreshed.**
 - **Backs off hard.** A rate limit waits at least 15 minutes (or the provider's
   `Retry-After`), doubling up to 6 hours, and pauses that whole provider. A refused
   credential waits hours and never marks the account broken. Backoff survives restarts.
-- API-key profiles are skipped — they have no subscription windows to read.
+- API-key profiles, Gemini included, are skipped — they have no subscription windows to read.
 - **Per-model limits.** A Claude account can have a weekly limit for one model on top of its
   overall windows — Fable, for example, which can run out while the account still looks
   healthy. The same read picks these up; they show as an extra bar (*Fable weekly*) on the
@@ -569,6 +616,9 @@ The one visible sign of this in a mixed pool is a compaction that comes earlier 
 on Claude accounts alone. The budget is 272K rather than the backend's 872K ceiling because
 past 272K a ChatGPT subscription is charged at a higher usage rate for the whole request, and
 this daemon does not spend that silently.
+
+**Grok and Gemini accounts are guarded the same way.** A Grok model is budgeted at **256K**
+tokens and a Gemini model at about **1M**, less the same kind of reserve for the reply.
 
 The rules the guard follows: an explicit choice — `cu code --profile <ChatGPT account>` or
 **Take over** — is honoured and never substituted, but an oversized turn gets that same
@@ -1064,7 +1114,7 @@ push access, is honest. That's a deliberate, documented limit.
 ## Command reference
 
 Commands cover daemon lifecycle, account sign-in, and launching a routed session
-(`code`, `codex`, `desktop`). **Everything else — accounts,
+(`code`, `codex`, `grok`, `desktop`). **Everything else — accounts,
 thresholds, priority, budget caps, export/import — lives in the dashboard.** The same list
 is in the dashboard under **Help**.
 
@@ -1080,6 +1130,7 @@ Every command below also works under the short alias **`cu`** — e.g. `cu code`
 | `claude-unlimited doctor` | Checks your install, credential storage, and config. Run it first, and whenever something seems off. |
 | `claude-unlimited add-account` | Adds a Claude subscription via browser login. Isolated — never disturbs your existing `claude` login. |
 | `claude-unlimited add-codex-account` | Same, for a ChatGPT/Codex subscription. |
+| `claude-unlimited add-grok-account` | Same, for a Grok subscription. Needs the `grok` CLI; `--device-auth` signs in with a code. Read [the risk](#what-xai-sees-and-the-risk-you-are-taking) first. |
 | `claude-unlimited reauth` | Re-authenticates an account that needs it. Logs back into the *same* account, never a new one. |
 
 </details>
@@ -1095,6 +1146,7 @@ Every command below also works under the short alias **`cu`** — e.g. `cu code`
 | `claude-unlimited code --profile <name>` | Pin the session to one account instead of rotating. |
 | `claude-unlimited code --distribute` | Balance the session across accounts — the main agent and each subagent start on the account whose unused weekly quota would otherwise go to waste soonest, and stay there, each keeping its own prompt cache warm. |
 | `claude-unlimited codex` | Launch OpenAI's `codex` CLI served from the pool's ChatGPT accounts. Turn it on in Settings first; `--profile <name>` pins one account, other arguments go to codex. |
+| `claude-unlimited grok` | The same for xAI's `grok` CLI, on the pool's Grok accounts. Turn it on in Settings first. |
 | `claude-unlimited desktop` | Route the Claude **desktop app** through your pool, then launch it. `--revert` undoes it. |
 | `claude-unlimited status` | Is the daemon installed and running, and its pid. |
 | `claude-unlimited start` | Run the daemon in this terminal (Ctrl-C to stop). |
@@ -1166,7 +1218,7 @@ provider refuses the sign-in, every 30 minutes for a network error), the first f
 then the 2nd, 4th, 8th… are written to the Activity log, and a refused sign-in raises a
 *needs attention* notification once, before the account's current token runs out — for a
 Claude account the fix is `claude-unlimited reauth`, for a ChatGPT account
-`claude-unlimited add-codex-account`.
+`claude-unlimited add-codex-account`, for a Grok account `claude-unlimited add-grok-account`.
 Once it is signed back in, its usage is read straight away, so the Dashboard and the HUD
 show real numbers for it within seconds instead of at the next scheduled read.
 </details>
@@ -1236,7 +1288,7 @@ was skipped.
 | Account configuration | `~/.claude-unlimited/config.json` |
 | Usage history, activity log, project attribution | `~/.claude-unlimited/claude_unlimited.db` — one local SQLite file, kept in full (older `*.jsonl` logs are imported once on first start and renamed `*.imported`) |
 | Logs | `~/.claude-unlimited/logs/` |
-| Isolated login directories | `~/.claude-unlimited/claude-accounts/<id>/` and `~/.claude-unlimited/codex-accounts/<id>/` — one per subscription account, where its browser login runs. The plaintext token file a login writes there is deleted once it is imported; the credentials live in the OS keystore |
+| Isolated login directories | `~/.claude-unlimited/claude-accounts/<id>/` and `~/.claude-unlimited/codex-accounts/<id>/` — one per subscription account, where its browser login runs. A Grok login uses a throwaway directory under `grok-accounts/` that is deleted afterwards. The plaintext token file a login writes there is deleted once it is imported; the credentials live in the OS keystore |
 | Your Claude Code setup | `~/.claude` — untouched |
 
 ## Security
@@ -1256,6 +1308,7 @@ Full threat model and vulnerability reporting: [`SECURITY.md`](SECURITY.md).
   ([details](docs/adr/0005-windows-linux-backends-unverified-first-cut.md)).
 - **Python 3.10+**, **git**, and the **`claude`** CLI.
 - The **`codex`** CLI, only for ChatGPT accounts and `cu codex`.
+- The **`grok`** CLI, only for Grok accounts and `cu grok`.
 - The HUD needs **macOS 13** or later; everything else runs without it.
 
 ## A note on Terms of Service
@@ -1285,6 +1338,9 @@ as the official clients:
   `originator` and User-Agent. OpenAI has not said whether local multi-account use of
   ChatGPT sign-in is permitted
   ([openai/codex#41664](https://github.com/openai/codex/issues/41664)).
+- **Grok requests and billing reads** identify themselves as the `grok` CLI. xAI has not said
+  whether that is allowed, and the account could be limited or restricted
+  ([details](#what-xai-sees-and-the-risk-you-are-taking)).
 
 Your Claude Code requests themselves pass through unchanged: they already come from the real
 `claude` binary.
@@ -1298,7 +1354,7 @@ OpenAI has not answered whether it is allowed
 Requests sent this way carry the real `codex` client's own `originator` and User-Agent. Each
 account stays subject to its own plan's terms.
 
-**API keys and gateways** are the access Anthropic and OpenAI document for programmatic
+**API keys and gateways** are the access Anthropic, OpenAI and Google document for programmatic
 use. Pooling your own keys raises none of the issues above.
 
 Decide for yourself whether that risk is acceptable for your accounts. If it isn't, use only

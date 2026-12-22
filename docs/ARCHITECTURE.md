@@ -53,7 +53,7 @@ kind is not verified on the others — this is the project's most repeated defec
 **Request path** — everything a live session touches.
 
 - `gateway.py` — orchestrates one request: pick a Profile, send it, classify the answer,
-  rotate and retry on failure. The one place the three kinds branch.
+  rotate and retry on failure. The one place the kinds branch.
 - `router.py` — the pure rotation decision. No I/O, no clock of its own, fully unit tested.
 - `observation.py` / `openai_observation.py` — turn a provider response into one of a small
   set of facts: usage snapshot, quota exhausted, rate limit, auth invalid, unavailable.
@@ -205,7 +205,7 @@ request body — is only computed when a per-branch mode can apply to the reques
 
 `usage_probe.py` reads subscription usage from the providers' read-only endpoints —
 `api.anthropic.com/api/oauth/usage` for oauth Profiles, `chatgpt.com/backend-api/wham/usage`
-for subscription codex Profiles — and converts each response into the same rate-limit
+for subscription codex Profiles, `cli-chat-proxy.grok.com/v1/billing` for grok Profiles — and converts each response into the same rate-limit
 headers a real response carries, so `daemon._record_ping` feeds it through the ordinary
 observation path. `Scheduler` decides who is due: only while the user is present (proxied
 traffic or `POST /api/presence` from real Dashboard input, idle after 30 minutes), one read
@@ -229,7 +229,7 @@ guarded, so a malformed body costs a usage record and never the response.
 Recording happens once the body is fully forwarded, on the committed (non-retry) path
 only. A client that disconnects mid-stream simply gets no usage record.
 
-## Model parity (codex only)
+## Model parity
 
 Claude Code asks for a Claude model; something has to choose which GPT model answers and
 how hard it reasons. `openai_models.py` owns that mapping and Settings → Models parity
@@ -244,6 +244,10 @@ its old shape until the next save). `claude_effort` is injected as `output_confi
 onto oauth/api-served `/v1/messages` requests, gated per model by
 `openai_models.apply_claude_effort` so an unsupported model (Haiku <5.5, Sonnet ≤4.5) is never
 sent a value that would 400. Dropdown order is the catalogue rank (cost/generation desc).
+
+Grok and Gemini have their own, simpler lists (`Settings.grok_model_parity`,
+`Settings.gemini_model_parity`: `{claude_model, model, effort}`), owned by `grok_models.py` and
+`gemini_models.py` and edited in the same table.
 
 Codex quota is spent on reasoning tokens produced × model tier, not on context size — see
 [ADR 0007](adr/0007-codex-quota-is-driven-by-reasoning-not-context.md).

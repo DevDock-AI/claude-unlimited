@@ -1,13 +1,13 @@
 # Security
 
-Claude Unlimited is a local daemon holding real Anthropic credentials on your own machine. This document explains its security model and how to report a problem.
+Claude Unlimited is a local daemon holding real provider credentials (Anthropic, OpenAI, xAI, Google) on your own machine. This document explains its security model and how to report a problem.
 
 ## Threat model
 
 Claude Unlimited defends against:
 
 - **A malicious website in your browser.** The daemon binds to `127.0.0.1` only and validates the `Host` header on every request (blocking DNS-rebinding), so a page open in another tab can't reach the Dashboard's API. State-changing requests additionally require a per-run CSRF token that only same-origin JavaScript can obtain.
-- **Another process on your machine reading credentials off disk.** Credentials are not kept on disk in plain text — they're stored in the OS's native secret store (macOS Keychain, Linux Secret Service, Windows DPAPI) and never appear in `config.json`, logs, or any API response. The one exception is brief: off macOS, `claude auth login` and `codex login` write a plaintext token file into the account's isolated login directory, which is deleted as soon as its contents are imported into the secret store.
+- **Another process on your machine reading credentials off disk.** Credentials are not kept on disk in plain text — they're stored in the OS's native secret store (macOS Keychain, Linux Secret Service, Windows DPAPI) and never appear in `config.json`, logs, or any API response. The one exception is brief: `codex login`, `grok login` and, off macOS, `claude auth login` write a plaintext token file into the account's isolated login directory, which is deleted as soon as its contents are imported into the secret store.
 - **XSS via a crafted Profile name, project name, or model string.** Every piece of user- or upstream-controlled text is HTML-escaped before being rendered in the Dashboard.
 
 Claude Unlimited does **not** defend against:
@@ -17,13 +17,13 @@ Claude Unlimited does **not** defend against:
 
 ## What never leaves your machine
 
-Nothing — usage stats, project attribution, the activity log, your Profile configuration — is transmitted anywhere except to the provider you configured — Anthropic, OpenAI/Codex, or your own gateway — as part of the API requests you're already making. There is no telemetry, no analytics, and no phone-home beyond polling GitHub's public Releases API to compare version numbers. Four kinds of request go out that you didn't directly trigger, and no others: the once-a-day version check against GitHub's public API; refreshing an OAuth account's access token shortly before it expires (throttled per account, backing off to hours when it keeps failing), which sends that account's own refresh token to the provider it already belongs to and nothing else; and, while you're active, reading each subscription account's usage from the provider's read-only usage endpoint every 5–10 minutes, pausing after 30 minutes idle; and, for a Claude account whose plan is still unknown, one read-only account-profile lookup (the same one used when adding the account) at most once a day, only while you're active.
+Nothing — usage stats, project attribution, the activity log, your Profile configuration — is transmitted anywhere except to the provider you configured — Anthropic, OpenAI/Codex, xAI, Google, or your own gateway — as part of the API requests you're already making. There is no telemetry, no analytics, and no phone-home beyond polling GitHub's public Releases API to compare version numbers. Four kinds of request go out that you didn't directly trigger, and no others: the once-a-day version check against GitHub's public API; refreshing an OAuth account's access token shortly before it expires (throttled per account, backing off to hours when it keeps failing), which sends that account's own refresh token to the provider it already belongs to and nothing else; and, while you're active, reading each subscription account's usage from the provider's read-only usage endpoint (for Grok, its billing read) every 5–10 minutes, pausing after 30 minutes idle; and, for a Claude account whose plan is still unknown, one read-only account-profile lookup (the same one used when adding the account) at most once a day, only while you're active.
 
 ## Hardening in place
 
 - Strict `Content-Security-Policy` (`default-src 'self'`, no inline scripts, `object-src 'none'`, `frame-ancestors 'none'`, and more — see `daemon.py`'s `_security_headers()`).
 - CSRF tokens generated with `secrets.token_urlsafe(32)`, compared with `secrets.compare_digest` (constant-time).
-- The local placeholder token `claude` authenticates with is compared the same way, and is never sent to Anthropic.
+- The local placeholder token `claude` authenticates with is compared the same way, and is never sent to a provider.
 - Export bundles containing credentials are always passphrase-encrypted (Fernet, PBKDF2-HMAC-SHA256 at 600,000 iterations — the OWASP 2023 floor — with a fresh random salt per export).
 - Request logging is disabled by default in the HTTP handler specifically so a path, header, or query string containing something sensitive is never written to a log file.
 
