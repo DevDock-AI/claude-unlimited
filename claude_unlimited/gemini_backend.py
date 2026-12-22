@@ -8,6 +8,7 @@ in the request URL.
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -30,6 +31,24 @@ _AUTH_ERROR_MARKERS = (
     "permission_denied",
     "unauthenticated",
 )
+
+
+# A 403 about the key or its project as a whole. Checked before the model
+# wording: these can name a model too.
+_KEY_WIDE_403_MARKERS = (
+    "api key", "api_key_", "unregistered callers", "service_disabled", "has not been used in project",
+    "consumer_", "billing", "suspended", "denied access", "unauthenticated",
+)
+_NAMES_A_MODEL = re.compile(r"\bmodels?\b", re.IGNORECASE)
+
+
+def refuses_only_the_model(status_code: int, error_text: Optional[str]) -> bool:
+    """Whether a 403 means "this key may not use that model" rather than a bad
+    key. Google answers PERMISSION_DENIED for both; only the text differs, so
+    anything that does not name a model counts against the key."""
+    text = (error_text or "").lower()
+    return (status_code == 403 and bool(_NAMES_A_MODEL.search(text))
+            and not any(marker in text for marker in _KEY_WIDE_403_MARKERS))
 
 
 def build_headers(
@@ -76,6 +95,8 @@ def classify(
     if status_code == 401:
         return AuthInvalid()
     if status_code == 403:
+        if refuses_only_the_model(status_code, error_text):
+            return Unknown(status_code=status_code)
         if not text or any(marker in text for marker in _AUTH_ERROR_MARKERS) or "api key" in text:
             return AuthInvalid()
         return Unknown(status_code=status_code)

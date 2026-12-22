@@ -50,3 +50,24 @@ def test_classify_maps_status_codes_to_observations():
     assert unavail.retry_after_seconds == 5.0
     assert isinstance(gemini_backend.classify(529, {}, now), ProviderUnavailable)
     assert isinstance(gemini_backend.classify(500, {}, now), ProviderUnavailable)
+
+
+_MODEL_403 = '{"error":{"code":403,"status":"PERMISSION_DENIED","message":"You do not have permission to access the model gemini-4-carbon."}}'
+
+
+def test_a_403_about_one_model_is_not_a_bad_key():
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    assert isinstance(gemini_backend.classify(403, {}, now, error_text=_MODEL_403), Unknown)
+
+
+@pytest.mark.parametrize("message", [
+    "Your API key was reported as leaked. Please use another API key.",
+    "Your project has been denied access. Please contact support.",
+    "Generative Language API has not been used in project 1 before or it is disabled. It serves models.",
+    "Requests to this API method are blocked. API_KEY_SERVICE_BLOCKED for model gemini-4-carbon",
+    "The caller does not have permission",
+])
+def test_a_403_about_the_key_or_project_still_is(message):
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    text = '{"error":{"status":"PERMISSION_DENIED","message":"%s"}}' % message
+    assert isinstance(gemini_backend.classify(403, {}, now, error_text=text), AuthInvalid)
