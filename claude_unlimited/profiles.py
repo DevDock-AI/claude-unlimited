@@ -19,10 +19,8 @@ from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
 
 # Derived from connectors.py, so a kind's name is registered in exactly one
-# place. Both stay flat tuples shared across kinds; the per-kind auth_mode
-# check lives in _validate() below.
+# place. The per-kind auth_mode check lives in validate_auth_mode() below.
 _VALID_KINDS = tuple(connectors.CONNECTORS)
-_VALID_AUTH_MODES = connectors.all_auth_modes()
 # Must stay in sync with static/app.js's TAG_COLORS: that is the picker the
 # Dashboard shows and this is what accepts or rejects what it sends. A color
 # in only one of the two either can't be picked or is rejected on save.
@@ -41,6 +39,25 @@ def _new_id() -> str:
     return secrets.token_hex(8)
 
 
+def validate_auth_mode(kind: str, auth_mode: str) -> None:
+    """A Profile's auth_mode must be one its own kind declares.
+
+    connectors.all_auth_modes() is the union across kinds, which is not enough
+    on its own: it accepts every mode any kind uses, so a Grok Profile could be
+    saved with "api_key" or "chatgpt_subscription". An api_key row on a Grok
+    subscription sends the stored xAI token to whatever base_url names
+    (openai_bridge builds the URL from it for a non-subscription Profile), so a
+    PATCH of base_url on such a row would hand the subscription token to
+    another host. Grok declares only grok_subscription, and this is the one
+    place that enforces it, so a create, a PATCH and an import all answer to
+    the same rule."""
+    modes = connectors.get(kind).auth_modes
+    if modes and auth_mode not in modes:
+        raise ValidationError(
+            f"Unknown auth_mode {auth_mode!r} for a {kind!r} Profile; must be one of {modes}."
+        )
+
+
 def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag_color: Optional[str]) -> None:
     if not name or not name.strip():
         raise ValidationError("Profile name is required.")
@@ -48,8 +65,7 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
         raise ValidationError("Profile name is too long (max 80 characters).")
     if kind not in _VALID_KINDS:
         raise ValidationError(f"Unknown Profile kind {kind!r}; must be one of {_VALID_KINDS}.")
-    if connectors.get(kind).auth_modes and auth_mode not in _VALID_AUTH_MODES:
-        raise ValidationError(f"Unknown auth_mode {auth_mode!r}; must be one of {_VALID_AUTH_MODES}.")
+    validate_auth_mode(kind, auth_mode)
     if base_url:
         _validate_base_url(base_url, kind)
     if tag_color is not None and tag_color not in _TAG_COLORS:

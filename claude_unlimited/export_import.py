@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from . import activity as activity_module
 from . import openai_credential, secret_store
-from .profiles import _same_chatgpt_user
+from .profiles import _same_chatgpt_user, validate_auth_mode
 from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, save_pool
 
 BUNDLE_VERSION = 1
@@ -211,6 +211,17 @@ def apply_import(
             # (or a ChatGPT key) can store the same id without being one account.
             by_account = {(p.kind, p.auth_mode, p.account_uuid): p for p in pool.profiles if p.account_uuid}
             for item in parsed.profiles:
+                # A bundle is a file from somewhere else, so it gets the same
+                # auth_mode rule a create or a PATCH gets: a Grok Profile can
+                # only be grok_subscription. Raising rather than dropping the
+                # row keeps the import all-or-nothing, so the caller never
+                # believes a Profile arrived when it did not.
+                try:
+                    validate_auth_mode(item.get("kind"), item.get("auth_mode", "api_key"))
+                except ValueError as exc:
+                    raise ExportImportError(
+                        f"Profile {item.get('name')!r} in this bundle cannot be imported: {exc}"
+                    ) from exc
                 cred = None
                 if item.get("kind") == "codex" and item.get("auth_mode") == "chatgpt_subscription" \
                         and isinstance(item.get("credential"), str):

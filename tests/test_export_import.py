@@ -367,3 +367,36 @@ def test_a_codex_bundle_row_without_a_string_credential_does_not_crash(env):
         pass
     except (AttributeError, TypeError) as exc:  # pragma: no cover
         raise AssertionError(f"decode crashed: {exc}")
+
+
+def test_apply_import_refuses_a_profile_whose_auth_mode_its_kind_does_not_declare(env):
+    # A bundle is a file from another machine, and it used to bypass the
+    # per-kind auth_mode rule entirely: a Grok Profile could arrive as an
+    # api_key row, which sends the stored xAI subscription token to whatever
+    # base_url the bundle named. The import now answers to the same rule a
+    # create does, and says so instead of quietly dropping the row.
+    bundle_profiles = [{
+        "name": "Imported Grok", "kind": "grok", "base_url": "https://other.example/v1",
+        "auth_mode": "api_key", "priority": 1, "switch_threshold": 98.0,
+        "enabled": True, "automatic": True, "default_model": None,
+        "monthly_budget_cap": None, "tag_color": None, "account_uuid": "grok-uuid",
+        "credential": "imported-tok-long",
+    }]
+    parsed = ei.ParsedBundle(profiles=bundle_profiles, settings=None, activity=None)
+    with pytest.raises(ei.ExportImportError):
+        ei.apply_import(parsed, import_profiles=True, import_settings=False)
+    assert load_pool().profiles == []
+
+
+def test_apply_import_still_takes_a_grok_subscription_profile(env):
+    bundle_profiles = [{
+        "name": "Imported Grok", "kind": "grok", "base_url": None,
+        "auth_mode": "grok_subscription", "priority": 1, "switch_threshold": 98.0,
+        "enabled": True, "automatic": True, "default_model": None,
+        "monthly_budget_cap": None, "tag_color": None, "account_uuid": "grok-uuid",
+        "credential": "imported-tok-long",
+    }]
+    parsed = ei.ParsedBundle(profiles=bundle_profiles, settings=None, activity=None)
+    result = ei.apply_import(parsed, import_profiles=True, import_settings=False)
+    assert result["profiles_added"] == 1
+    assert load_pool().profiles[0].auth_mode == "grok_subscription"

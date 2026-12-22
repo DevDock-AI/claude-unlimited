@@ -80,7 +80,10 @@ CONNECTORS: dict[str, ConnectorSpec] = {
     "grok": ConnectorSpec(
         kind="grok",
         display_name="Grok (xAI)",
-        auth_modes=("api_key", "grok_subscription"),
+        # Subscription only. The credential a Grok Profile holds is the xAI
+        # subscription login, so an api_key row on this kind would make
+        # openai_bridge send that token to whatever base_url the row names.
+        auth_modes=("grok_subscription",),
         # Shares the Responses-API fields with codex: the Profile model keeps
         # their historical `codex_*` names (docs/adr/0011), they mean "this
         # Profile's own backend model / effort override".
@@ -111,12 +114,12 @@ def get(kind: str) -> ConnectorSpec:
 
 
 def all_auth_modes() -> tuple[str, ...]:
-    """The union of every registered connector's auth_modes, backing
-    profiles.py's _VALID_AUTH_MODES.
+    """The union of every registered connector's auth_modes.
 
     Intentionally a flat union rather than a per-kind check: modes overlap
-    across kinds ("api_key" belongs to both api and codex). The per-kind
-    auth_mode check lives in profiles._validate()."""
+    across kinds ("api_key" belongs to both api and codex). What a Profile may
+    actually be saved with is its own kind's tuple, checked by
+    profiles.validate_auth_mode()."""
     seen: list[str] = []
     for spec in CONNECTORS.values():
         for mode in spec.auth_modes:

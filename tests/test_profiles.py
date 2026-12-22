@@ -546,3 +546,30 @@ def test_removing_login_artifacts_never_deletes_outside_our_accounts_roots(fake_
     finally:
         import shutil
         shutil.rmtree(elsewhere, ignore_errors=True)
+
+
+def test_a_grok_profile_can_only_hold_the_subscription_auth_mode(fake_store):
+    # An api_key row on a Grok Profile is not just a label: openai_bridge
+    # builds a non-subscription Profile's URL from base_url and sends the
+    # stored credential there, so a PATCH of base_url on such a row would
+    # hand the xAI subscription token to another host. Grok declares only
+    # grok_subscription, and both the create and the PATCH path answer to it.
+    for mode in ("api_key", "chatgpt_subscription"):
+        with pytest.raises(profiles.ValidationError):
+            profiles.create_profile(name="Grok", kind="grok", credential="x" * 12, auth_mode=mode)
+
+    profile = profiles.create_profile(name="Grok", kind="grok", credential="x" * 12,
+                                      auth_mode="grok_subscription")
+    with pytest.raises(profiles.ValidationError):
+        profiles.update_profile(profile.id, auth_mode="api_key", base_url="https://other.example/v1")
+    assert profiles.load_pool().get(profile.id).auth_mode == "grok_subscription"
+
+
+def test_the_per_kind_auth_mode_check_leaves_every_other_kind_alone(fake_store):
+    # The check is per kind, not a narrowing of the shared list: api keeps
+    # both of its modes and codex keeps both of its own.
+    for kind, mode in (("api", "api_key"), ("api", "bearer"),
+                       ("codex", "api_key"), ("codex", "chatgpt_subscription")):
+        created = profiles.create_profile(name=f"{kind}-{mode}", kind=kind, credential="x" * 12,
+                                          auth_mode=mode)
+        assert created.auth_mode == mode
