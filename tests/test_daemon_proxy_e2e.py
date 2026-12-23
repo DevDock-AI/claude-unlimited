@@ -1,4 +1,6 @@
 import json
+import logging
+import secrets
 import threading
 import urllib.error
 import urllib.request
@@ -6,7 +8,7 @@ import urllib.request
 import pytest
 
 import claude_unlimited.daemon as daemon
-from claude_unlimited import placeholder_token
+from claude_unlimited import placeholder_token, session_tokens
 from claude_unlimited.config import Pool, Profile, save_pool
 from claude_unlimited.upstream import UpstreamResponse
 
@@ -93,6 +95,74 @@ def test_proxy_request_with_wrong_placeholder_token_is_401(running_proxy_server)
         assert False, "expected 401"
     except urllib.error.HTTPError as e:
         assert e.code == 401
+
+
+# ---- the local credential in x-api-key ----------------------------------------
+# The Messages API takes an API key in x-api-key, so a client told to use the
+# local token as its API key may send it there instead of in Authorization.
+
+def _proxy_status(base, headers):
+    req = urllib.request.Request(f"{base}/v1/messages", data=b"{}", method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_proxy_request_with_the_placeholder_in_x_api_key_succeeds(running_proxy_server):
+    token = placeholder_token.get_or_create()
+    assert _proxy_status(running_proxy_server, {"x-api-key": token}) == 200
+
+
+def test_proxy_request_with_a_session_token_in_x_api_key_succeeds(running_proxy_server, monkeypatch, tmp_path):
+    monkeypatch.setattr(session_tokens, "SESSION_TOKENS_FILE", tmp_path / "session_tokens.json")
+    token = session_tokens.get_or_create("a")
+    assert _proxy_status(running_proxy_server, {"x-api-key": token}) == 200
+
+
+def test_proxy_request_with_a_wrong_x_api_key_is_401(running_proxy_server):
+    assert _proxy_status(running_proxy_server, {"x-api-key": "wrong-token"}) == 401
+
+
+def test_authorization_decides_when_x_api_key_is_sent_too(running_proxy_server):
+    token = placeholder_token.get_or_create()
+    base = running_proxy_server
+    assert _proxy_status(base, {"Authorization": f"Bearer {token}", "x-api-key": "wrong-token"}) == 200
+    assert _proxy_status(base, {"Authorization": "Bearer wrong-token", "x-api-key": token}) == 401
+    # An empty Authorization header is still a sent one.
+    assert _proxy_status(base, {"Authorization": "", "x-api-key": token}) == 401
+
+
+@pytest.mark.parametrize("kind,auth_mode", [("oauth", "api_key"), ("api", "api_key"), ("api", "bearer")],
+                         ids=["oauth", "api-key", "api-bearer"])
+def test_the_local_credential_in_x_api_key_never_reaches_the_provider(running_proxy_server, kind, auth_mode):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind=kind, auth_mode=auth_mode,
+                                     automatic=True, enabled=True)]))
+    sent = []
+    daemon._gateway._transport = lambda req: sent.append(req) or fake_response(200)
+    token = placeholder_token.get_or_create()
+    assert _proxy_status(running_proxy_server, {"x-api-key": token}) == 200
+    (req,) = sent
+    assert not any(token in value for value in req.headers.values())
+    upstream_auth = {k.lower(): v for k, v in req.headers.items()
+                     if k.lower() in ("authorization", "x-api-key")}
+    if kind == "api" and auth_mode == "api_key":
+        assert upstream_auth == {"x-api-key": "real-tok"}
+    else:
+        assert upstream_auth == {"authorization": "Bearer real-tok"}
+
+
+def test_a_presented_x_api_key_is_never_logged(running_proxy_server, caplog, capfd, tmp_path):
+    caplog.set_level(logging.DEBUG)
+    token, wrong = placeholder_token.get_or_create(), secrets.token_hex(8)
+    assert _proxy_status(running_proxy_server, {"x-api-key": token}) == 200
+    assert _proxy_status(running_proxy_server, {"x-api-key": wrong}) == 401
+    out, err = capfd.readouterr()
+    written = "".join(p.read_bytes().decode("latin-1") for p in tmp_path.rglob("*")
+                      if p.is_file() and p.name != "placeholder_token")
+    for value in (token, wrong):
+        assert value not in caplog.text + out + err + written
 
 
 def test_the_capacity_guards_400_reaches_the_client_in_anthropics_exact_shape(monkeypatch, tmp_path):
