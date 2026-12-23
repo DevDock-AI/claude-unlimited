@@ -372,6 +372,8 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model
         "default_model": p.default_model,
         "force_model": p.force_model,
         "monthly_budget_cap": p.monthly_budget_cap,
+        "context_window": p.context_window,
+        "max_output_tokens": p.max_output_tokens,
         "token_threshold": p.token_threshold,
         "tag_color": p.tag_color,
         "account_uuid": p.account_uuid,

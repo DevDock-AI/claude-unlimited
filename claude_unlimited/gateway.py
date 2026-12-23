@@ -614,31 +614,44 @@ def _blocked_models_for(profile: Profile, model_usage, settings, now: datetime) 
 class RequestGuard:
     """The per-request capacity guard's verdict for ONE request (docs/adr
     0009): the pure `fit` router.py filters on, plus what the gateway needs
-    to explain it — each codex Profile's resolved window for this request's
+    to explain it — each sized Profile's resolved window for this request's
     model. None (see _request_guard) means the body is under the byte floor
     and nothing was sized."""
     fit: RequestFit
-    windows: dict  # profile_id -> gpt_windows.WindowInfo, codex Profiles only
+    windows: dict  # profile_id -> gpt_windows.WindowInfo, sized Profiles only
+
+
+def _declared_window(profile: Profile, requested: Optional[str]) -> "gpt_windows.WindowInfo":
+    return gpt_windows.declared_window(getattr(profile, "force_model", None) or requested,
+                                       profile.context_window, getattr(profile, "max_output_tokens", None))
 
 
 def _request_guard(body: bytes, parsed: Optional[dict], pool: Pool) -> Optional[RequestGuard]:
-    """Which codex Profiles cannot hold this conversation.
+    """Which codex Profiles, and which api Profiles that declare a
+    context_window, cannot hold this conversation.
 
-    Stage 1 is free: a body under gpt_windows.CERTAINLY_FITS_BYTES cannot
-    exceed any codex budget, so the common case parses nothing and returns
-    None — which is also the answer for a pool with no codex Profile, and
-    for anything that is not a /v1/messages turn (the caller's check).
+    Stage 1 is free: a body under every sized Profile's
+    gpt_windows.certainly_fits_bytes cannot exceed any of their budgets, so
+    the common case parses nothing and returns None — which is also the
+    answer for a pool with nothing to size, and for anything that is not a
+    /v1/messages turn (the caller's check).
     Stage 2 reuses the shared parse when the caller already has one, and
     parses otherwise; an unparsable body is sized from its bytes alone,
-    which only ever over-estimates and so only ever excludes codex.
+    which only ever over-estimates and so only ever excludes the Profiles
+    being sized.
 
-    Never raises, and never puts an oauth/api Profile in the set: Claude Code
-    sizes those windows itself. Any failure here degrades to "not sized" —
-    today's behaviour — rather than blocking Anthropic traffic."""
+    Never raises, and never puts an oauth Profile, or an api Profile with no
+    declared window, in the set: Claude Code sizes those windows itself. Any
+    failure here degrades to "not sized" — today's behaviour — rather than
+    blocking Anthropic traffic."""
     codex = [p for p in pool.profiles if p.enabled and responses_backend.for_profile(p) is not None]
-    if not codex:
+    declared = [p for p in pool.profiles
+                if p.enabled and p.kind == "api" and getattr(p, "context_window", None)]
+    if not codex and not declared:
         return None
-    if len(body) < min(responses_backend.for_profile(p).certainly_fits_bytes for p in codex):
+    floors = [responses_backend.for_profile(p).certainly_fits_bytes for p in codex]
+    floors += [gpt_windows.certainly_fits_bytes(_declared_window(p, None).budget) for p in declared]
+    if len(body) < min(floors):
         return None
     try:
         if parsed is None:
@@ -664,6 +677,11 @@ def _request_guard(body: bytes, parsed: Optional[dict], pool: Pool) -> Optional[
                 model = profile.codex_model  # unknown → assumed at the floor
             info = backend.window_for(model, getattr(profile, "auth_mode", None),
                                       getattr(profile, "base_url", None))
+            windows[profile.id] = info
+            if estimate > info.budget:
+                over.add(profile.id)
+        for profile in declared:
+            info = _declared_window(profile, requested)
             windows[profile.id] = info
             if estimate > info.budget:
                 over.add(profile.id)

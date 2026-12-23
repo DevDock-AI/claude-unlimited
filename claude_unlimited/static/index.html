@@ -2951,6 +2951,16 @@
           <div class="field-label" data-i18n="modal.add_profile.budget_label">Monthly budget cap</div>
           <input class="text-input mono" id="pd_budget_input" placeholder="$50.00">
         </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.context_window_label">Context window (optional)</div>
+          <input class="text-input mono" id="pd_context_window_input" type="number" min="1" step="1024" placeholder="131072">
+          <div class="field-help" data-i18n="modal.detail.context_window_help">The context window of the model server behind this URL, in tokens. A turn that would not fit goes to another account, or Claude Code is asked to compact. Leave blank for Anthropic's own API.</div>
+        </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.max_output_tokens_label">Max output tokens (optional)</div>
+          <input class="text-input mono" id="pd_max_output_tokens_input" type="number" min="1" step="1024" placeholder="16384">
+          <div class="field-help" data-i18n="modal.detail.max_output_tokens_help">A request that asks for a longer reply is lowered to this. Set it when the server reserves room for the whole reply up front.</div>
+        </div>
       </div>
       <div id="pd_codex_fields" style="display:none">
         <div class="field-group" id="pd_codex_base_url_wrap">
