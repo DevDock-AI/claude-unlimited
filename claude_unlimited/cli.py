@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import errno
 import http.client
+import hashlib
 import json
 import uuid
 import os
@@ -25,10 +26,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -38,6 +41,7 @@ from . import config
 from . import daemon_installer
 from . import hud as hud_installer
 from . import i18n
+from . import placeholder_token, session_tokens
 from . import updater
 from . import profiles as profile_repo
 from . import responses_backend
@@ -709,8 +713,10 @@ def _status_line_args(port: int, claude_args: list[str]) -> list[str]:
     so it stays visible for the whole session instead of scrolling away with
     the launch banner.
 
-    Passed as an inline --settings JSON string, which `claude` merges on top
-    of its normal settings files: nothing on disk is written or modified.
+    Passed through --settings, which `claude` merges on top of its normal
+    settings files: inline JSON, or the path of a private file when the value
+    carries the routing token (see _settings_value). The user's own settings
+    files are never modified.
     Returns [] rather than overriding when the user passed their own
     --settings, or already configured a status line."""
     if any(a == "--settings" or a.startswith("--settings=") for a in claude_args):
@@ -719,8 +725,8 @@ def _status_line_args(port: int, claude_args: list[str]) -> list[str]:
     settings: dict = {}
 
     # Reassert routing over any settings file that pins it, so the session
-    # actually goes through the pool it was launched for. Scoped to the three
-    # routing keys and passed inline — nothing on disk is read differently or
+    # actually goes through the pool it was launched for. Scoped to the
+    # routing keys; the user's settings files are not read differently or
     # written.
     conflicting = _settings_files_pinning_routing()
     if conflicting:
@@ -736,7 +742,85 @@ def _status_line_args(port: int, claude_args: list[str]) -> list[str]:
         label = f"\u26a1 Claude Unlimited \u00b7 http://{LOOPBACK_HOST}:{port}"
         settings["statusLine"] = {"type": "command", "command": f"printf %s {shlex.quote(label)}"}
 
-    return ["--settings", json.dumps(settings)] if settings else []
+    return ["--settings", _settings_value(settings)] if settings else []
+
+
+def _settings_value(settings: dict) -> str:
+    """The --settings value handed to `claude`.
+
+    Settings with an `env` block carry ANTHROPIC_AUTH_TOKEN (the placeholder
+    token or a session token). Inline, that token sat in /proc/PID/cmdline
+    for the whole session, readable by every account on the machine (`ps`).
+    Those settings go into a 0600 file in a 0700 `launch/` under the app dir
+    instead, and only its path reaches argv.
+
+    The path has to outlive this launch: `claude` hands its own --settings
+    value to sessions it starts later under other pids (`claude agents`,
+    background sessions). So the file is named by a hash of its content,
+    rewritten atomically on every launch that produces it, and removed only
+    once its token is no longer one the daemon accepts."""
+    if "env" not in settings:
+        return json.dumps(settings)
+    ensure_app_dir()
+    launch = APP_DIR_PATH() / "launch"
+    launch.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(launch, 0o700)
+    _sweep_launch_settings(launch)
+    data = json.dumps(settings, sort_keys=True).encode("utf-8")
+    path = launch / _launch_settings_name(data)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=launch)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return str(path)
+
+
+def _launch_settings_name(data: bytes) -> str:
+    return f"settings-{hashlib.sha256(data).hexdigest()[:32]}.json"
+
+
+def _sweep_launch_settings(launch: Path) -> None:
+    """Removes the launch settings files no `claude` can use any more: a token
+    the daemon no longer accepts (a regenerated placeholder, an expired
+    session token), or a name that is not the hash of the content. The files
+    are listed before the tokens are read, so a launch that mints a session
+    token and writes its file meanwhile is never judged against a token set
+    older than its file."""
+    # a launch killed between mkstemp and os.replace leaves a .tmp-* holding
+    # the token; a minute is far past any write
+    for t in launch.glob(".tmp-*"):
+        try:
+            if time.time() - t.stat().st_mtime > 60:
+                t.unlink(missing_ok=True)
+        except OSError:
+            pass
+    files = list(launch.glob("settings-*.json"))
+    if not files:
+        return
+    # No placeholder file means this app dir is not the daemon's (another
+    # HOME), so what it accepts is unknown: sweep nothing. Same for a
+    # session_tokens.json this reading cannot judge.
+    try:
+        current = {placeholder_token.TOKEN_FILE.read_text(encoding="utf-8").strip()}
+        now = datetime.now(timezone.utc)
+        current |= {tok for tok, entry in session_tokens._load().items()
+                    if isinstance(entry, dict) and not session_tokens._is_expired(entry, now)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+    for f in files:
+        try:
+            data = f.read_bytes()
+            if f.name == _launch_settings_name(data) and json.loads(data)["env"]["ANTHROPIC_AUTH_TOKEN"] in current:
+                continue
+        except OSError:
+            continue
+        except (ValueError, KeyError, TypeError):
+            pass
+        f.unlink(missing_ok=True)
 
 
 def _remove_isolated_claude_logins(config_dirs: list) -> None:
