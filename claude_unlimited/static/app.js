@@ -2250,6 +2250,8 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_default_model_input').value = p.default_model || '';
   document.getElementById('pd_credential_input').value = ''; // never pre-filled — the daemon never sends the real secret back
   document.getElementById('pd_budget_input').value = p.monthly_budget_cap != null ? p.monthly_budget_cap.toFixed(2) : '';
+  document.getElementById('pd_max_concurrency_input').value = p.max_concurrency != null ? p.max_concurrency : '';
+  document.getElementById('pd_background_max_concurrency_input').value = p.background_max_concurrency != null ? p.background_max_concurrency : '';
 
   document.getElementById('pd_codex_fields').style.display = isCodex ? '' : 'none';
   if (isCodex) loadCodexMapping();
@@ -2397,6 +2399,10 @@ async function saveProfileDetail() {
     payload.default_model = document.getElementById('pd_default_model_input').value.trim() || null;
     const rawBudget = document.getElementById('pd_budget_input').value.replace(/[^0-9.]/g, '');
     payload.monthly_budget_cap = rawBudget === '' ? null : Number(rawBudget);
+    const rawSlots = document.getElementById('pd_max_concurrency_input').value.trim();
+    payload.max_concurrency = rawSlots === '' ? null : Math.round(Number(rawSlots));
+    const rawSubagentSlots = document.getElementById('pd_background_max_concurrency_input').value.trim();
+    payload.background_max_concurrency = rawSubagentSlots === '' ? null : Math.round(Number(rawSubagentSlots));
   }
   if (isCodex) {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;

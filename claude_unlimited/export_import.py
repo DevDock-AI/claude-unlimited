@@ -80,6 +80,9 @@ class ExportedProfile:
     leave_on_fable_limit: bool = False
     # Expiry of a `claude setup-token` token (epoch ms); None otherwise.
     token_expires_at: Optional[int] = None
+    # The model server's limits (api kind). Defaulted so older bundles import.
+    max_concurrency: Optional[int] = None
+    background_max_concurrency: Optional[int] = None
 
 
 def build_export_bundle(
@@ -117,6 +120,7 @@ def build_export_bundle(
                 forced_for_subagents=p.forced_for_subagents,
                 leave_on_fable_limit=p.leave_on_fable_limit,
                 token_expires_at=p.token_expires_at,
+                max_concurrency=p.max_concurrency, background_max_concurrency=p.background_max_concurrency,
             )))
         payload["profiles"] = exported
 
@@ -265,6 +269,7 @@ def apply_import(
                         forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                         leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                        max_concurrency=item.get("max_concurrency"), background_max_concurrency=item.get("background_max_concurrency"),
                         account_uuid=item.get("account_uuid") or existing.account_uuid,
                     )
                     pool.profiles = [updated if p.id == existing.id else p for p in pool.profiles]
@@ -286,6 +291,7 @@ def apply_import(
                     forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                     leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                    max_concurrency=item.get("max_concurrency"), background_max_concurrency=item.get("background_max_concurrency"),
                 )
                 secret_store.set_token(new_profile.id, item["credential"])
                 pool.profiles.append(new_profile)

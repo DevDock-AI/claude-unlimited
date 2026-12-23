@@ -372,6 +372,8 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model
         "default_model": p.default_model,
         "force_model": p.force_model,
         "monthly_budget_cap": p.monthly_budget_cap,
+        "max_concurrency": p.max_concurrency,
+        "background_max_concurrency": p.background_max_concurrency,
         "token_threshold": p.token_threshold,
         "tag_color": p.tag_color,
         "account_uuid": p.account_uuid,
@@ -589,8 +591,9 @@ def _upstream_error_payload(result) -> dict:
 
 
 def _discard_result(result) -> None:
-    """Close a gateway result nobody will read. Its body generator's cleanup
-    is what releases the Profile's in-flight slot and upstream connection."""
+    """Close a gateway result nobody will read. Its body's cleanup is what
+    releases the Profile's in-flight slot and upstream connection. Safe on a
+    body already read to the end."""
     close = getattr(getattr(result, "body_chunks", None), "close", None)
     if close is not None:
         try:
@@ -1630,10 +1633,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length > 0 else b""
         inbound_headers = {k: v for k, v in self.headers.items()}
 
-        def serve():
+        def serve(client_gone=None):
             return _gateway.handle(method, path, inbound_headers, body,
                                    forced_profile_id=grant.forced_profile_id,
-                                   distribute=grant.distribute)
+                                   distribute=grant.distribute,
+                                   client_gone=client_gone)
 
         if _wants_event_stream(method, path, body):
             self._serve_with_keepalive(serve)
@@ -1711,18 +1715,23 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload, extra_headers=result.headers)
             return
 
-        self.send_response(result.status)
-        for k, v in result.headers.items():
-            if k.lower() in ("connection", "transfer-encoding", "content-length"):
-                continue
-            self.send_header(k, v)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
         try:
-            for chunk in result.body_chunks:
-                self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # client disconnected mid-stream
+            self.send_response(result.status)
+            for k, v in result.headers.items():
+                if k.lower() in ("connection", "transfer-encoding", "content-length"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for chunk in result.body_chunks:
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # client disconnected mid-stream
+        finally:
+            # Also when the headers could not be written: a body that was
+            # never read still holds what its close() gives back.
+            _discard_result(result)
 
     def _serve_with_keepalive(self, serve) -> None:
         """A streaming request whose upstream is slow to answer.
@@ -1743,10 +1752,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         exactly like one received mid-stream."""
         box: dict = {}
         done = threading.Event()
+        # Set when the client has left, so a request still waiting for a
+        # concurrency slot gives up instead of being sent upstream.
+        gone = threading.Event()
 
         def run():
             try:
-                box["result"] = serve()
+                box["result"] = serve(client_gone=gone)
             except BaseException as exc:  # noqa: BLE001 - re-raised or reported below
                 box["error"] = exc
             finally:
@@ -1769,10 +1781,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             while not done.wait(_KEEPALIVE_INTERVAL_SECONDS):
                 self.wfile.write(_SSE_PING)
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:  # Windows reports a client that left as ConnectionAbortedError
             # The client left. Let the upstream call finish, then release it:
             # an unread body must still be closed, or its in-flight slot and
             # connection are never freed.
+            gone.set()
             done.wait()
             _discard_result(box.get("result"))
             return
@@ -1792,6 +1805,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             for chunk in result.body_chunks:
                 self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
             _discard_result(result)
 
     def _write_sse(self, event: bytes, payload: dict) -> None:

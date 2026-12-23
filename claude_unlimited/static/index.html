@@ -2951,6 +2951,16 @@
           <div class="field-label" data-i18n="modal.add_profile.budget_label">Monthly budget cap</div>
           <input class="text-input mono" id="pd_budget_input" placeholder="$50.00">
         </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.max_concurrency_label">Requests at once (optional)</div>
+          <input class="text-input mono" id="pd_max_concurrency_input" type="number" min="1" step="1" placeholder="4">
+          <div class="field-help" data-i18n="modal.detail.max_concurrency_help">How many requests this profile is sent at the same time. One more waits up to two minutes for a free slot, then gets an error saying all slots are busy.</div>
+        </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.background_max_concurrency_label">Of which subagents (optional)</div>
+          <input class="text-input mono" id="pd_background_max_concurrency_input" type="number" min="1" step="1" placeholder="2">
+          <div class="field-help" data-i18n="modal.detail.background_max_concurrency_help">How many of those slots subagents may hold at once, so subagents alone can never fill every slot. Lower than the number above.</div>
+        </div>
       </div>
       <div id="pd_codex_fields" style="display:none">
         <div class="field-group" id="pd_codex_base_url_wrap">
