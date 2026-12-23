@@ -41,7 +41,10 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _run(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(list(args), capture_output=True, text=True,
+    # Console programs write in the OEM code page, not the ANSI one text=True
+    # decodes with: a byte the ANSI page lacks killed the reader thread and
+    # left stdout empty.
+    return subprocess.run(list(args), capture_output=True, encoding="oem", errors="replace",
                           creationflags=_NO_WINDOW)
 
 
@@ -175,7 +178,7 @@ def _detached_restart() -> None:
         "                   creationflags=NW)\n"
         "    for _ in range(60):\n"
         "        r = subprocess.run(['tasklist', '/fi', 'PID eq ' + str(pid), '/nh'],\n"
-        "                           capture_output=True, text=True, creationflags=NW)\n"
+        "                           capture_output=True, encoding='oem', errors='replace', creationflags=NW)\n"
         "        if str(pid) not in r.stdout:\n"
         "            break\n"
         "        time.sleep(0.25)\n"
