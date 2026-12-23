@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
 
-from . import observation, responses_backend
+from . import activity, observation, responses_backend
 from .config import Profile
 
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -185,7 +185,16 @@ def build_upstream_request(
         headers["Content-Length"] = str(len(body))
 
     base_url = resolve_base_url(profile)
-    return UpstreamRequest(url=f"{base_url}{path}", method=method, headers=headers, body=body,
+    url = f"{base_url}{path}"
+    # The request target is client input. Without a leading "/" it joins onto
+    # the host ("@evil.example/..." or ".evil.example/...") and the account's
+    # credential would be sent there.
+    base, joined = urlsplit(base_url), urlsplit(url)
+    if not path.startswith("/") or (joined.scheme, joined.hostname, joined.port) != (base.scheme, base.hostname,
+                                                                                     base.port):
+        activity.record("error", "Request refused: target outside the Profile's host", meta=repr(path[:200]))
+        raise ValueError("the request target must be a path on the Profile's own host")
+    return UpstreamRequest(url=url, method=method, headers=headers, body=body,
                            allow_http=profile.kind == "api")
 
 
