@@ -337,6 +337,33 @@ def test_requested_model_is_left_out_when_it_matches_what_served(env):
     assert usage_history.list_events()[0].requested_model is None
 
 
+def test_record_keeps_the_routing_decision(env):
+    usage_history.record("prof-a", None, "claude-sonnet-5", {"input_tokens": 1, "output_tokens": 1},
+                         decision_reason="branch_pinned", is_subagent=True, session_id="sess-1")
+    usage_history.record("prof-a", None, "claude-sonnet-5", {"input_tokens": 1, "output_tokens": 1},
+                         decision_reason="sticky", is_subagent=False, session_id="sess-1")
+    usage_history.record("prof-a", None, "claude-sonnet-5", {"input_tokens": 1, "output_tokens": 1})
+    assert [(e.decision_reason, e.is_subagent, e.session_id) for e in usage_history.list_events()] == [
+        ("branch_pinned", True, "sess-1"), ("sticky", False, "sess-1"), (None, None, None)]
+    assert [tuple(r) for r in db.query("SELECT is_subagent FROM usage_event ORDER BY id")] == [(1,), (0,), (None,)]
+
+
+@pytest.mark.parametrize("sent, stored", [
+    ("a1b2c3d4-1111-4222-8333-00000000abcd", "a1b2c3d4-1111-4222-8333-00000000abcd"),
+    ("a" * 128, "a" * 128),
+    ("a" * 129, None),
+    ("id\nwith-newline", None),
+    ("id with space", None),
+    ("", None),
+    (None, None),
+])
+def test_only_a_short_plain_session_id_is_stored(env, sent, stored):
+    # The id arrives in a request header: client input, so only a plain id
+    # is written to the store.
+    usage_history.record("prof-a", None, "claude-sonnet-5", {"input_tokens": 1}, session_id=sent)
+    assert db.query("SELECT session_id FROM usage_event")[0]["session_id"] == stored
+
+
 
 
 # ---- stats aggregation (backs /api/usage/stats) ---------------------------

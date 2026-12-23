@@ -13,6 +13,7 @@ time only when aggregating.
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -63,6 +64,14 @@ class UsageEvent:
     # percentage the backend reported as this request started.
     reasoning_tokens: Optional[int] = None
     quota_5h_percent: Optional[float] = None
+    # Why this Profile served the request (the router's reason: sticky,
+    # rotated, branch_pinned, forced, ...), whether a subagent sent it, and
+    # the Claude Code session it came from. Recorded for requests routed by
+    # Gateway.handle(); None on older rows and on the codex and Grok CLI
+    # paths, so None means "not recorded", never "main agent".
+    decision_reason: Optional[str] = None
+    is_subagent: Optional[bool] = None
+    session_id: Optional[str] = None
     # How many stored requests this row stands for. Always 1 for a real
     # event; more only for a row the store pre-aggregated (see
     # aggregated_since), where several requests that share a minute and every
@@ -99,13 +108,26 @@ def calibrated_tokens_saved(saved_bytes: int, sent_bytes: int, billed_tokens: in
     return int(saved_bytes / bytes_per_token)
 
 
+# The session id comes from a request header, so it is whatever the client
+# sent. Only a plain id reaches the store; anything longer or carrying other
+# characters is stored as None rather than as given.
+_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
+
+
+def _plain_session_id(value) -> Optional[str]:
+    return value if isinstance(value, str) and _SESSION_ID.fullmatch(value) else None
+
+
 def record(profile_id: str, project_id: Optional[str], model: Optional[str], usage: dict,
            requested_model: Optional[str] = None,
            eco_bytes_saved: Optional[int] = None,
            eco_tokens_saved: Optional[int] = None,
            eco_mode: Optional[str] = None,
            speech_mode: Optional[str] = None,
-           quota_5h_percent: Optional[float] = None) -> UsageEvent:
+           quota_5h_percent: Optional[float] = None,
+           decision_reason: Optional[str] = None,
+           is_subagent: Optional[bool] = None,
+           session_id: Optional[str] = None) -> UsageEvent:
     event = UsageEvent(
         timestamp=datetime.now(timezone.utc).isoformat(),
         profile_id=profile_id,
@@ -125,6 +147,9 @@ def record(profile_id: str, project_id: Optional[str], model: Optional[str], usa
         speech_mode=speech_mode or None,
         reasoning_tokens=int(usage["reasoning_tokens"]) if usage.get("reasoning_tokens") is not None else None,
         quota_5h_percent=quota_5h_percent,
+        decision_reason=decision_reason or None,
+        is_subagent=is_subagent,
+        session_id=_plain_session_id(session_id),
     )
     # Best-effort, exactly as the JSONL write was: a lost usage row must never
     # surface as an exception in the request path (db.execute swallows).
@@ -132,13 +157,15 @@ def record(profile_id: str, project_id: Optional[str], model: Optional[str], usa
         """INSERT INTO usage_event (ts, profile_id, project_id, model, input_tokens, output_tokens,
                                     cache_creation_input_tokens, cache_read_input_tokens, cost_usd,
                                     requested_model, eco_bytes_saved, eco_tokens_saved, eco_mode,
-                                    speech_mode, reasoning_tokens, quota_5h_percent)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                    speech_mode, reasoning_tokens, quota_5h_percent,
+                                    decision_reason, is_subagent, session_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (event.timestamp, event.profile_id, event.project_id, event.model,
          event.input_tokens, event.output_tokens, event.cache_creation_input_tokens,
          event.cache_read_input_tokens, event.cost_usd, event.requested_model,
          event.eco_bytes_saved, event.eco_tokens_saved, event.eco_mode, event.speech_mode,
-         event.reasoning_tokens, event.quota_5h_percent))
+         event.reasoning_tokens, event.quota_5h_percent, event.decision_reason,
+         None if event.is_subagent is None else int(event.is_subagent), event.session_id))
     return event
 
 
@@ -150,6 +177,9 @@ def _event_from_row(r) -> UsageEvent:
                       eco_bytes_saved=r["eco_bytes_saved"], eco_tokens_saved=r["eco_tokens_saved"],
                       eco_mode=r["eco_mode"], speech_mode=r["speech_mode"],
                       reasoning_tokens=r["reasoning_tokens"], quota_5h_percent=r["quota_5h_percent"],
+                      decision_reason=r["decision_reason"],
+                      is_subagent=None if r["is_subagent"] is None else bool(r["is_subagent"]),
+                      session_id=r["session_id"],
                       cost_usd=r["cost_usd"], requested_model=r["requested_model"])
 
 

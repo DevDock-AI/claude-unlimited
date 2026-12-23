@@ -1713,6 +1713,7 @@ class Gateway:
                         self._last_active.pop(previous_profile_id, None)
 
             project_id = None
+            session_id = None
             try:
                 session_id = project_attribution.session_id_from_headers(headers)
                 if session_id:
@@ -1724,7 +1725,9 @@ class Gateway:
 
             body_chunks = self._wrap_with_usage_capture(resp.body_chunks, resp.headers, profile.id, project_id,
                                                          eco_stats=eco_stats,
-                                                         sent_bytes=len(eco_body or body))
+                                                         sent_bytes=len(eco_body or body),
+                                                         decision_reason=decision.reason,
+                                                         is_subagent=is_subagent, session_id=session_id)
             body_chunks = self._wrap_with_in_flight_clear(body_chunks, profile.id)
             return GatewayResult(status=resp.status, headers=resp.headers, body_chunks=body_chunks,
                                   profile_id=profile.id)
@@ -2026,6 +2029,7 @@ class Gateway:
                     self._last_active.pop(previous_profile_id, None)
 
         project_id = None
+        session_id = None
         try:
             session_id = project_attribution.session_id_from_headers(headers)
             if session_id:
@@ -2057,7 +2061,10 @@ class Gateway:
         body_chunks = self._wrap_with_usage_capture(result.body_chunks, client_headers, profile.id, project_id,
                                                      requested_model=_requested_model(parsed_body),
                                                      eco_stats=eco_stats, sent_bytes=len(body),
-                                                     quota_5h_percent=_codex_5h_percent(result.headers))
+                                                     quota_5h_percent=_codex_5h_percent(result.headers),
+                                                     decision_reason=reason,
+                                                     is_subagent=project_attribution.is_subagent(headers),
+                                                     session_id=session_id)
         body_chunks = self._wrap_with_in_flight_clear(body_chunks, profile.id)
 
         # The upstream Responses call is always streamed, but the client
@@ -3301,7 +3308,10 @@ class Gateway:
                                   requested_model: Optional[str] = None,
                                   eco_stats: Optional["eco.CompactionStats"] = None,
                                   sent_bytes: int = 0,
-                                  quota_5h_percent: Optional[float] = None):
+                                  quota_5h_percent: Optional[float] = None,
+                                  decision_reason: Optional[str] = None,
+                                  is_subagent: Optional[bool] = None,
+                                  session_id: Optional[str] = None):
         """Tees the response body through UsageCapture (see its module
         docstring for the safety invariant: every byte forwarded exactly
         unchanged) and records one usage_history event as soon as the
@@ -3351,7 +3361,10 @@ class Gateway:
                                 saved, sent_bytes, billed) if saved else None,
                             eco_mode=_eco_mode_of(eco_stats) if saved else None,
                             speech_mode=_speech_level_of(eco_stats),
-                            quota_5h_percent=quota_5h_percent)
+                            quota_5h_percent=quota_5h_percent,
+                            decision_reason=decision_reason,
+                            is_subagent=is_subagent,
+                            session_id=session_id)
                     except Exception:
                         pass  # usage history is best-effort — must never affect a real request
 

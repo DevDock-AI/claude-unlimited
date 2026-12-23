@@ -59,7 +59,7 @@ from typing import Any, Optional, Sequence
 from . import config
 
 DB_BASENAME = "claude_unlimited.db"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 BUSY_TIMEOUT_MS = 5000
 
 # The one connection, and the path it was opened for. Guarded by _open_lock.
@@ -186,7 +186,22 @@ def _migrate_to_4(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE usage_event ADD COLUMN quota_5h_percent REAL")
 
 
-_MIGRATIONS = [_migrate_to_1, _migrate_to_2, _migrate_to_3, _migrate_to_4]  # index 0 takes the schema from version 0 to 1
+def _migrate_to_5(conn: sqlite3.Connection) -> None:
+    """Why a request went to the account that served it: the router's reason
+    (sticky, rotated, branch_pinned, forced, ...), whether a subagent sent it,
+    and the Claude Code session it came from. Rows written before this read
+    NULL in all three, which means "not recorded", not "main agent"."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(usage_event)")}
+    if "decision_reason" not in columns:
+        conn.execute("ALTER TABLE usage_event ADD COLUMN decision_reason TEXT")
+    if "is_subagent" not in columns:
+        conn.execute("ALTER TABLE usage_event ADD COLUMN is_subagent INTEGER")
+    if "session_id" not in columns:
+        conn.execute("ALTER TABLE usage_event ADD COLUMN session_id TEXT")
+
+
+_MIGRATIONS = [_migrate_to_1, _migrate_to_2, _migrate_to_3, _migrate_to_4,
+               _migrate_to_5]  # index 0 takes the schema from version 0 to 1
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

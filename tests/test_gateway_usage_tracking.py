@@ -119,6 +119,21 @@ def test_usage_is_attributed_to_resolved_project(pool_env, monkeypatch):
     assert events[0].project_id == "-Users-a-my-app"
 
 
+def test_a_served_row_carries_its_routing_decision_session_and_subagent_flag(pool_env, monkeypatch):
+    import claude_unlimited.project_attribution as project_attribution
+
+    monkeypatch.setattr(project_attribution, "PROJECTS_DIR", pool_env / "claude_projects")
+    gw = Gateway(transport=lambda req: fake_sse_response())
+    main = {"X-Claude-Code-Session-Id": "sess-1"}
+    subagent = {**main, "x-claude-code-agent-id": "agent-7"}
+    list(gw.handle("POST", "/v1/messages", main, b"{}").body_chunks)
+    list(gw.handle("POST", "/v1/messages", subagent, b"{}").body_chunks)
+    list(gw.handle("POST", "/v1/messages", {}, b"{}", forced_profile_id="a").body_chunks)
+
+    assert [(e.decision_reason, e.is_subagent, e.session_id) for e in usage_history.list_events()] == [
+        ("rotated", False, "sess-1"), ("sticky", True, "sess-1"), ("forced", False, None)]
+
+
 def test_no_usage_recorded_when_client_never_drains_body(pool_env):
     gw = Gateway(transport=lambda req: fake_sse_response())
     result = gw.handle("POST", "/v1/messages", {}, b"{}")

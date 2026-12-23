@@ -89,7 +89,8 @@ kind is not verified on the others — this is the project's most repeated defec
 - `secret_store/` — credentials, one backend per OS behind one interface.
 - `runtime_state.py` — the Dashboard-visible slice of live state, across restarts. A
   display cache: rotation state itself deliberately does not persist.
-- `usage_history.py` / `pricing.py` — per-request tokens and estimated cost.
+- `usage_history.py` / `pricing.py` — per-request tokens, estimated cost, and the routing
+  decision that picked the account.
 - `activity.py` — the append-only event log behind the Activity page.
 - `export_import.py` — encrypted bundles. The only user of `cryptography`.
 
