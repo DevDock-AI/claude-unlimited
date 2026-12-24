@@ -185,6 +185,27 @@ def test_console_programs_are_launched_without_a_window():
     assert seen["creationflags"] == backend._NO_WINDOW
 
 
+def test_console_output_is_decoded_with_the_oem_code_page():
+    """schtasks/tasklist write in the OEM code page. Decoding with the ANSI one
+    (text=True) killed the reader thread on a byte the ANSI page lacks and left
+    stdout None, so both _run and the detached restart helper decode as OEM."""
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen.update(kwargs)
+        return _ok()
+
+    with patch.object(backend.subprocess, "run", side_effect=fake_run):
+        backend.is_installed()
+    assert seen.get("encoding") == "oem" and seen.get("errors") == "replace" and "text" not in seen
+
+    backend.PID_FILE.write_text("4242", encoding="utf-8")
+    with patch.object(backend.subprocess, "Popen") as mock_popen:
+        backend._detached_restart()
+    script = mock_popen.call_args[0][0][-1]
+    assert "text=True" not in script and "encoding='oem', errors='replace'" in script
+
+
 def _uninstall_with(responses):
     """Runs uninstall() with stop() a no-op and `_run` answering each schtasks
     verb from `responses`; returns the verbs that ran."""
