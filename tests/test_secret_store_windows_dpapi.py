@@ -70,3 +70,57 @@ def test_has_token_true_after_set():
          patch.object(backend, "_unprotect", side_effect=_fake_unprotect):
         backend.set_token("profile-1", "secret-token")
         assert backend.has_token("profile-1") is True
+
+
+def test_a_write_that_fails_keeps_the_login_that_was_there(monkeypatch):
+    with patch.object(backend, "_protect", side_effect=_fake_protect), \
+         patch.object(backend, "_unprotect", side_effect=_fake_unprotect):
+        backend.set_token("profile-1", "old-login")
+
+        def full(fd):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(backend.os, "fsync", full)
+        with pytest.raises(OSError):
+            backend.set_token("profile-1", "new-login")
+        assert backend.get_token("profile-1") == "old-login"
+    assert [f.name for f in backend.SECRETS_DIR.iterdir()] == ["profile-1.bin"]
+
+
+def _refuse_replace(monkeypatch, times):
+    """os.replace as Windows answers while another thread reads the file."""
+    real, waits, left = backend.os.replace, [], [times]
+
+    def replace(src, dst):
+        if left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+    monkeypatch.setattr(backend.os, "replace", replace)
+    monkeypatch.setattr(backend.time, "sleep", waits.append)
+    return waits
+
+
+def test_a_file_another_thread_reads_is_replaced_once_it_is_free(monkeypatch):
+    with patch.object(backend, "_protect", side_effect=_fake_protect), \
+         patch.object(backend, "_unprotect", side_effect=_fake_unprotect):
+        backend.set_token("profile-1", "old-login")
+        waits = _refuse_replace(monkeypatch, 3)
+        backend.set_token("profile-1", "new-login")
+        assert backend.get_token("profile-1") == "new-login"
+    assert len(waits) == 3
+    assert [f.name for f in backend.SECRETS_DIR.iterdir()] == ["profile-1.bin"]
+
+
+def test_a_file_that_stays_locked_reports_that_error_not_the_cleanup(monkeypatch):
+    with patch.object(backend, "_protect", side_effect=_fake_protect), \
+         patch.object(backend, "_unprotect", side_effect=_fake_unprotect):
+        backend.set_token("profile-1", "old-login")
+        waits = _refuse_replace(monkeypatch, 10_000)
+
+        def no_unlink(path):
+            raise FileNotFoundError(2, "cleanup failed")
+        monkeypatch.setattr(backend.os, "unlink", no_unlink)
+        with pytest.raises(PermissionError, match="Access is denied"):
+            backend.set_token("profile-1", "new-login")
+        assert backend.get_token("profile-1") == "old-login"
+    assert 0.5 <= sum(waits) <= 1.5

@@ -23,9 +23,14 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import os
+import tempfile
+import time
 from pathlib import Path
 
 SECRETS_DIR = Path.home() / ".claude-unlimited" / "secrets"
+_REPLACE_RETRIES = 20
+_REPLACE_RETRY_SECONDS = 0.05
 
 
 class SecretStoreError(RuntimeError):
@@ -76,10 +81,36 @@ def _path_for(profile_id: str) -> Path:
     return SECRETS_DIR / f"{profile_id}.bin"
 
 
+def _replace(tmp: str, path: Path) -> None:
+    """os.replace, tried again for about a second: Windows refuses it while
+    another thread has the file open to read it."""
+    for _ in range(_REPLACE_RETRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(_REPLACE_RETRY_SECONDS)
+    os.replace(tmp, path)
+
+
 def set_token(profile_id: str, token: str) -> None:
     SECRETS_DIR.mkdir(parents=True, exist_ok=True)
     encrypted = _protect(token.encode("utf-8"))
-    _path_for(profile_id).write_bytes(encrypted)
+    # Written beside it and renamed: a full disk or a crash halfway must leave
+    # the login that was there, not half of a new one.
+    fd, tmp = tempfile.mkstemp(prefix=f".{profile_id}.", dir=SECRETS_DIR)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(encrypted)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace(tmp, _path_for(profile_id))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass  # the error that brought us here is the one to report
+        raise
 
 
 def get_token(profile_id: str) -> str:
