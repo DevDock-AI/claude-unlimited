@@ -67,6 +67,7 @@ from . import pricing
 from . import profiles as profile_repo
 from . import project_attribution
 from . import project_usage
+from . import self_launch
 from . import session_tokens
 from . import updater
 from . import usage_history
@@ -2187,7 +2188,8 @@ def _restart_for_update(port: int) -> bool:
 
     # Detached: hand off to a replacement that starts once the port is free.
     handoff = (
-        "import socket, subprocess, sys, time\n"
+        self_launch.DROP_CURRENT_FOLDER +
+        "import socket, subprocess, time\n"
         f"port = {int(port)}\n"
         "for _ in range(120):\n"
         "    s = socket.socket()\n"
@@ -2195,11 +2197,10 @@ def _restart_for_update(port: int) -> bool:
         "        s.bind(('127.0.0.1', port)); s.close(); break\n"
         "    except OSError:\n"
         "        s.close(); time.sleep(0.5)\n"
-        f"subprocess.Popen([{sys.executable!r}, '-m', 'claude_unlimited', 'start', "
-        f"'--port', str(port)], start_new_session=True)\n"
+        f"subprocess.Popen({self_launch.module_argv('start', '--port', str(int(port)))!r}, start_new_session=True)\n"
     )
     try:
-        subprocess.Popen([sys.executable, "-c", handoff], start_new_session=True,
+        subprocess.Popen([sys.executable, "-c", handoff], start_new_session=True, cwd=self_launch.safe_folder(),
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as exc:
         activity.record("error", "Update installed but the restart failed",

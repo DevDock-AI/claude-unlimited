@@ -40,6 +40,7 @@ from . import i18n
 from . import updater
 from . import profiles as profile_repo
 from . import responses_backend
+from . import self_launch
 from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
@@ -319,7 +320,7 @@ def _spawn_background_daemon(port: int) -> None:
     # tied to the console — it dies when the terminal closes and catches the
     # terminal's Ctrl-C. Windows needs explicit creation flags instead.
     detach_kwargs = {}
-    argv = [sys.executable, "-m", "claude_unlimited", "start", "--port", str(port)]
+    flags = ()
     if os.name == "nt":
         detach_kwargs["creationflags"] = (
             subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
@@ -331,12 +332,14 @@ def _spawn_background_daemon(port: int) -> None:
         # macOS/Linux dodge this because launchd/systemd set PYTHONUNBUFFERED
         # on the *service* unit; this spawn path (used by `code`'s implicit
         # daemon start) is a separate launcher those units never cover.
-        argv.insert(1, "-u")
+        flags = ("-u",)
     else:
         detach_kwargs["start_new_session"] = True
+    # `code` runs in the user's project, and neither the import path nor the
+    # daemon's own folder may be that one.
     subprocess.Popen(
-        argv,
-        stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL,
+        self_launch.module_argv("start", "--port", str(port), flags=flags),
+        stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL, cwd=str(log_dir.parent),
         **detach_kwargs,
     )
 
