@@ -6,6 +6,7 @@ import claude_unlimited.gateway as gateway_module
 from claude_unlimited.config import Pool, Profile, Settings, load_pool, save_pool
 from claude_unlimited.gateway import Gateway
 from claude_unlimited.openai_bridge import OpenAIBridgeError, OpenAIBridgeResult
+from claude_unlimited.router import ProfileState
 
 
 class FakeSecretStore:
@@ -970,6 +971,26 @@ def test_a_conversation_that_outgrew_the_codex_window_moves_to_the_claude_accoun
     assert served == ["c"], "the codex profile must not be asked to serve the oversized turn"
     lines = _activity_lines()
     assert any("C cannot hold this conversation — handed over to A" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("codex_eligible, served_by", [(True, "c"), (False, "a")])
+def test_a_cooling_claude_account_is_waited_for_only_when_codex_cannot_serve(pool_env, monkeypatch,
+                                                                              codex_eligible, served_by):
+    from datetime import timedelta
+    from claude_unlimited.observation import ShortRateLimit
+
+    monkeypatch.setattr(gateway_module, "COOLDOWN_WAIT_SPREAD_SECONDS", 0.05)
+    save_pool(Pool(profiles=[_oauth(priority=1), _codex_profile(priority=2)]))
+    _codex_recorder(monkeypatch)
+    gw = Gateway(transport=_anthropic_ok)
+    gw.runtime_snapshot()
+    with gw._lock:
+        gw._observe("a", ShortRateLimit(retry_after_seconds=0.3), _dt.now(_tz.utc))
+        if not codex_eligible:
+            gw._runtime["c"].state = ProfileState.EXHAUSTED
+            gw._runtime["c"].resets_at = _dt.now(_tz.utc) + timedelta(hours=1)
+    result = _drain(gw.handle("POST", "/v1/messages", {}, _small_body()))
+    assert result.status == 200 and result.profile_id == served_by
 
 
 def test_bodies_under_the_byte_floor_are_never_parsed_for_the_guard(pool_env, monkeypatch):

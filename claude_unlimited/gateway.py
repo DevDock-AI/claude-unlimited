@@ -22,6 +22,7 @@ from __future__ import annotations
 import http.client
 import itertools
 import json
+import random
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -61,6 +62,12 @@ NETWORK_RETRY_DELAY_SECONDS = 0.25
 # A transient network error with no Retry-After on the last Profile that can
 # serve cools it down only this long, so the pool does not refuse everything.
 LAST_PROFILE_NETWORK_COOLDOWN_SECONDS = 5.0
+# A turn that finds no Profile able to serve, while one is only cooling down
+# and back within this long, waits for it once instead of getting a 503.
+COOLDOWN_WAIT_SECONDS = 20.0
+# Turns waiting for the same Profile resume spread over this long after its
+# cooldown ends: a burst in the same instant could earn the next 429.
+COOLDOWN_WAIT_SPREAD_SECONDS = 2.0
 
 # How long an idle branch keeps its account pin. A pin is only a routing
 # preference, so outliving Anthropic's prompt cache costs nothing; expiring too
@@ -727,6 +734,22 @@ def _capacity_exhaustion(snapshot, pool) -> tuple[bool, Optional[datetime]]:
     return True, min(deadlines) if deadlines else None
 
 
+def _first_cooldown_end(snapshot, now: datetime, fit, attempted: set,
+                        manual_ok: Optional[str]) -> Optional[datetime]:
+    """When the first Profile that is only cooling down, and that Rotation
+    could give this request to once it is back, can serve again. None when
+    there is no such Profile. Left out: one out of capacity or waiting on
+    funding, one set to leave whose Fable week is spent, one this conversation
+    does not fit, one this request already tried, and a manual-only one other
+    than `manual_ok`."""
+    ends = [rt.cooldown_until for rt in snapshot.profiles
+            if rt.state == ProfileState.COOLDOWN and rt.cooldown_until is not None
+            and not rt.budget_unavailable and not _out_of_capacity(rt) and not must_leave(rt, now)
+            and (rt.automatic or rt.profile_id == manual_ok)
+            and fits(rt, fit) and rt.profile_id not in attempted]
+    return min(ends) if ends else None
+
+
 def _exhaustion_message(resets_at: Optional[datetime]) -> str:
     if resets_at is None:
         return MESSAGE_ALL_EXHAUSTED
@@ -1213,6 +1236,7 @@ class Gateway:
         now = datetime.now(timezone.utc)
         attempted: set[str] = set()
         thinking_repair_attempted = False
+        waited = False
         previous_profile_id = self._current_profile_id
         is_subagent = project_attribution.is_subagent(headers)
         # Which conversation branch is this? None for anything that isn't
@@ -1253,7 +1277,9 @@ class Gateway:
         eco_body: Optional[bytes] = None
         eco_stats = eco.CompactionStats()
 
-        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))):
+        attempts_left = max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))
+        while attempts_left > 0:
+            attempts_left -= 1
             # The Profile a pinned request is held to: the pin itself, or —
             # for a subagent — the "Forced in subagents" Profile.
             held_to = forced_profile_id
@@ -1323,6 +1349,26 @@ class Gateway:
                                              error_detail="Pinned provider requires funding (HTTP 402).")
                     return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                                           error=decision.reason)
+                if is_turn and not waited and decision.profile_id is None:
+                    # Refusing a turn over a cooldown of a few seconds costs
+                    # the user the turn. Once per request, and not counted as
+                    # an attempt. Side calls (token counting, the model list)
+                    # are answered at once as before.
+                    # The one manual-only Profile this turn could still get: the
+                    # current one, or with per-branch routing only the one
+                    # forced for subagents.
+                    manual_ok = snapshot.current_profile_id
+                    if branch is not None:
+                        subagent_profile = self._forced_subagent_profile(pool) if is_subagent else None
+                        manual_ok = subagent_profile.id if subagent_profile is not None else None
+                    back_at = _first_cooldown_end(snapshot, now, fit, attempted, manual_ok)
+                    wait = (back_at - datetime.now(timezone.utc)).total_seconds() if back_at is not None else None
+                    if wait is not None and wait <= COOLDOWN_WAIT_SECONDS:
+                        waited = True
+                        attempts_left += 1
+                        time.sleep(max(wait, 0.0) + random.uniform(0.05, COOLDOWN_WAIT_SPREAD_SECONDS))
+                        now = datetime.now(timezone.utc)
+                        continue
                 budget_blocked = [rt for rt in snapshot.profiles
                                   if rt.budget_unavailable and rt.state == ProfileState.COOLDOWN
                                   and (rt.automatic or rt.profile_id == snapshot.current_profile_id)
