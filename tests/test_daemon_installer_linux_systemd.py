@@ -21,7 +21,11 @@ def isolated_unit_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "UNIT_PATH", tmp_path / "systemd-user" / backend.UNIT_NAME)
     monkeypatch.setattr(backend, "LOG_DIR", tmp_path / "logs")
     # Never touch a real loginctl or systemd version during these tests.
+    # The disable call once ran for real here and switched off lingering for
+    # the account running the suite, stopping every user unit at the next
+    # logout.
     monkeypatch.setattr(backend, "_enable_linger", lambda: None)
+    monkeypatch.setattr(backend, "_disable_linger", lambda: None)
     monkeypatch.setattr(backend, "_systemd_version", lambda: 249)
     return tmp_path
 
@@ -123,3 +127,19 @@ def test_start_requires_installed():
 def test_stop_requires_installed():
     with pytest.raises(backend.DaemonInstallerError):
         backend.stop()
+
+
+def test_uninstall_disables_lingering_through_its_seam(monkeypatch):
+    calls = []
+    monkeypatch.setattr(backend, "_disable_linger", lambda: calls.append("disable-linger"))
+    monkeypatch.setattr(backend, "_run_systemctl", lambda *a: None)
+    backend.uninstall()
+    assert calls == ["disable-linger"]
+
+
+def test_the_suite_never_reaches_a_real_loginctl_on_uninstall(monkeypatch):
+    seen = []
+    monkeypatch.setattr(backend.subprocess, "run", lambda argv, **kw: seen.append(argv))
+    monkeypatch.setattr(backend, "_run_systemctl", lambda *a: None)
+    backend.uninstall()
+    assert not any(argv and argv[0] == "loginctl" for argv in seen), seen
