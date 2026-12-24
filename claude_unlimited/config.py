@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import gpt_windows
+from .process_lock import ProcessLock
 
 APP_DIR = Path.home() / ".claude-unlimited"
 CONFIG_FILE = APP_DIR / "config.json"
@@ -45,10 +46,10 @@ def accounts_roots() -> tuple:
 # Guards the whole load_pool() -> mutate -> save_pool() cycle at the call
 # sites (profiles.py), not just the I/O inside this module. The daemon runs
 # one thread per connection, so without it two concurrent writes to
-# /api/profiles/* can both load the same old state and drop one change, and
-# their save_pool() calls can collide on the shared ".json.tmp" path and
-# raise FileNotFoundError out of tmp.replace().
-CONFIG_LOCK = threading.Lock()
+# /api/profiles/* can both load the same old state and drop one change. The
+# command line is another process writing the same file (`add-account`,
+# `reauth`), so the lock is on a file and holds between the two as well.
+CONFIG_LOCK = ProcessLock(lambda: CONFIG_FILE.with_name("config.lock"))
 
 DEFAULT_SWITCH_THRESHOLD = 98.0
 
@@ -558,7 +559,9 @@ def save_pool(pool: Pool) -> None:
         "shared_claude_dir": pool.shared_claude_dir,
         "settings": asdict(pool.settings),
     })
-    tmp = CONFIG_FILE.with_suffix(".json.tmp")
+    # Named per process: where the file system cannot lock, two processes must
+    # at least not write into, or rename away, each other's half of a save.
+    tmp = CONFIG_FILE.with_suffix(f".json.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n")
     try:
         os.chmod(tmp, 0o600)

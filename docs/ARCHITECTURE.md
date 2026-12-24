@@ -98,6 +98,8 @@ kind is not verified on the others — this is the project's most repeated defec
 - `usage_history.py` / `pricing.py` — per-request tokens, estimated cost, and the routing
   decision that picked the account.
 - `activity.py` — the append-only event log behind the Activity page.
+- `process_lock.py` — the lock behind `config.CONFIG_LOCK`, held on a file because the daemon
+  and `add-account` / `reauth` are separate processes that write the same config.json.
 - `export_import.py` — encrypted bundles. The only user of `cryptography` besides
   `secret_store/encrypted_file.py`.
 
