@@ -80,6 +80,17 @@ class Profile:
     # (a local model server) this is how "always this model, exactly" is said.
     force_model: Optional[str] = None
     monthly_budget_cap: Optional[float] = None  # api kind only, optional
+    # api kind only, optional: the context window of the model server behind
+    # base_url, in tokens. When set, the per-request capacity guard
+    # (docs/adr/0009) sizes every turn against it, so a conversation the
+    # server cannot hold goes to another account, or Claude Code is asked to
+    # compact, instead of the server answering with an error of its own.
+    context_window: Optional[int] = None
+    # api kind only, optional: the largest max_tokens a request to this
+    # Profile is sent with; a larger one is lowered to it. A server that
+    # reserves prompt + max_tokens per request needs it, and with
+    # context_window set it is the reply reserve kept out of the input budget.
+    max_output_tokens: Optional[int] = None
     token_threshold: Optional[int] = None  # api kind only, optional: lifetime cumulative tokens at which Rotation stops picking this Profile. The api-kind analogue of switch_threshold, since an API key has no session-percentage window to measure against.
     tag_color: Optional[str] = None  # cosmetic only
     account_uuid: Optional[str] = None  # oauth kind only: the account identity Anthropic expects in the request body
@@ -274,6 +285,15 @@ def normalize_forced_subagents(profiles: List[Profile]) -> List[Profile]:
             for p in profiles]
 
 
+def _positive_int(value) -> Optional[int]:
+    """A limit read from the file: a whole number above zero, else None
+    (unset). A hand-edited value of the wrong type turns the limit off
+    instead of failing every load."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def load_pool() -> Pool:
     ensure_app_dir()
     if not CONFIG_FILE.exists():
@@ -293,6 +313,8 @@ def load_pool() -> Pool:
             default_model=p.get("default_model"),
             force_model=p.get("force_model"),
             monthly_budget_cap=p.get("monthly_budget_cap"),
+            context_window=_positive_int(p.get("context_window")),
+            max_output_tokens=_positive_int(p.get("max_output_tokens")),
             token_threshold=p.get("token_threshold"),
             tag_color=p.get("tag_color"),
             account_uuid=p.get("account_uuid"),

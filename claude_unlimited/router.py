@@ -127,11 +127,12 @@ class RequestFit:
     (it needs the body, the parity map and the window table — none of which
     this module may read; docs/adr/0009).
 
-    `estimated_tokens` is the conversation's estimated input size on an
-    OpenAI backend; `over_capacity` the profile_ids whose backend window it
-    exceeds. Only codex Profiles can ever be in the set: Claude Code sizes an
-    Anthropic account's window itself. None (the common case, a body under
-    the cheap byte floor) means "fits everywhere" and costs nothing.
+    `estimated_tokens` is the conversation's estimated input size on a
+    backend that has to be sized; `over_capacity` the profile_ids whose
+    window it exceeds. Only codex Profiles, and api Profiles that declare a
+    context_window, can be in the set: Claude Code sizes an Anthropic
+    account's window itself. None (the common case, a body under the cheap
+    byte floor) means "fits everywhere" and costs nothing.
 
     Per REQUEST, not per snapshot: the fact varies with every body, so it
     cannot live on ProfileRuntime, and it is never a state transition — the

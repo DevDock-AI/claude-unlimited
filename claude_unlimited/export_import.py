@@ -80,6 +80,9 @@ class ExportedProfile:
     leave_on_fable_limit: bool = False
     # Expiry of a `claude setup-token` token (epoch ms); None otherwise.
     token_expires_at: Optional[int] = None
+    # The model server's limits (api kind). Defaulted so older bundles import.
+    context_window: Optional[int] = None
+    max_output_tokens: Optional[int] = None
 
 
 def build_export_bundle(
@@ -117,6 +120,7 @@ def build_export_bundle(
                 forced_for_subagents=p.forced_for_subagents,
                 leave_on_fable_limit=p.leave_on_fable_limit,
                 token_expires_at=p.token_expires_at,
+                context_window=p.context_window, max_output_tokens=p.max_output_tokens,
             )))
         payload["profiles"] = exported
 
@@ -265,6 +269,7 @@ def apply_import(
                         forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                         leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                        context_window=item.get("context_window"), max_output_tokens=item.get("max_output_tokens"),
                         account_uuid=item.get("account_uuid") or existing.account_uuid,
                     )
                     pool.profiles = [updated if p.id == existing.id else p for p in pool.profiles]
@@ -286,6 +291,7 @@ def apply_import(
                     forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                     leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                    context_window=item.get("context_window"), max_output_tokens=item.get("max_output_tokens"),
                 )
                 secret_store.set_token(new_profile.id, item["credential"])
                 pool.profiles.append(new_profile)

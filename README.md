@@ -451,6 +451,25 @@ endpoint refuses the forced one. A refusal is remembered for that profile, so la
 go straight to the model that works. A "prompt is too long" error is never mistaken for a
 refused model.
 
+For a model server you run yourself, two more optional fields in the profile's edit dialog
+describe its limits:
+
+- **Context window** — the server's window in tokens. Every turn is then sized before it is
+  sent, the same way a ChatGPT account is (see [The 1M context window](#the-1m-context-window)):
+  a conversation the server cannot hold goes to another account, or, when no account can
+  take it at that moment (one cooling down after an error counts as unable), Claude Code gets
+  Anthropic's own "prompt is too long" and compacts, instead of whatever error the server
+  would have answered with. The estimate is deliberately high (about 3 bytes per token), so
+  the hand-over comes a little before the server's real limit. A window that leaves less
+  than 10,000 tokens for the prompt is refused: Claude Code's own instructions and tool
+  definitions usually take more than that.
+- **Max output tokens** — a request asking for a longer reply is sent with this instead (a
+  thinking budget is kept to half of it, so there is room for the answer). Servers that reserve the whole reply up front refuse
+  a prompt that would leave no room for it. With a context window set, this is also what is
+  kept free for the reply; without it, 32,000 tokens are.
+
+Both are empty by default, and an empty field changes nothing.
+
 ---
 
 ## Add a Gemini API key
@@ -640,7 +659,8 @@ session whatever the route — a ChatGPT-only pool, a pinned ChatGPT account, an
 pointing elsewhere, even an unverified Claude Code version. The capacity guard stays on under
 it, it cannot enlarge a model that is not natively 1M (Sonnet 4.6 and Haiku 4.5 stay at 200K),
 and a backend you pointed it at may reject what the client now sends — a local model server
-with a small window, for instance, answers "prompt too long" once a conversation outgrows it.
+with a small window, for instance, answers "prompt too long" once a conversation outgrows it,
+unless its profile declares that window (see [Add an API key](#add-an-api-key)).
 Pick **Auto** if your pool routes a lot of traffic to backends smaller than 1M. Your own
 `CLAUDE_CODE_DISABLE_1M_CONTEXT` always wins over all four.
 

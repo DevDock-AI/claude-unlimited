@@ -133,3 +133,20 @@ locales, README "The 1M context window", `scripts/check_gpt_windows.py`,
 CONTRIBUTING, RELEASING, tests (`test_gpt_windows`, `test_router`,
 `test_gateway_codex`, `test_daemon_proxy_e2e`, `test_cli_one_million_context`,
 `test_dashboard_settings_api`).
+
+## Extension: an api Profile that declares its window
+
+An `api` Profile pointed at a model server the user runs is just as unknown
+to Claude Code as a codex backend, and under `force_1m` it receives
+conversations far larger than such a server holds. When the Profile sets
+`context_window` (and optionally `max_output_tokens`), the guard sizes it
+like a codex Profile: same estimate, same `budget_for` headroom, with the
+reply reserve taken from `max_output_tokens` when it is set (every request
+to the Profile is clamped to it), else `OUTPUT_RESERVE`. The window is the
+user's own statement, so it is never "assumed". An api Profile without the
+field is still never sized, and the 1M decision table above is unchanged:
+such a Profile still decides `custom_gateway_unknown` under `auto`.
+
+As for codex, an account that could hold the turn but is cooling down does not
+change the answer: the client is asked to compact. With a window this small the
+compaction is deeper, which is the price of keeping one rule for both.
