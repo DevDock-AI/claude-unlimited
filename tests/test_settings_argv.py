@@ -168,3 +168,53 @@ def test_each_launch_rewrites_its_file_private(pinned, tmp_path):
     assert cli._settings_value({"env": {"ANTHROPIC_AUTH_TOKEN": PINNED}}) == path
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert sorted(os.listdir(os.path.dirname(path))) == [os.path.basename(path)]
+
+
+@pytest.mark.parametrize("form", ["two arguments", "one argument", "file"])
+def test_the_users_own_settings_keep_their_keys_and_get_the_routing(pinned, tmp_path, form):
+    mine = {"model": "opus", "env": {"EDITOR": "vim"}}
+    (tmp_path / "mine.json").write_text(json.dumps(mine))
+    args = {"two arguments": ["-p", "x", "--settings", json.dumps(mine)],
+            "one argument": ["-p", "x", f"--settings={json.dumps(mine)}"],
+            "file": ["-p", "x", "--settings", str(tmp_path / "mine.json")]}[form]
+    out = cli._with_routing_in_own_settings(args)
+    assert out[:2] == ["-p", "x"] and not any(PINNED in a for a in out)
+    path = _settings_file(out)
+    _assert_routed(path)
+    got = json.loads(open(path, encoding="utf-8").read())
+    assert got["model"] == "opus" and got["env"]["EDITOR"] == "vim"
+    assert json.loads((tmp_path / "mine.json").read_text()) == mine
+
+
+@pytest.mark.parametrize("value", ['{"env": {"ANTHROPIC_BASE_URL": "http://elsewhere"}}', "not-there.json", "[]", "{bad"])
+def test_own_settings_that_route_themselves_or_cannot_be_read_are_left_alone(pinned, value):
+    args = ["--settings", value]
+    assert cli._with_routing_in_own_settings(args) == args
+
+
+def test_own_settings_are_untouched_when_nothing_pins_the_routing(pinned, monkeypatch):
+    monkeypatch.setattr(cli, "_settings_files_pinning_routing", lambda: [])
+    args = ["--settings", '{"model": "opus"}']
+    assert cli._with_routing_in_own_settings(args) == args
+
+
+def test_every_settings_argument_gets_the_routing(pinned):
+    """Which of two `claude` goes by is its own business."""
+    out = cli._with_routing_in_own_settings(["--settings", '{"model": "opus", "env": null}', "-p", "x", '--settings={"model": "haiku"}'])
+    assert out[2:4] == ["-p", "x"]
+    for value in (out[1], out[4].split("=", 1)[1]):
+        _assert_routed(value)
+
+
+def test_a_file_with_a_byte_order_mark_is_read(pinned, tmp_path, monkeypatch):
+    """Windows editors write one, in the user's settings and in a project's."""
+    mine = tmp_path / "mine.json"
+    mine.write_text('{"model": "opus"}', encoding="utf-8-sig")
+    _assert_routed(cli._with_routing_in_own_settings(["--settings", str(mine)])[1])
+    project = tmp_path / "project" / ".claude" / "settings.json"
+    project.parent.mkdir(parents=True)
+    project.write_text('{"env": {"ANTHROPIC_BASE_URL": "http://elsewhere"}}', encoding="utf-8-sig")
+    monkeypatch.undo()
+    monkeypatch.setattr(cli.Path, "cwd", staticmethod(lambda: project.parent.parent))
+    monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path / "home"))
+    assert [f for f, _ in cli._settings_files_pinning_routing()] == [project]

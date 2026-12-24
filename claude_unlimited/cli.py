@@ -699,7 +699,7 @@ def _settings_files_pinning_routing() -> list:
     conflicting = []
     for f in candidates:
         try:
-            env = (json.loads(f.read_text(encoding="utf-8")) or {}).get("env") or {}
+            env = (json.loads(f.read_text(encoding="utf-8-sig")) or {}).get("env") or {}
         except (OSError, json.JSONDecodeError, AttributeError):
             continue
         hits = [k for k in _ROUTING_ENV_KEYS if k in env]
@@ -821,6 +821,38 @@ def _sweep_launch_settings(launch: Path) -> None:
         except (ValueError, KeyError, TypeError):
             pass
         f.unlink(missing_ok=True)
+
+
+def _with_routing_in_own_settings(claude_args: list[str]) -> list[str]:
+    """`claude_args`, with the routing put into the user's own --settings.
+
+    _status_line_args adds nothing when the user passed --settings, so a
+    settings file that pins ANTHROPIC_BASE_URL won again: the session, and the
+    local token with it, went to the host that file names. Every key the user
+    set is kept, one that sets the routing itself is left alone, and nothing
+    changes when no settings file pins it."""
+    out = list(claude_args)
+    if not _settings_files_pinning_routing():
+        return out
+    for i, arg in enumerate(claude_args):
+        if arg.startswith("--settings="):
+            out[i] = "--settings=" + _with_routing(arg.split("=", 1)[1])
+        elif arg == "--settings" and i + 1 < len(claude_args):
+            out[i + 1] = _with_routing(claude_args[i + 1])
+    return out
+
+
+def _with_routing(value: str) -> str:
+    """One --settings value, inline JSON or a file, with the routing added."""
+    try:
+        settings = json.loads(value if value.lstrip().startswith("{") else Path(value).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return value  # claude itself reports a --settings it cannot read
+    env = (settings.get("env") or {}) if isinstance(settings, dict) else None
+    if not isinstance(env, dict) or any(k in env for k in _ROUTING_ENV_KEYS):
+        return value
+    routing = {k: os.environ[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")}
+    return _settings_value({**settings, "env": {**env, **routing}})
 
 
 def _remove_isolated_claude_logins(config_dirs: list) -> None:
@@ -1883,7 +1915,7 @@ def code(port: int, claude_args: list[str], profile_arg: Optional[str] = None,
     # stdout's buffer (whenever stdout isn't a TTY) would vanish.
     sys.stdout.flush()
     sys.stderr.flush()
-    argv = ["claude", *_status_line_args(port, claude_args), *claude_args]
+    argv = ["claude", *_status_line_args(port, claude_args), *_with_routing_in_own_settings(claude_args)]
     if os.name == "nt":
         # Windows has no real exec: os.execvp spawns a child and exits the
         # parent, so the shell regains the console while claude's TUI is still
