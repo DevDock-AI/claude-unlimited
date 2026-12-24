@@ -590,6 +590,27 @@ def test_latest_by_profile_matches_the_pure_helper(env):
     assert usage_history.latest_by_profile() == usage_history.last_use_by_profile(usage_history.list_events())
 
 
+def test_month_cost_counts_only_priced_requests_of_this_calendar_month(env):
+    month_start = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone()
+
+    def store(ts, cost):
+        db.execute("INSERT INTO usage_event (ts, profile_id, model, input_tokens, output_tokens, cost_usd)"
+                   " VALUES (?, ?, ?, ?, ?, ?)", (ts.isoformat(), "prof-a", "m", 1, 1, cost))
+
+    def store_all():
+        store(month_start - timedelta(seconds=1), 100.0)
+        store(month_start, 1.0)
+        store(month_start.astimezone(timezone.utc), 2.0)
+        store(month_start, None)
+
+    assert usage_history.month_cost_by_profile() == {}
+    store_all()  # folded in
+    assert usage_history.month_cost_by_profile() == {"prof-a": pytest.approx(3.0)}
+    usage_history.reset()
+    store_all()  # read by a rebuild
+    assert usage_history.month_cost_by_profile() == {"prof-a": pytest.approx(3.0)}
+
+
 def test_latest_by_profile_orders_by_real_time_not_by_the_stored_string(env):
     """A row imported from the old JSONL log can carry a local offset. Sorted
     as text, "+03:00" would win over a newer UTC row; sorted as time, it must

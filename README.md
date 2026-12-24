@@ -465,8 +465,9 @@ streaming and tool calls included.
 - **It costs money per token.** On a paid-tier key, Google bills every request. It joins rotation like any other account,
   so if you want it only as a last resort, give it the highest priority number.
 - **Set a limit.** A **token threshold** takes the profile out of rotation once it has used
-  that many tokens in total. The cost shown in the dashboard is an estimate from Google's
-  published paid-tier prices.
+  that many tokens in total. A **monthly budget cap** does the same once the month's estimated
+  cost reaches it, and lets the profile back in when the next month starts. The cost shown in
+  the dashboard is an estimate from Google's published paid-tier prices.
 - **Which model answers** is up to [the model table](#grok-and-gemini-have-their-own-columns),
   or the profile's own override.
 - **No usage bar.** A key has no 5-hour or weekly window to show. If Google rate-limits it, the

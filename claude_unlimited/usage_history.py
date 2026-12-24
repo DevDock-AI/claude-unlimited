@@ -208,10 +208,17 @@ def reset() -> None:
 # aggregation is SQL's job; the pure helpers above stay for callers that
 # genuinely need the events themselves.
 
+def _month_start_utc() -> str:
+    """When this calendar month began (local time, like every other figure
+    here), written the way SQLite's datetime() writes it: UTC, no offset."""
+    first = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return first.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 class _Rollup:
-    """Lifetime totals per Profile and per project, and each Profile's latest
-    request, kept up to date by folding in only the rows added since the last
-    call.
+    """Lifetime totals per Profile and per project, each Profile's cost this
+    calendar month, and each Profile's latest request, kept up to date by
+    folding in only the rows added since the last call.
 
     These three figures are read by `GET /api/profiles` on every Dashboard poll
     and by routing on every proxied request, and they are lifetime figures: the
@@ -221,9 +228,9 @@ class _Rollup:
     proxy's own writes. Folding the new rows is proportional to what happened
     since the last poll, not to everything that ever did.
 
-    It is rebuilt from scratch, once, on first use and whenever rows may have
-    been changed or removed rather than appended (`db.usage_epoch()`), so it
-    can never drift from the table.
+    It is rebuilt from scratch, once, on first use, when a new month begins,
+    and whenever rows may have been changed or removed rather than appended
+    (`db.usage_epoch()`), so it can never drift from the table.
     """
 
     def __init__(self) -> None:
@@ -233,11 +240,15 @@ class _Rollup:
         self._by_profile: dict[str, list] = {}   # id -> [tokens, cost, priced rows]
         self._by_project: dict[str, list] = {}
         self._latest: dict[str, tuple] = {}      # id -> ((datetime(ts), row id), row)
+        self._month_start = ""
+        self._month_cost: dict[str, float] = {}  # id -> priced cost since _month_start
 
-    def snapshot(self) -> tuple[dict, dict, dict]:
+    def snapshot(self) -> tuple[dict, dict, dict, dict]:
         with self._lock:
-            key = (db.path(), db.usage_epoch())
+            month_start = _month_start_utc()
+            key = (db.path(), db.usage_epoch(), month_start)
             if key != self._key:
+                self._month_start = month_start
                 self._rebuild()
                 self._key = key
             else:
@@ -254,10 +265,12 @@ class _Rollup:
                 {pid: {"at": row["ts"], "model": row["model"],
                        "requested_model": row["requested_model"], "project_id": row["project_id"]}
                  for pid, (_order, row) in self._latest.items()},
+                dict(self._month_cost),
             )
 
     def _rebuild(self) -> None:
         self._by_profile, self._by_project, self._latest = {}, {}, {}
+        self._month_cost = {}
         self._last_id = 0
         top = db.query("SELECT MAX(id) AS top FROM usage_event")
         top_id = (top[0]["top"] or 0) if top else 0
@@ -276,6 +289,11 @@ class _Rollup:
                      FROM usage_event WHERE id <= ? AND project_id IS NOT NULL AND project_id != ''
                     GROUP BY project_id""", (top_id,)):
             self._by_project[r["project_id"]] = [r["tokens"] or 0, r["cost"], r["priced"]]
+        for r in db.query(
+                """SELECT profile_id, SUM(cost_usd) AS cost FROM usage_event
+                    WHERE id <= ? AND cost_usd IS NOT NULL AND datetime(ts) >= ?
+                    GROUP BY profile_id""", (top_id, self._month_start)):
+            self._month_cost[r["profile_id"]] = r["cost"]
         # Ordered by `datetime(ts)`, not by the raw string: SQLite normalizes an
         # ISO-8601 timestamp's offset to UTC there, so a row imported from the
         # old JSONL log with a local offset cannot sort ahead of a newer UTC one.
@@ -302,6 +320,8 @@ class _Rollup:
                 if r["cost_usd"] is not None:
                     t[1] += r["cost_usd"]
                     t[2] += 1
+            if r["cost_usd"] is not None and r["dts"] >= self._month_start:
+                self._month_cost[r["profile_id"]] = self._month_cost.get(r["profile_id"], 0.0) + r["cost_usd"]
             order = (r["dts"], r["id"])
             held = self._latest.get(r["profile_id"])
             if held is None or order > held[0]:
@@ -327,6 +347,12 @@ def latest_by_profile() -> dict[str, dict]:
     """last_use_by_profile() from the running rollup: each Profile's latest
     request, newest by real time (see _Rollup._rebuild on offsets)."""
     return _rollup.snapshot()[2]
+
+
+def month_cost_by_profile() -> dict[str, float]:
+    """What each Profile's requests cost since this calendar month began, in
+    dollars. Requests of a model pricing.py has no price for add nothing."""
+    return _rollup.snapshot()[3]
 
 
 # How far before a range's cutoff the SQL prefilter reaches. The column stores
