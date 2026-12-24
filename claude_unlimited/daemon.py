@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 if platform.system() != "Windows":
     import resource  # POSIX-only stdlib module, absent on Windows
@@ -2053,9 +2054,23 @@ class _DaemonHTTPServer(ThreadingHTTPServer):
     error log for each one, which buries the errors that matter."""
 
     def handle_error(self, request, client_address):
-        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
             return
-        super().handle_error(request, client_address)
+        # What socketserver prints, except the text of an error http.client
+        # raised over a value it refused: it quotes the header, and that header
+        # can be a credential.
+        lines = [f"Exception while serving {client_address[:2]}\n"]
+        for _ in range(8):   # the error, then what it came from
+            if exc is None:
+                break
+            lines += traceback.format_tb(exc.__traceback__)
+            quotes = isinstance(exc, ValueError) and any(
+                frame.f_globals.get("__name__") == "http.client" for frame, _ in traceback.walk_tb(exc.__traceback__))
+            lines.append(f"{type(exc).__name__}: {'text withheld, it can quote a header' if quotes else exc}\n")
+            exc = exc.__cause__ or exc.__context__
+        sys.stderr.write("".join(lines))
+        sys.stderr.flush()
 
     def __init__(self, *args, **kwargs):
         self.stopping = self.cut_answers = False   # set by signals, see run_foreground
