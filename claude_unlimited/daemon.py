@@ -26,6 +26,7 @@ import json
 import os
 import re
 import platform
+import posixpath
 import secrets
 import signal
 import subprocess
@@ -40,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from . import db
@@ -554,6 +555,23 @@ def _is_codex_cli_path(path: str) -> bool:
 
 def _is_grok_cli_path(path: str) -> bool:
     return path == grok_cli.BASE_PATH or path.startswith(grok_cli.BASE_PATH + "/")
+
+
+# The local token is for model calls. These routes manage the account itself
+# and would take the credential the proxy puts on a request: the Admin API, and
+# the provider's own /api/ tree, which do_GET and do_POST keep for the
+# Dashboard and which an encoded letter ("/%61pi/oauth/profile") got past.
+# Everything else stays open: Claude Code calls many /v1/ routes, and more with
+# each release, so a list of the good ones would break it.
+_ACCOUNT_ROUTES = ("/api", "/v1/organizations")
+
+
+def _is_account_route(path: str) -> bool:
+    plain = path
+    for _ in range(3):   # a server decodes once; more only in case something in between decodes too
+        plain = unquote(plain)
+    plain = posixpath.normpath("/" + plain.replace("\\", "/").lstrip("/")).lower()
+    return any(plain == route or plain.startswith(route + "/") for route in _ACCOUNT_ROUTES)
 
 
 def _presented_local_credential(headers) -> str:
@@ -1689,6 +1707,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         (grant,) = auth_result
 
         length = int(self.headers.get("Content-Length", 0) or 0)
+        if _is_account_route(path):
+            self._discard_body(length)
+            activity.record("error", "Request refused: an account route is not relayed", meta=repr(path[:200]))
+            self._send_json(403, {"type": "error", "error": {"type": "permission_error", "message": (
+                "[claude-unlimited] This route manages the account itself and is not relayed; the local token is "
+                "for model calls.")}})
+            return
         if length > MAX_REQUEST_BYTES:
             # Bigger than anything any provider takes, so don't hold it in
             # memory. The body is still read off the socket (and dropped): a
