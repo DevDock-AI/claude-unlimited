@@ -1061,3 +1061,23 @@ def test_an_error_body_cut_short_keeps_its_status(monkeypatch, lost, message):
     result = run(_subscription_profile(), _cred(), json.dumps({"messages": []}).encode())
     assert result.status == 429 and result.headers["retry-after"] == "7"
     assert message in b"".join(result.body_chunks).decode()
+
+
+@pytest.mark.parametrize("response_class", [FakeHTTPResponse, IncompleteChunkedHTTPResponse])
+@pytest.mark.parametrize("cut", [1, 2])
+def test_a_last_event_without_its_blank_line_still_counts(monkeypatch, response_class, cut):
+    body = _sse_body([
+        {"type": "response.created", "response": {}},
+        {"type": "response.output_item.added", "item": {"type": "message"}},
+        {"type": "response.output_text.delta", "delta": "the answer"},
+        {"type": "response.completed", "response": {"usage": {"output_tokens": 7}}},
+    ])
+    chunks = _run_stream(monkeypatch, response_class(200, {}, body[:-cut]))
+    assert b"event: error" not in chunks
+    assert b'"output_tokens": 7' in chunks and b"event: message_stop" in chunks
+
+
+def test_half_an_event_at_the_end_is_not_an_answer(monkeypatch):
+    body = _sse_body([{"type": "response.created", "response": {}}, {"type": "response.completed", "response": {}}])
+    chunks = _run_stream(monkeypatch, FakeHTTPResponse(200, {}, body[:-20]))
+    assert b"event: error" in chunks and b"message_stop" not in chunks

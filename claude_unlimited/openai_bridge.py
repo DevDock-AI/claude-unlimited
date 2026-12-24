@@ -698,11 +698,14 @@ def run(profile: Profile, stored_credential: str, body: bytes,
                     # truncated SSE stream must still fail visibly.
                     incomplete = exc
                     chunk = exc.partial
-                if not chunk:
-                    if incomplete is None:
+                buffer += chunk
+                if not chunk or incomplete is not None:
+                    if incomplete is None and not buffer.strip():
                         break
-                else:
-                    buffer += chunk
+                    # Nothing more comes, and the last event may lack the
+                    # blank line that ends it. One cut in the middle is not
+                    # JSON and is skipped as such.
+                    buffer = buffer.strip() + b"\n\n"
                 # The SSE spec allows CRLF, and a proxy may rewrite line
                 # endings even when the origin does not use them. "\r\n\r\n"
                 # contains no "\n\n", so without this the frame boundary is
