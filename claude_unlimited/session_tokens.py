@@ -123,6 +123,19 @@ def _get_or_create_entry(fields: dict, matches) -> str:
         return token
 
 
+def revoke_all() -> int:
+    """Ends every session token at once and says how many there were. Called
+    with "regenerate token", whose point is that nothing handed out before
+    works any more. The file is emptied even when it cannot be read (the next
+    read may work), and a write that fails raises."""
+    with _lock:
+        if not SESSION_TOKENS_FILE.exists():
+            return 0
+        count = len(_load())
+        _save({})
+        return count
+
+
 def resolve(token: str) -> Optional[str]:
     """The profile_id this token is pinned to, or None. Kept for callers that
     only care about pinning; `resolve_grant` is the fuller answer."""

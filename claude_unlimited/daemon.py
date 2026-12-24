@@ -1585,8 +1585,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/placeholder-token/regenerate":
-            token = placeholder_token.regenerate()
-            activity.record("config", "Placeholder token regenerated")
+            # The session tokens first: a pinned terminal would otherwise keep
+            # the access this is meant to end, for 30 days after its last use.
+            try:
+                revoked = session_tokens.revoke_all()
+                token = placeholder_token.regenerate()
+            except OSError as exc:
+                self._send_json(500, {"error": "not_saved", "message": f"The tokens could not be replaced: {exc}"})
+                return
+            activity.record("config", "Placeholder token regenerated",
+                            meta=f"{revoked} session token{'' if revoked == 1 else 's'} ended")
             self._send_json(200, {"token": token})
             return
 

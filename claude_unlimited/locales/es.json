@@ -306,7 +306,7 @@
   "toast.test_notification_sub": "Revisa el Centro de Notificaciones de macOS si no la viste",
   "toast.test_notification_failed": "No se pudo enviar la notificación de prueba",
   "toast.regenerate_title": "¿Regenerar el token de marcador de posición?",
-  "toast.regenerate_body": "Cualquier shell que ya exporte el valor anterior deberá actualizarse.",
+  "toast.regenerate_body": "Cualquier shell que ya exporte el valor anterior deberá actualizarse. Las sesiones iniciadas con --profile o --distribute también terminan y hay que volver a iniciarlas.",
   "toast.token_regenerated": "Token de marcador de posición regenerado",
   "toast.reset_title": "¿Eliminar TODOS los perfiles?",
   "toast.reset_body": "Elimina cada credencial guardada del Llavero de inmediato. Esto no se puede deshacer.",

@@ -306,7 +306,7 @@
   "toast.test_notification_sub": "Check macOS Notification Center if you didn't see it",
   "toast.test_notification_failed": "Couldn't send test notification",
   "toast.regenerate_title": "Regenerate the placeholder token?",
-  "toast.regenerate_body": "Any shell already exporting the old value will need updating.",
+  "toast.regenerate_body": "Any shell already exporting the old value will need updating. Sessions started with --profile or --distribute end too and must be started again.",
   "toast.token_regenerated": "Placeholder token regenerated",
   "toast.reset_title": "Remove ALL profiles?",
   "toast.reset_body": "Deletes every stored credential from Keychain immediately. This cannot be undone.",
