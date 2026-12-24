@@ -717,7 +717,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def _check_csrf(self) -> bool:
         token = self.headers.get("X-CSRF-Token", "")
-        if not secrets.compare_digest(token, _CSRF_TOKEN):
+        # compare_digest raises on a non-ASCII str, which is simply a wrong one
+        if not token.isascii() or not secrets.compare_digest(token, _CSRF_TOKEN):
             self._send_json(403, {"error": "csrf", "message": "Missing or invalid X-CSRF-Token header."})
             return False
         return True
