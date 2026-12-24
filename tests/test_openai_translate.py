@@ -374,6 +374,55 @@ def test_a_refusal_is_passed_on_as_the_answer():
     assert events[-2]["delta"]["stop_reason"] == "end_turn"
 
 
+def _call(index: int, name: str) -> dict:
+    return {"type": "response.output_item.added", "output_index": index,
+            "item": {"type": "function_call", "id": f"fc_{index}", "call_id": f"call_{index}", "name": name}}
+
+
+def _arguments(index: int, delta: str) -> dict:
+    return {"type": "response.function_call_arguments.delta", "output_index": index, "delta": delta}
+
+
+def _done(index: int, **item) -> dict:
+    return {"type": "response.output_item.done", "output_index": index, "item": {"type": "function_call", **item}}
+
+
+def _message(events: list[dict]) -> dict:
+    return openai_translate.assemble_message_from_sse(f"data: {json.dumps(e)}\n\n".encode() for e in events)
+
+
+def test_parallel_tool_calls_that_arrive_mixed_are_kept_apart():
+    """Both calls' arguments went to the call opened last: the first ran with
+    {}, the second with two JSON objects run together."""
+    events = _answer(
+        _call(0, "Read"), _call(1, "Bash"),
+        _arguments(0, '{"path":'), _arguments(1, '{"command":'), _arguments(0, ' "a.py"}'),
+        _done(0), _arguments(1, ' "ls"}'), _done(1),
+        {"type": "response.completed", "response": {}})
+    assert [(b["name"], b["input"]) for b in _message(events)["content"]] == [
+        ("Read", {"path": "a.py"}), ("Bash", {"command": "ls"})]
+    # One block open at a time, which is all an Anthropic stream allows.
+    blocks = [(e["type"], e["index"]) for e in events if e["type"] in ("content_block_start", "content_block_stop")]
+    assert blocks == [("content_block_start", 0), ("content_block_stop", 0),
+                      ("content_block_start", 1), ("content_block_stop", 1)]
+
+
+def test_the_first_open_tool_call_is_streamed_as_it_arrives():
+    translator = ResponseTranslator()
+    for event in ({"type": "response.created", "response": {}}, _call(0, "Read"), _call(1, "Bash")):
+        list(translator.feed(event))
+    assert _events(translator.feed(_arguments(0, '{"path":')))[0]["delta"]["partial_json"] == '{"path":'
+    assert _events(translator.feed(_arguments(1, "{}"))) == []
+
+
+@pytest.mark.parametrize("before", [[_call(0, "Read")], []])
+def test_tool_arguments_that_come_only_on_the_finished_item_are_used(before):
+    events = _answer(*before, _done(0, call_id="call_0", name="Read", arguments='{"path": "a.py"}'),
+                     {"type": "response.completed", "response": {}})
+    assert _message(events)["content"] == [
+        {"type": "tool_use", "id": "call_0", "name": "Read", "input": {"path": "a.py"}}]
+
+
 def test_a_failed_answer_leaves_no_reasoning_to_replay():
     translator = ResponseTranslator()
     for event in ({"type": "response.created", "response": {}},

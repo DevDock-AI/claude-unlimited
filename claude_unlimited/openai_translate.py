@@ -328,6 +328,19 @@ def _provider_error(error) -> dict:
 
 
 @dataclass
+class _Block:
+    """One output item of the provider's that becomes a content block."""
+    kind: str                       # "text" | "tool_use"
+    key: object = None              # which of the provider's items it is
+    call_id: str = ""
+    name: str = ""
+    waiting: list = field(default_factory=list)   # deltas not sent on yet
+    seen: bool = False              # any delta at all
+    started: bool = False
+    done: bool = False
+
+
+@dataclass
 class ResponseTranslator:
     """Stateful per-request translator from OpenAI Responses API SSE events
     to Anthropic Messages API SSE events.
@@ -337,21 +350,20 @@ class ResponseTranslator:
     the client. Fully incremental: OpenAI's token-level
     response.output_text.delta events are forwarded as Anthropic
     content_block_delta events as they arrive, never buffered to
-    completion."""
+    completion.
+
+    With parallel tool calls the provider may mix the events of several items,
+    while an Anthropic stream has one block open at a time. The first open
+    item goes out live; what arrives for a later one waits until the items
+    before it are done."""
 
     message_id: str = "msg_openai_bridge"
     model: str = ""
     finished: bool = False
     _started: bool = False
-    _current_block_index: int = -1
-    _current_block_open: bool = False
-    _current_block_type: Optional[str] = None  # "text" | "tool_use"
-    _stop_reason: str = "end_turn"
+    _index: int = -1
+    _blocks: list = field(default_factory=list)   # the items not finished yet, oldest first
     usage: TranslatedUsage = field(default_factory=TranslatedUsage)
-    _saw_any_output: bool = False
-    # A message item has been opened upstream but has produced no text yet, so
-    # no Anthropic block has been started for it. See _start_block.
-    _pending_text_block: bool = False
     # What this response produced that a later request must be able to match:
     # the reasoning items to replay, and the anchors they belong to.
     reasoning_items: list = field(default_factory=list)
@@ -368,12 +380,13 @@ class ResponseTranslator:
         if event_type == "response.created":
             yield from self._start_message(event)
         elif event_type == "response.output_item.added":
-            yield from self._start_block(event)
+            self._open(event)
+            yield from self._advance()
         elif event_type in ("response.output_text.delta", "response.refusal.delta"):
             # A refusal is the model's answer, in its own words.
-            yield from self._text_delta(event)
+            yield from self._delta(event, "text")
         elif event_type == "response.function_call_arguments.delta":
-            yield from self._tool_input_delta(event)
+            yield from self._delta(event, "tool_use")
         elif event_type == "response.output_item.done":
             item = event.get("item") or {}
             if item.get("type") == "reasoning" and item.get("encrypted_content"):
@@ -381,7 +394,7 @@ class ResponseTranslator:
                 # the shape the Codex CLI replays.
                 self.reasoning_items.append({k: item[k] for k in ("type", "id", "summary", "encrypted_content")
                                              if k in item})
-            yield from self._end_block(event)
+            yield from self._item_done(event)
         elif event_type == "response.completed":
             yield from self._finish(event, stop_reason=None)
         elif event_type == "response.incomplete":
@@ -429,10 +442,9 @@ class ResponseTranslator:
         # The client keeps nothing of this turn, so there is nothing to replay
         # its reasoning before.
         self.reasoning_items = []
-        if self._current_block_open:
-            yield self._sse("content_block_stop",
-                            {"type": "content_block_stop", "index": self._current_block_index})
-            self._current_block_open = False
+        if self._blocks and self._blocks[0].started:
+            yield self._sse("content_block_stop", {"type": "content_block_stop", "index": self._index})
+        self._blocks = []
         yield self._sse("error", {"type": "error", "error": error})
 
     def _start_message(self, event: dict) -> Iterator[bytes]:
@@ -450,94 +462,108 @@ class ResponseTranslator:
             },
         })
 
-    def _start_block(self, event: dict) -> Iterator[bytes]:
-        item = event.get("item", {})
+    @staticmethod
+    def _key(event: dict):
+        index = event.get("output_index")
+        return index if index is not None else event.get("item_id") or (event.get("item") or {}).get("id")
+
+    def _open(self, event: dict) -> Optional[_Block]:
+        item = event.get("item") or {}
         item_type = item.get("type")
-        if item_type == "message":
-            # Opened only once text actually arrives (see _text_delta). A
-            # message item that produces none — the model went straight to a
-            # tool call, or the turn ended early — would otherwise become an
-            # empty text block, which Claude Code keeps in its history and
-            # sends back on the NEXT request: Anthropic rejects that with
-            # "400 messages: text content blocks must be non-empty", so a
-            # single empty block from here breaks the conversation on a
-            # different account entirely.
-            self._current_block_type = "text"
-            self._pending_text_block = True
-        elif item_type == "function_call":
-            self._current_block_type = "tool_use"
-            self._current_block_index += 1
-            self._current_block_open = True
+        if item_type not in ("message", "function_call"):
+            # web_search, reasoning and other item types open no Anthropic
+            # block.
+            return None
+        block = _Block("text" if item_type == "message" else "tool_use", self._key(event))
+        if block.kind == "tool_use":
             # Never an empty id: the client matches the tool_result it sends
             # back against this value, and an empty one silently breaks that
             # pairing. Claude Code 2.1.246 also fixed a render error on a
             # tool_use block arriving without an id from a third-party
             # ANTHROPIC_BASE_URL, which is exactly what this proxy is.
-            self._pending_tool_call_id = (
-                item.get("call_id") or item.get("id") or f"toolu_{uuid.uuid4().hex}"
-            )
-            self._pending_tool_name = item.get("name", "")
-            self.call_ids.append(self._pending_tool_call_id)
-            yield self._sse("content_block_start", {
-                "type": "content_block_start", "index": self._current_block_index,
-                "content_block": {"type": "tool_use", "id": self._pending_tool_call_id,
-                                   "name": self._pending_tool_name, "input": {}},
-            })
-        # web_search, reasoning and other item types open no Anthropic
-        # block.
+            block.call_id = item.get("call_id") or item.get("id") or f"toolu_{uuid.uuid4().hex}"
+            block.name = item.get("name", "")
+        self._blocks.append(block)
+        return block
 
-    def _text_delta(self, event: dict) -> Iterator[bytes]:
+    def _find(self, event: dict, kind: str) -> Optional[_Block]:
+        """The open block an event is about; the newest one when the event or
+        the block does not say which item it is."""
+        key = self._key(event)
+        candidates = [b for b in self._blocks if b.kind == kind and not b.done]
+        named = [b for b in candidates if key is not None and b.key == key]
+        unnamed = [b for b in candidates if key is None or b.key is None]
+        return (named or unnamed or (candidates if len(candidates) == 1 else [None]))[-1]
+
+    def _delta(self, event: dict, kind: str) -> Iterator[bytes]:
         delta = event.get("delta", "")
-        if not delta:
+        block = self._find(event, kind)
+        if not delta or block is None:
             return
-        if self._pending_text_block:
-            self._pending_text_block = False
-            self._current_block_index += 1
-            self._current_block_open = True
-            yield self._sse("content_block_start", {
-                "type": "content_block_start", "index": self._current_block_index,
-                "content_block": {"type": "text", "text": ""},
-            })
-        if self._current_block_index < 0:
-            return
-        self._saw_any_output = True
-        self.text += delta
-        yield self._sse("content_block_delta", {
-            "type": "content_block_delta", "index": self._current_block_index,
-            "delta": {"type": "text_delta", "text": delta},
-        })
+        block.seen = True
+        block.waiting.append(delta)
+        yield from self._advance()
 
-    def _tool_input_delta(self, event: dict) -> Iterator[bytes]:
-        delta = event.get("delta", "")
-        if not delta or self._current_block_index < 0:
+    def _item_done(self, event: dict) -> Iterator[bytes]:
+        item = event.get("item") or {}
+        item_type = item.get("type")
+        if item_type not in ("message", "function_call"):
             return
-        self._saw_any_output = True
-        self._stop_reason = "tool_use"
-        yield self._sse("content_block_delta", {
-            "type": "content_block_delta", "index": self._current_block_index,
-            "delta": {"type": "input_json_delta", "partial_json": delta},
-        })
+        block = self._find(event, "text" if item_type == "message" else "tool_use") or self._open(event)
+        if not block.seen:
+            # No delta came: the whole of it is on the finished item only.
+            whole = item.get("arguments") if block.kind == "tool_use" else "".join(
+                str(part.get("text") or part.get("refusal") or "")
+                for part in item.get("content") or [] if isinstance(part, dict))
+            if whole:
+                block.waiting.append(whole)
+        block.done = True
+        yield from self._advance()
 
-    def _end_block(self, event: dict) -> Iterator[bytes]:
-        # A message item that never produced text: nothing was started, so
-        # nothing is stopped, and no empty block reaches the client.
-        self._pending_text_block = False
-        if not self._current_block_open:
-            return
-        item = event.get("item", {})
-        if item.get("type") == "function_call":
-            self._stop_reason = "tool_use"
-        self._current_block_open = False
-        yield self._sse("content_block_stop", {
-            "type": "content_block_stop", "index": self._current_block_index,
+    def _advance(self) -> Iterator[bytes]:
+        """Sends on what the oldest open item has, and moves to the next one
+        each time it is done."""
+        while self._blocks:
+            block = self._blocks[0]
+            # Text is opened only once some arrives. A message item that
+            # produces none — the model went straight to a tool call, or the
+            # turn ended early — would otherwise become an empty text block,
+            # which Claude Code keeps in its history and sends back on the
+            # NEXT request: Anthropic rejects that with "400 messages: text
+            # content blocks must be non-empty", so a single empty block from
+            # here breaks the conversation on a different account entirely.
+            if not block.started and (block.kind == "tool_use" or block.waiting):
+                yield from self._start_block(block)
+            for delta in block.waiting:
+                if block.kind == "text":
+                    self.text += delta
+                yield self._sse("content_block_delta", {
+                    "type": "content_block_delta", "index": self._index,
+                    "delta": ({"type": "text_delta", "text": delta} if block.kind == "text"
+                              else {"type": "input_json_delta", "partial_json": delta}),
+                })
+            block.waiting = []
+            if not block.done:
+                return
+            if block.started:
+                yield self._sse("content_block_stop", {"type": "content_block_stop", "index": self._index})
+            self._blocks.pop(0)
+
+    def _start_block(self, block: _Block) -> Iterator[bytes]:
+        self._index += 1
+        block.started = True
+        content_block: dict = {"type": "text", "text": ""}
+        if block.kind == "tool_use":
+            content_block = {"type": "tool_use", "id": block.call_id, "name": block.name, "input": {}}
+            self.call_ids.append(block.call_id)
+        yield self._sse("content_block_start", {
+            "type": "content_block_start", "index": self._index, "content_block": content_block,
         })
 
     def _finish(self, event: dict, stop_reason: Optional[str]) -> Iterator[bytes]:
-        if self._current_block_open:
-            yield self._sse("content_block_stop", {
-                "type": "content_block_stop", "index": self._current_block_index,
-            })
-            self._current_block_open = False
+        for block in self._blocks:
+            block.done = True
+        yield from self._advance()
         response = event.get("response", {})
         usage = response.get("usage") or {}
         # The Responses API nests the cache and reasoning counts:
@@ -558,7 +584,7 @@ class ResponseTranslator:
             cache_creation_input_tokens=0,
             reasoning_tokens=int(out_details.get("reasoning_tokens", 0) or 0),
         )
-        final_stop_reason = stop_reason or self._stop_reason or ("end_turn" if self._saw_any_output else "end_turn")
+        final_stop_reason = stop_reason or ("tool_use" if self.call_ids else "end_turn")
         yield self._sse("message_delta", {
             "type": "message_delta",
             "delta": {"stop_reason": final_stop_reason, "stop_sequence": None},
