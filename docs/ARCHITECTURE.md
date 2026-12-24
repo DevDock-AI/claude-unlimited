@@ -128,6 +128,11 @@ their own pointer, so they never move the account Claude Code is on.
 - A brief rate limit is a cooldown, never a state change away from eligible.
 - A cooldown honours a real `Retry-After`; with none, it backs off exponentially, because
   retrying a rate-limited endpoint every minute never lets the window clear.
+- A 529 or 503 from Anthropic on a Claude subscription is relayed as sent and the account
+  is kept, with no cooldown: the overload is Anthropic's, not the account's, and moving
+  would only cost the prompt cache.
+- A request that finds no Profile able to serve, while one is only cooling down and back
+  within 20 seconds, waits for it once instead of getting a 503.
 - When a window resets, the Profile rejoins rotation automatically.
 - An account whose credential was rejected shows "needs re-auth" and tries its own refresh
   token to recover, rather than waiting for a manual re-login.

@@ -61,6 +61,9 @@ NETWORK_RETRY_DELAY_SECONDS = 0.25
 # A transient network error with no Retry-After on the last Profile that can
 # serve cools it down only this long, so the pool does not refuse everything.
 LAST_PROFILE_NETWORK_COOLDOWN_SECONDS = 5.0
+# A request that finds no Profile able to serve, while one is only cooling
+# down and back within this long, waits for it once instead of getting a 503.
+COOLDOWN_WAIT_SECONDS = 20.0
 
 # How long an idle branch keeps its account pin. A pin is only a routing
 # preference, so outliving Anthropic's prompt cache costs nothing; expiring too
@@ -727,6 +730,18 @@ def _capacity_exhaustion(snapshot, pool) -> tuple[bool, Optional[datetime]]:
     return True, min(deadlines) if deadlines else None
 
 
+def _first_cooldown_end(snapshot, fit, attempted) -> Optional[datetime]:
+    """When the first Profile that is only cooling down may serve again: not
+    out of capacity, not waiting on funding, and not already tried by this
+    request. None when there is no such Profile."""
+    ends = [rt.cooldown_until for rt in snapshot.profiles
+            if rt.state == ProfileState.COOLDOWN and rt.cooldown_until is not None
+            and not rt.budget_unavailable and not _out_of_capacity(rt)
+            and (rt.automatic or rt.profile_id == snapshot.current_profile_id)
+            and fits(rt, fit) and rt.profile_id not in attempted]
+    return min(ends) if ends else None
+
+
 def _exhaustion_message(resets_at: Optional[datetime]) -> str:
     if resets_at is None:
         return MESSAGE_ALL_EXHAUSTED
@@ -1213,6 +1228,7 @@ class Gateway:
         now = datetime.now(timezone.utc)
         attempted: set[str] = set()
         thinking_repair_attempted = False
+        waited = False
         previous_profile_id = self._current_profile_id
         is_subagent = project_attribution.is_subagent(headers)
         # Which conversation branch is this? None for anything that isn't
@@ -1253,7 +1269,9 @@ class Gateway:
         eco_body: Optional[bytes] = None
         eco_stats = eco.CompactionStats()
 
-        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))):
+        attempts_left = max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))
+        while attempts_left > 0:
+            attempts_left -= 1
             # The Profile a pinned request is held to: the pin itself, or —
             # for a subagent — the "Forced in subagents" Profile.
             held_to = forced_profile_id
@@ -1323,6 +1341,18 @@ class Gateway:
                                              error_detail="Pinned provider requires funding (HTTP 402).")
                     return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                                           error=decision.reason)
+                if not waited and decision.profile_id is None:
+                    # An account that is only cooling down and back within
+                    # seconds is worth waiting for, rather than refusing the
+                    # request. Once per request, and not counted as an attempt.
+                    back_at = _first_cooldown_end(snapshot, fit, attempted)
+                    wait = (back_at - datetime.now(timezone.utc)).total_seconds() if back_at else None
+                    if wait is not None and wait <= COOLDOWN_WAIT_SECONDS:
+                        waited = True
+                        attempts_left += 1
+                        time.sleep(max(wait, 0.0) + 0.05)
+                        now = datetime.now(timezone.utc)
+                        continue
                 budget_blocked = [rt for rt in snapshot.profiles
                                   if rt.budget_unavailable and rt.state == ProfileState.COOLDOWN
                                   and (rt.automatic or rt.profile_id == snapshot.current_profile_id)
@@ -1631,6 +1661,15 @@ class Gateway:
                     if retried is not None:
                         resp.connection.close()  # the first attempt's response is being discarded
                         resp, observation = retried
+
+            if profile.kind == "oauth" and isinstance(observation, ProviderUnavailable):
+                # A 529/503 from Anthropic says the API is overloaded, not that
+                # this account is: every other account reaches the same API.
+                # Cooling it gains nothing. Its branches would move, losing
+                # their prompt cache, and a few in a row would leave the pool
+                # empty. The answer is relayed as sent, which Claude Code
+                # retries, and the account is kept.
+                observation = Unknown(status_code=resp.status)
 
             old_rt = self._runtime.get(profile.id)
             old_state = old_rt.state if old_rt is not None else None
