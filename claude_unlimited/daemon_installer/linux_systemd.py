@@ -166,11 +166,7 @@ def install(port: int) -> None:
     _enable_linger()
 
 
-def uninstall() -> None:
-    _run_systemctl("disable", "--now", UNIT_NAME)  # ignore failure: fine if it wasn't enabled/running
-    UNIT_PATH.unlink(missing_ok=True)
-    _run_systemctl("daemon-reload")
-    # Undo the machine-policy change install made — leave nothing behind.
+def _disable_linger() -> None:
     try:
         import getpass
 
@@ -178,6 +174,14 @@ def uninstall() -> None:
                        capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+def uninstall() -> None:
+    _run_systemctl("disable", "--now", UNIT_NAME)  # ignore failure: fine if it wasn't enabled/running
+    UNIT_PATH.unlink(missing_ok=True)
+    _run_systemctl("daemon-reload")
+    # Undo the machine-policy change install made — leave nothing behind.
+    _disable_linger()
 
 
 def is_installed() -> bool:
