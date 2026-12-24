@@ -2576,7 +2576,6 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     threading.Thread(target=_oauth_refresh_loop, daemon=True).start()
     threading.Thread(target=_update_check_loop, daemon=True).start()
     threading.Thread(target=_usage_probe_loop, daemon=True, name="usage-probe").start()
-    print(f"CSRF token for this run (Dashboard needs it, never logged again): {_CSRF_TOKEN}")
     # Written on every start on every OS. Harmless where the installer
     # backend gets a pid another way (launchctl, systemctl), and the only
     # way the Windows Task Scheduler backend knows what to stop, since
