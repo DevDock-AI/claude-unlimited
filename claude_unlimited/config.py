@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -251,6 +253,15 @@ class Pool:
         return [p for p in self.profiles if p.enabled]
 
 
+# The last config.json that loaded, as (path, text), and the path while the
+# file there does not load. Every request loads the Pool, so one typo in a hand
+# edit used to fail them all, including the session that could have repaired
+# it. Both name the path because the test suite moves it.
+_last_good: Optional[tuple] = None
+_unreadable: Optional[Path] = None
+_unreadable_lock = threading.Lock()
+
+
 def ensure_app_dir() -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     try:
@@ -275,10 +286,65 @@ def normalize_forced_subagents(profiles: List[Profile]) -> List[Profile]:
 
 
 def load_pool() -> Pool:
+    """The Pool as config.json has it. When the file no longer loads, the last
+    one that did is served from memory; without one (a daemon started on a
+    broken file) the error is raised."""
+    global _last_good, _unreadable
     ensure_app_dir()
     if not CONFIG_FILE.exists():
         return Pool(profiles=[])
-    data = json.loads(CONFIG_FILE.read_text())
+    try:
+        text = CONFIG_FILE.read_text()
+        pool = _parse_pool(text)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if _last_good is None or _last_good[0] != CONFIG_FILE:
+            raise
+        pool = _parse_pool(_last_good[1])
+        with _unreadable_lock:
+            entering, _unreadable = _unreadable != CONFIG_FILE, CONFIG_FILE
+        if entering:
+            _announce(f"config.json cannot be read ({type(exc).__name__}: {exc}) — still running on the last good one",
+                      pool.settings)
+        return pool
+    with _unreadable_lock:
+        leaving, _unreadable = _unreadable == CONFIG_FILE, None
+        _last_good = (CONFIG_FILE, text)
+    if leaving:
+        _announce("config.json can be read again")
+    return pool
+
+
+def _announce(text: str, settings: Optional[Settings] = None) -> None:
+    """One Activity line, and a notification when the user has something to
+    fix. Best-effort: a log that cannot be written must not fail the load."""
+    from . import activity, notifications
+
+    try:
+        activity.record("config", text)
+        if settings is not None:
+            notifications.notify_if_enabled("needs_attention", "Claude Unlimited",
+                                              f"{text}. Fix it before the next restart.", settings)
+    except Exception:
+        pass
+
+
+def _replace_unreadable_config(tmp: Path) -> None:
+    """Puts `tmp` in place of a config.json that does not load, keeping a copy
+    of that one beside it. Every save writes the Pool load_pool() returned, and
+    a token refresh is a save: without the copy, a hand edit would be gone
+    before its author could correct the typo. If the copy cannot be made this
+    raises, and nothing is written."""
+    global _unreadable
+    kept = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.unreadable-{datetime.now(timezone.utc):%Y%m%dT%H%M%S.%fZ}")
+    shutil.copy2(CONFIG_FILE, kept)
+    tmp.replace(CONFIG_FILE)
+    with _unreadable_lock:
+        _unreadable = None
+    _announce(f"config.json could not be read, so it was kept as {kept.name} and the last good one written back")
+
+
+def _parse_pool(text: str) -> Pool:
+    data = json.loads(text)
     profiles = [
         Profile(
             id=p["id"],
@@ -405,7 +471,10 @@ def save_pool(pool: Pool) -> None:
         os.chmod(tmp, 0o600)
     except OSError:
         pass
-    tmp.replace(CONFIG_FILE)
+    if _unreadable == CONFIG_FILE and CONFIG_FILE.exists():
+        _replace_unreadable_config(tmp)
+    else:
+        tmp.replace(CONFIG_FILE)
 
 
 _SETTINGS_FIELDS = {

@@ -1263,6 +1263,17 @@ If it's installed but stopped: `claude-unlimited service-start`. Logs are in
 </details>
 
 <details>
+<summary><b>Activity says <code>config.json cannot be read</code></b></summary>
+<br>
+
+A hand edit left `~/.claude-unlimited/config.json` with a mistake in it. The line in the
+Activity log names the place. The running daemon stays on the last version that worked, so
+nothing stops, but a daemon that starts on the broken file has none: correct it before the
+next restart. If the daemon had to save in the meantime, your edit is beside it as
+`config.json.unreadable-<time>`.
+</details>
+
+<details>
 <summary><b>Rotation isn't happening</b></summary>
 <br>
 
