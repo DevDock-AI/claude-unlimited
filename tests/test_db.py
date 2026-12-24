@@ -2,10 +2,12 @@
 
 import sqlite3
 import threading
+from datetime import datetime, timezone
 
 import pytest
 
 import claude_unlimited.db as db
+import claude_unlimited.usage_history as usage_history
 
 
 @pytest.fixture
@@ -135,6 +137,29 @@ def test_a_newer_schema_degrades_rather_than_guessing(env):
 
     assert db.connect() is None
     assert "newer than this build" in (db.degraded_reason() or "")
+
+
+def test_a_version_4_database_gains_the_routing_columns_and_keeps_its_rows(env):
+    conn = sqlite3.connect(db.path())
+    for index in range(4):
+        with conn:
+            db._MIGRATIONS[index](conn)
+            conn.execute(f"PRAGMA user_version = {index + 1}")
+    with conn:
+        conn.execute("INSERT INTO usage_event (ts, profile_id, model, input_tokens, output_tokens)"
+                     " VALUES (?, ?, ?, ?, ?)",
+                     (datetime.now(timezone.utc).isoformat(), "p1", "claude-sonnet-5", 7, 3))
+    conn.close()
+
+    live = db.connect()
+    assert live is not None, db.degraded_reason()
+    assert live.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    assert {r["name"] for r in live.execute("PRAGMA table_info(usage_event)")} >= {
+        "decision_reason", "is_subagent", "session_id"}
+    events = usage_history.list_events()
+    assert [(e.profile_id, e.input_tokens, e.output_tokens) for e in events] == [("p1", 7, 3)]
+    # Not recorded is NULL, never a guess such as "main agent".
+    assert (events[0].decision_reason, events[0].is_subagent, events[0].session_id) == (None, None, None)
 
 
 # ---- one-shot import of the JSONL logs the store replaces -----------------

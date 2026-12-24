@@ -434,6 +434,30 @@ def test_a_non_streaming_codex_request_still_records_both_models(pool_env, monke
     assert (events[0].model, events[0].requested_model) == ("gpt-6.1-terra", "claude-opus-5")
 
 
+def test_a_codex_row_carries_its_routing_decision_session_and_subagent_flag(pool_env, monkeypatch):
+    import claude_unlimited.project_attribution as project_attribution
+    import claude_unlimited.usage_history as usage_history
+
+    monkeypatch.setattr(project_attribution, "PROJECTS_DIR", pool_env / "claude_projects")
+    save_pool(Pool(profiles=[_codex_profile()]))
+
+    def fake_run(profile, credential, body, timeout=120, parity=None, context=None):
+        return OpenAIBridgeResult(status=200, headers={"content-type": "text/event-stream"},
+                                   body_chunks=iter(_usage_sse("gpt-6-astra")))
+
+    monkeypatch.setattr(gateway_module.openai_bridge, "run", fake_run)
+    gw = Gateway(transport=lambda req: (_ for _ in ()).throw(AssertionError("no Anthropic transport")))
+
+    headers = {"X-Claude-Code-Session-Id": "sess-c", "x-claude-code-agent-id": "agent-1"}
+    result = gw.handle("POST", "/v1/messages", headers,
+                       json.dumps({"model": "claude-opus-5", "stream": True,
+                                   "messages": [{"role": "user", "content": "hi"}]}).encode())
+    list(result.body_chunks)
+
+    assert [(e.decision_reason, e.is_subagent, e.session_id) for e in usage_history.list_events()] == [
+        ("rotated", True, "sess-c")]
+
+
 
 @pytest.mark.parametrize("stream_field, wants_sse", [
     ({}, False),                      # the classifier's shape: no `stream` at all
