@@ -8,10 +8,10 @@ Changing the macOS HUD (`macos-widget/`)? Its tests are separate: `cd macos-widg
 
 ## Ground rules
 
-- **Backend stays dependency-free, with one recorded exception.** Python standard library only — no `pip install` required to run the daemon, except `cryptography`, used exclusively by `export_import.py` for authenticated encryption of credential-containing Export bundles. If a feature seems to need a package, look for a stdlib way first; if there truly isn't one, that's a decision for a new ADR, not a quiet addition to `pyproject.toml`.
+- **Backend stays dependency-free, with one recorded exception.** Python standard library only — no `pip install` required to run the daemon, except `cryptography`, used only for authenticated encryption: by `export_import.py` for credential-containing Export bundles, and by `secret_store/encrypted_file.py` for the file store a Linux user can choose (`docs/adr/0012-*.md`). If a feature seems to need a package, look for a stdlib way first; if there truly isn't one, that's a decision for a new ADR, not a quiet addition to `pyproject.toml`.
 - **Frontend stays dependency-free too**, in the same sense: no `npm install`, no build step. A static asset (an icon font, a small chart library) may be vendored as a committed file and referenced locally — never fetched from a CDN at runtime.
 - **OS-specific code lives behind its interface, always.** Secret storage and daemon auto-start each have one implementation per OS (macOS/Linux/Windows — see `docs/adr/0005-*.md`) behind a single small interface. Never hardcode an OS-only assumption (`security`/`secret-tool`/DPAPI, `launchd`/`systemd`/`schtasks`, a Keychain or credential-store path) outside that interface's implementation file — the rest of the daemon never checks `platform.system()` directly except the two `__init__.py` dispatch points and the one POSIX-only-stdlib guard in `daemon.py` (`resource`, not available on Windows).
-- **The Dashboard is the only place profiles are managed.** Profile CRUD — listing, editing, deleting, thresholds, priority, enable/disable — has no CLI and should not grow one. A feature that needs a form belongs in the Dashboard, not a new CLI flag. The CLI covers what a browser form cannot do: daemon lifecycle (`start`/`status`/`restart`/`install`/`uninstall`/`service-*`), `doctor`, `purge`, launching a routed session (`code`, `codex`, `grok`) or the desktop app (`desktop`), installing or removing the macOS HUD (`hud`), and the interactive browser logins that must happen at a terminal (`add-account`, `add-codex-account`, `add-grok-account`, `reauth`).
+- **The Dashboard is the only place profiles are managed.** Profile CRUD — listing, editing, deleting, thresholds, priority, enable/disable — has no CLI and should not grow one. A feature that needs a form belongs in the Dashboard, not a new CLI flag. The CLI covers what a browser form cannot do: daemon lifecycle (`start`/`status`/`restart`/`install`/`uninstall`/`service-*`), `doctor`, `purge`, launching a routed session (`code`, `codex`, `grok`) or the desktop app (`desktop`), installing or removing the macOS HUD (`hud`), choosing the Linux secret store before the first account exists (`secret-store`), and the interactive browser logins that must happen at a terminal (`add-account`, `add-codex-account`, `add-grok-account`, `reauth`).
 
 ## Vocabulary
 
@@ -31,7 +31,7 @@ Most changes don't qualify. A short paragraph is enough: context, decision, why.
 
 Three backends exist today behind each interface (see `docs/adr/0002-*.md` for why they're pluggable, `docs/adr/0005-*.md` for how the second and third arrived):
 
-- **Secret storage** (`claude_unlimited/secret_store/`) — macOS Keychain (`security` CLI, verified on real hardware), Linux Secret Service (`secret-tool`, unverified), Windows DPAPI (`ctypes` + `crypt32.dll`, unverified).
+- **Secret storage** (`claude_unlimited/secret_store/`) — macOS Keychain (`security` CLI, verified on real hardware), Linux Secret Service (`secret-tool`, unverified; an encrypted file where the user chooses it), Windows DPAPI (`ctypes` + `crypt32.dll`, unverified).
 - **Daemon install/auto-start** (`claude_unlimited/daemon_installer/`) — macOS `launchd` (verified), Linux `systemd --user` (unverified), Windows Task Scheduler (`schtasks`, unverified).
 - **Desktop notifications** (`claude_unlimited/notifications.py`) — macOS `osascript` (verified), Linux `notify-send` (unverified), Windows PowerShell toast (unverified).
 
@@ -54,11 +54,12 @@ Do these in order; each line is something a static review can't confirm. Report 
 8. After `install`, log out and back in — the daemon is still running (`loginctl show-user $USER --property=Linger` should say `Linger=yes`).
 9. On a **non-systemd** box (WSL2 without `systemd=true`): `install` fails with a clear message, not a traceback, and `doctor`/`status` still work afterward.
 10. Re-run `install --port <new>` — the daemon actually moves to the new port.
+11. On a **headless** box (a server, or SSH with no desktop session): saving an account fails and the message names `claude-unlimited secret-store file`; after running that, an account and an API key both save, `doctor` names the encrypted file, and `~/.claude-unlimited/secrets/` is `0700` with every file in it `0600`.
 
 **Windows specifically**
-11. `pip install`, then `claude-unlimited install` from an **elevated** prompt — the logon task is created; confirm it runs unelevated (`/rl limited`).
-12. Close the terminal you ran `claude-unlimited code` from — the background daemon keeps running (detached), and Ctrl-C in that terminal didn't kill it.
-13. Whichever `claude` you have (native `.exe` or npm `.cmd`) — `code` and `add-account` both launch it.
+12. `pip install`, then `claude-unlimited install` from an **elevated** prompt — the logon task is created; confirm it runs unelevated (`/rl limited`).
+13. Close the terminal you ran `claude-unlimited code` from — the background daemon keeps running (detached), and Ctrl-C in that terminal didn't kill it.
+14. Whichever `claude` you have (native `.exe` or npm `.cmd`) — `code` and `add-account` both launch it.
 
 ## Before you push: the GPT window table
 

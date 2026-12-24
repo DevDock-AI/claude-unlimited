@@ -118,7 +118,7 @@ Anthropic and Gemini API keys, your own gateway — and treats them as one conti
 | 🔑 | **OS-native credential storage** — Keychain / Secret Service / DPAPI. Never plaintext on disk. |
 | 📦 | **Encrypted export/import** — move your whole setup to another machine safely. |
 | 🌍 | **4 languages** — English, Spanish, Romanian, German. |
-| 🪶 | **Almost no dependencies** — Python standard library, one library for export encryption, zero frontend build. |
+| 🪶 | **Almost no dependencies** — Python standard library, one library for encryption, zero frontend build. |
 
 ---
 
@@ -173,7 +173,8 @@ This is the part worth being explicit about:
 - **Your credentials never move.** They live in your OS keystore (macOS Keychain, Linux
   Secret Service, Windows DPAPI), never in plaintext on disk, and are attached to a
   request only at the moment it goes to **the provider you configured** — Anthropic,
-  OpenAI, xAI, Google, or your own gateway.
+  OpenAI, xAI, Google, or your own gateway. A Linux server with no keyring can keep them in
+  [an encrypted file](#linux-server) instead, if you choose that.
 - **`claude` never sees your real credentials either.** It authenticates to the daemon
   with a local placeholder token. The real credential is substituted server-side and never
   returned to the client.
@@ -1132,6 +1133,7 @@ Every command below also works under the short alias **`cu`** — e.g. `cu code`
 | `claude-unlimited add-codex-account` | Same, for a ChatGPT/Codex subscription. |
 | `claude-unlimited add-grok-account` | Same, for a Grok subscription. Needs the `grok` CLI; `--device-auth` signs in with a code. Read [the risk](#what-xai-sees-and-the-risk-you-are-taking) first. |
 | `claude-unlimited reauth` | Re-authenticates an account that needs it. Logs back into the *same* account, never a new one. |
+| `claude-unlimited secret-store file` | Linux only, for a machine with no desktop keyring: keeps its credentials in an encrypted file. Read [what that protects against](#linux-server) first. Without `file` it shows the store in use. |
 
 </details>
 
@@ -1238,6 +1240,30 @@ Still seeing it? The upstream itself is unreachable — check Activity for *coul
 upstream*.
 </details>
 
+<a id="linux-server"></a>
+<details>
+<summary><b>An account can't be saved on a Linux server</b></summary>
+<br>
+
+Credentials go to the Secret Service (GNOME Keyring, KWallet), and a server or an SSH session
+usually has none that can take one. You can choose to keep them in an encrypted file on that
+machine instead:
+
+```bash
+claude-unlimited secret-store file
+```
+
+Then add the account again. The daemon doesn't need a restart.
+
+The file and its key are both in `~/.claude-unlimited/secrets/`, readable by your user only.
+**That protects your credentials from other users reading your files and from casual reading. It
+does not protect them from a process running as you**, which can read the key too. On a desktop,
+unlock the keyring instead.
+
+It is never turned on for you, and `claude-unlimited doctor` names the store in use. To go back,
+delete that directory, then log in to each account and enter each API key again.
+</details>
+
 <details>
 <summary><b><code>claude-unlimited: command not found</code></b></summary>
 <br>
@@ -1284,7 +1310,7 @@ was skipped.
 
 | What | Where |
 |---|---|
-| Credentials | macOS Keychain / Linux Secret Service / Windows DPAPI — never plaintext on disk |
+| Credentials | macOS Keychain / Linux Secret Service / Windows DPAPI — never plaintext on disk. On a Linux machine where you chose [the file store](#linux-server): `~/.claude-unlimited/secrets/`, encrypted, with the key beside them |
 | Account configuration | `~/.claude-unlimited/config.json` |
 | Usage history, activity log, project attribution | `~/.claude-unlimited/claude_unlimited.db` — one local SQLite file, kept in full (older `*.jsonl` logs are imported once on first start and renamed `*.imported`). Each usage row also says why its account was chosen, whether a subagent sent the request, and the Claude Code session id |
 | Logs | `~/.claude-unlimited/logs/` |

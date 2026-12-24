@@ -1,9 +1,10 @@
 """Export/Import bundles.
 
 `cryptography` is the single exception to the dependency-free-backend rule,
-and its use is confined to this file. A bundle containing Profiles (and
-therefore credentials) is ALWAYS passphrase-encrypted; Settings- or
-Activity-only bundles are plain JSON, since they hold no secrets.
+and its use is confined to this file and secret_store/encrypted_file.py. A
+bundle containing Profiles (and therefore credentials) is ALWAYS
+passphrase-encrypted; Settings- or Activity-only bundles are plain JSON,
+since they hold no secrets.
 
 Two-step by design: import_bundle() only parses and never writes, so the
 caller can preview the result and then call apply_import() explicitly. A bad
@@ -191,6 +192,13 @@ def import_bundle(data: bytes, passphrase: Optional[str] = None) -> ParsedBundle
     )
 
 
+def _save_credential(profile_id: str, item: dict) -> None:
+    try:
+        secret_store.set_token(profile_id, item["credential"])
+    except Exception as exc:
+        raise ExportImportError(f"Could not store the credential of {item['name']!r}: {exc}") from exc
+
+
 def apply_import(
     parsed: ParsedBundle,
     *,
@@ -252,7 +260,7 @@ def apply_import(
                     # "Use imported version" means the whole Profile, not
                     # only its credential: every bundle field below is
                     # applied, not just the stored token.
-                    secret_store.set_token(existing.id, item["credential"])
+                    _save_credential(existing.id, item)
                     updated = replace(
                         existing, name=item["name"], base_url=item.get("base_url"),
                         auth_mode=item.get("auth_mode", "api_key"), priority=item.get("priority", 1),
@@ -287,7 +295,7 @@ def apply_import(
                     leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
                 )
-                secret_store.set_token(new_profile.id, item["credential"])
+                _save_credential(new_profile.id, item)
                 pool.profiles.append(new_profile)
                 result["profiles_added"] += 1
             # A bundle can bring a forced-subagent Profile into a pool that

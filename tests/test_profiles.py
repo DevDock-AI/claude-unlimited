@@ -192,6 +192,16 @@ def test_create_rolls_back_keychain_if_config_save_fails(fake_store, monkeypatch
     assert fake_store.tokens == {}
 
 
+def test_replacing_a_credential_reports_a_failed_keychain_write_the_same_way(fake_store):
+    p = profiles.create_profile(name="X", kind="oauth", credential="sk-ant-12345678", account_uuid="acct-x")
+    before = dict(fake_store.tokens)
+    fake_store.fail_set = True
+    for replace in (profiles.update_credential, profiles.update_credential_raw):
+        with pytest.raises(profiles.ProfileRepositoryError, match="simulated Keychain failure"):
+            replace(p.id, "sk-ant-87654321")
+    assert fake_store.tokens == before
+
+
 def test_create_raises_when_keychain_write_fails_before_any_config_write(fake_store):
     fake_store.fail_set = True
     with pytest.raises(profiles.ProfileRepositoryError):

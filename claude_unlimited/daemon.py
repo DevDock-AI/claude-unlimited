@@ -1295,6 +1295,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             except profile_repo.ValidationError as exc:
                 self._send_json(400, {"error": "validation", "message": str(exc)})
                 return
+            except profile_repo.ProfileRepositoryError as exc:
+                self._send_json(500, {"error": "repository", "message": str(exc)})
+                return
             except (ValueError, TypeError) as exc:
                 self._send_json(400, {"error": "bad_request", "message": str(exc)})
                 return
