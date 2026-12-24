@@ -1019,3 +1019,45 @@ def test_a_gemini_key_refused_every_model_counts_as_a_bad_key(monkeypatch):
     assert result.status == 403 and len(conns) == len(gemini_models.LADDER)
     assert isinstance(gemini_backend.classify(403, {}, datetime.now(timezone.utc), error_text=result.error_text),
                       AuthInvalid)
+
+
+def test_a_stream_that_closes_without_a_terminal_event_ends_in_an_error(monkeypatch):
+    """A clean close, not a truncated one: nothing raises, so the client used
+    to get half an answer and no message_stop."""
+    chunks = _run_stream(monkeypatch, FakeHTTPResponse(200, {}, _sse_body([
+        {"type": "response.created", "response": {}},
+        {"type": "response.output_item.added", "item": {"type": "message"}},
+        {"type": "response.output_text.delta", "delta": "half an ans"},
+    ])))
+    assert chunks.count(b"event: error") == 1
+    assert b"message_stop" not in chunks
+
+
+def test_a_connection_lost_after_the_whole_answer_is_not_an_error(monkeypatch):
+    class LostAfterTheAnswer(FakeHTTPResponse):
+        def read(self, n=None):
+            chunk = super().read(n)
+            if not chunk:
+                raise ConnectionResetError("connection reset by peer")
+            return chunk
+
+    chunks = _run_stream(monkeypatch, LostAfterTheAnswer(200, {}, _sse_body([
+        {"type": "response.created", "response": {}}, {"type": "response.completed", "response": {}}])))
+    assert chunks.rstrip().endswith(b'{"type": "message_stop"}')
+
+
+@pytest.mark.parametrize("lost,message", [
+    (http.client.IncompleteRead(b'{"error": "slow down"}', 40), "slow down"),
+    (TimeoutError("timed out"), "HTTP 429"),
+])
+def test_an_error_body_cut_short_keeps_its_status(monkeypatch, lost, message):
+    """IncompleteRead is not an OSError: it escaped the bridge, and the client
+    got a dropped connection where the provider had said 429."""
+    class CutShort(FakeHTTPResponse):
+        def read(self, n=None):
+            raise lost
+
+    _install_fake_connection(monkeypatch, CutShort(429, {"retry-after": "7"}, b""))
+    result = run(_subscription_profile(), _cred(), json.dumps({"messages": []}).encode())
+    assert result.status == 429 and result.headers["retry-after"] == "7"
+    assert message in b"".join(result.body_chunks).decode()

@@ -311,6 +311,22 @@ class TranslatedUsage:
     reasoning_tokens: int = 0
 
 
+def _provider_error(error) -> dict:
+    """An error object from the provider's stream as Anthropic's. The type is
+    what tells the client whether trying again can help."""
+    error = error if isinstance(error, dict) else {}
+    code = f"{error.get('code') or ''} {error.get('type') or ''}".lower()
+    kind = "api_error"
+    if "overloaded" in code or "slow_down" in code:
+        kind = "overloaded_error"
+    elif "rate_limit" in code or "usage_limit" in code:
+        kind = "rate_limit_error"
+    elif "invalid" in code or "context_length" in code:
+        kind = "invalid_request_error"
+    return {"type": kind,
+            "message": str(error.get("message") or f"The provider reported an error ({code.strip() or 'no reason'}).")}
+
+
 @dataclass
 class ResponseTranslator:
     """Stateful per-request translator from OpenAI Responses API SSE events
@@ -325,6 +341,7 @@ class ResponseTranslator:
 
     message_id: str = "msg_openai_bridge"
     model: str = ""
+    finished: bool = False
     _started: bool = False
     _current_block_index: int = -1
     _current_block_open: bool = False
@@ -347,11 +364,13 @@ class ResponseTranslator:
 
     def feed(self, event: dict) -> Iterator[bytes]:
         event_type = event.get("type", "")
+        response = event.get("response") or {}
         if event_type == "response.created":
             yield from self._start_message(event)
         elif event_type == "response.output_item.added":
             yield from self._start_block(event)
-        elif event_type == "response.output_text.delta":
+        elif event_type in ("response.output_text.delta", "response.refusal.delta"):
+            # A refusal is the model's answer, in its own words.
             yield from self._text_delta(event)
         elif event_type == "response.function_call_arguments.delta":
             yield from self._tool_input_delta(event)
@@ -365,8 +384,19 @@ class ResponseTranslator:
             yield from self._end_block(event)
         elif event_type == "response.completed":
             yield from self._finish(event, stop_reason=None)
-        elif event_type == "response.failed" or event_type == "response.incomplete":
-            yield from self._finish(event, stop_reason="error")
+        elif event_type == "response.incomplete":
+            reason = (response.get("incomplete_details") or {}).get("reason")
+            stop_reason = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}.get(reason)
+            if stop_reason:
+                yield from self._finish(event, stop_reason=stop_reason)
+            else:
+                yield from self._fail({"type": "api_error", "message":
+                                       f"The provider stopped the answer early ({reason or 'no reason given'})."})
+        elif event_type == "response.failed":
+            yield from self._fail(_provider_error(response.get("error")))
+        elif event_type == "error":
+            # Either {"type": "error", "error": {...}} or the fields at the top level.
+            yield from self._fail(_provider_error(event.get("error") or {**event, "type": None}))
         # response.in_progress, response.content_part.*,
         # response.output_text.done and any other event carry nothing this
         # translator needs, so they are skipped. OpenAI's event set keeps
@@ -386,12 +416,24 @@ class ResponseTranslator:
         `error` event is a terminal event in Anthropic's SSE protocol, so the
         turn fails in seconds instead of hanging.
         """
+        yield from self._fail({"type": "api_error", "message": message})
+
+    def finish(self) -> Iterator[bytes]:
+        """Called when the provider's stream ended without its terminal event:
+        nothing says the answer is whole, so it is not reported as one."""
+        yield from self._fail({"type": "api_error", "message":
+                               "The provider's stream ended before the answer was complete."})
+
+    def _fail(self, error: dict) -> Iterator[bytes]:
+        self.finished = True
+        # The client keeps nothing of this turn, so there is nothing to replay
+        # its reasoning before.
+        self.reasoning_items = []
         if self._current_block_open:
             yield self._sse("content_block_stop",
                             {"type": "content_block_stop", "index": self._current_block_index})
             self._current_block_open = False
-        yield self._sse("error", {"type": "error",
-                                  "error": {"type": "api_error", "message": message}})
+        yield self._sse("error", {"type": "error", "error": error})
 
     def _start_message(self, event: dict) -> Iterator[bytes]:
         if self._started:
@@ -527,6 +569,7 @@ class ResponseTranslator:
                       # gateway's usage capture records it.
                       "reasoning_tokens": self.usage.reasoning_tokens},
         })
+        self.finished = True
         yield self._sse("message_stop", {"type": "message_stop"})
 
 

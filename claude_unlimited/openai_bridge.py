@@ -618,7 +618,12 @@ def run(profile: Profile, stored_credential: str, body: bytes,
         # An error response is never SSE, so read it whole (error bodies are
         # small) and hand it back as one Anthropic-shaped error chunk. The
         # SSE translator only understands `event: ... / data: ...` frames.
-        raw = resp.read()
+        try:
+            raw = resp.read()
+        except http.client.IncompleteRead as exc:
+            raw = exc.partial   # cut short, but the status still says what happened
+        except OSError:
+            raw = b""
         response_headers = dict(resp.getheaders())
         status = resp.status
         conn.close()
@@ -657,7 +662,7 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             continue
 
         def _error_chunks(raw: bytes = raw) -> Iterator[bytes]:
-            message = raw.decode("utf-8", errors="replace")[:2000]
+            message = raw.decode("utf-8", errors="replace")[:2000] or f"HTTP {status}"
             yield json.dumps({"type": "error", "error": {"type": "api_error", "message": message}}).encode("utf-8")
 
         return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks(),
@@ -743,7 +748,10 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             # The status line and headers left long ago, so there is no way to
             # turn this into an HTTP error: the only thing the client can still
             # be told is an SSE `error` event. Without one it waits for a
-            # `message_stop` that will never come.
+            # `message_stop` that will never come. Once the answer is whole, a
+            # connection that breaks after it is no news to the client.
+            if getattr(translator, "finished", False):
+                return
             yield from translator.abort(f"upstream stream failed: {type(exc).__name__}: {exc}"[:500])
         finally:
             conn.close()

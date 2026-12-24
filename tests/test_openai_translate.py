@@ -308,11 +308,79 @@ def test_tool_call_without_an_id_still_gets_one():
     assert block["id"].startswith("toolu_")
 
 
-def test_response_failed_sets_error_stop_reason():
+def _events(chunks) -> list[dict]:
+    return [json.loads(line[len("data: "):]) for line in b"".join(chunks).decode().splitlines()
+            if line.startswith("data: ")]
+
+
+def _answer(*events) -> list[dict]:
+    """What the client gets when the provider's stream is `events` and ends."""
     translator = ResponseTranslator()
-    list(translator.feed({"type": "response.created", "response": {}}))
-    out = b"".join(translator.feed({"type": "response.failed", "response": {"usage": {}}}))
-    assert b'"stop_reason": "error"' in out
+    out = list(translator.feed({"type": "response.created", "response": {}}))
+    for event in events:
+        if not translator.finished:
+            out += translator.feed(event)
+    if not translator.finished:
+        out += translator.finish()
+    return _events(out)
+
+
+HALF_ANSWER = ({"type": "response.output_item.added", "item": {"type": "message"}},
+               {"type": "response.output_text.delta", "delta": "half an ans"})
+
+
+@pytest.mark.parametrize("last,kind,message", [
+    ({"type": "response.failed", "response": {"error": {"code": "server_error", "message": "Try again."}}},
+     "api_error", "Try again."),
+    ({"type": "response.failed", "response": {"error": {"code": "rate_limit_exceeded", "message": "Slow."}}},
+     "rate_limit_error", "Slow."),
+    ({"type": "response.failed", "response": {"error": {"code": "context_length_exceeded", "message": "Too big."}}},
+     "invalid_request_error", "Too big."),
+    ({"type": "response.failed", "response": {}}, "api_error", "The provider reported an error (no reason)."),
+    ({"type": "error", "code": "server_is_overloaded", "message": "Busy."}, "overloaded_error", "Busy."),
+    ({"type": "error", "error": {"type": "usage_limit_reached", "message": "Used up."}},
+     "rate_limit_error", "Used up."),
+    ({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "other"}}},
+     "api_error", "The provider stopped the answer early (other)."),
+    ({"type": "response.in_progress"},   # and then the stream just ends
+     "api_error", "The provider's stream ended before the answer was complete."),
+])
+def test_an_answer_that_failed_ends_in_an_error_event(last, kind, message):
+    """It used to end as a finished message with a stop_reason Anthropic does
+    not have, or with nothing at all, and the client kept the half answer."""
+    events = _answer(*HALF_ANSWER, last)
+    assert [e["type"] for e in events[-2:]] == ["content_block_stop", "error"]
+    assert events[-1]["error"] == {"type": kind, "message": message}
+    assert openai_translate.assemble_message_from_sse(
+        [f"data: {json.dumps(e)}\n\n".encode() for e in events]) == {"type": "error", "error": events[-1]["error"]}
+
+
+@pytest.mark.parametrize("reason,stop_reason", [
+    ("max_output_tokens", "max_tokens"), ("content_filter", "refusal")])
+def test_an_answer_cut_at_a_limit_says_which(reason, stop_reason):
+    events = _answer(*HALF_ANSWER, {"type": "response.incomplete", "response": {
+        "incomplete_details": {"reason": reason}, "usage": {"input_tokens": 5, "output_tokens": 7}}})
+    assert events[-1]["type"] == "message_stop"
+    assert events[-2]["delta"]["stop_reason"] == stop_reason
+    assert events[-2]["usage"]["output_tokens"] == 7
+
+
+def test_a_refusal_is_passed_on_as_the_answer():
+    events = _answer({"type": "response.output_item.added", "item": {"type": "message"}},
+                     {"type": "response.refusal.delta", "delta": "I can't help with that."},
+                     {"type": "response.output_item.done", "item": {"type": "message"}},
+                     {"type": "response.completed", "response": {}})
+    assert [e["delta"]["text"] for e in events if e["type"] == "content_block_delta"] == ["I can't help with that."]
+    assert events[-2]["delta"]["stop_reason"] == "end_turn"
+
+
+def test_a_failed_answer_leaves_no_reasoning_to_replay():
+    translator = ResponseTranslator()
+    for event in ({"type": "response.created", "response": {}},
+                  {"type": "response.output_item.done", "item": {"type": "reasoning", "encrypted_content": "x"}},
+                  {"type": "response.failed", "response": {}}):
+        list(translator.feed(event))
+    assert translator.reasoning_items == []
 
 
 def test_unrecognized_event_type_is_silently_ignored():
