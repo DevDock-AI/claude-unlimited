@@ -382,6 +382,33 @@ def _refuse_to_write_the_users_real_config() -> None:
             "(a thread outliving its test, or a missing fixture)")
 
 
+def _with_unknown_keys(payload: dict) -> dict:
+    """`payload`, plus whatever the saved file holds under a key this version
+    does not know: a setting of a newer version, met after going back to an
+    older one. A save happens with no user involved (every token refresh is one), so
+    writing only the known keys would lose the setting within hours, and it
+    would be back at its default after the next update."""
+    try:
+        saved = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return payload
+    if not isinstance(saved, dict):
+        return payload
+
+    def merged(new: dict, old) -> dict:
+        return {**new, **{k: v for k, v in old.items() if k not in new}} if isinstance(old, dict) else new
+
+    rows = saved.get("profiles")
+    # By id: a deleted Profile takes its unknown keys with it.
+    by_id = {row["id"]: row for row in (rows if isinstance(rows, list) else [])
+             if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    return merged({
+        **payload,
+        "profiles": [merged(row, by_id.get(row["id"])) for row in payload["profiles"]],
+        "settings": merged(payload["settings"], saved.get("settings")),
+    }, saved)
+
+
 def save_pool(pool: Pool) -> None:
     # At most one Profile may be the forced subagent target: "every subagent
     # goes here" has no meaning if two Profiles claim it. Refused outright
@@ -394,11 +421,11 @@ def save_pool(pool: Pool) -> None:
             + ", ".join(p.name for p in forced))
     _refuse_to_write_the_users_real_config()
     ensure_app_dir()
-    payload = {
+    payload = _with_unknown_keys({
         "profiles": [asdict(p) for p in pool.profiles],
         "shared_claude_dir": pool.shared_claude_dir,
         "settings": asdict(pool.settings),
-    }
+    })
     tmp = CONFIG_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n")
     try:
