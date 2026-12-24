@@ -715,6 +715,17 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 break
             remaining -= len(chunk)
 
+    def _reject_unsendable_target(self) -> bool:
+        """True after answering a request whose target holds a character HTTP
+        does not allow there. http.client refuses to send it on, and that
+        refusal read as a network failure: one such request cooled every
+        account of the pool."""
+        if self.path.isascii() and self.path.isprintable():
+            return False
+        self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": (
+            "[claude-unlimited] The request path holds a character HTTP does not allow; percent-encode it.")}})
+        return True
+
     def _check_csrf(self) -> bool:
         token = self.headers.get("X-CSRF-Token", "")
         # compare_digest raises on a non-ASCII str, which is simply a wrong one
@@ -726,7 +737,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     # ---- routes ----
 
     def do_GET(self) -> None:  # noqa: N802
-        if self._reject_bad_host():
+        if self._reject_bad_host() or self._reject_unsendable_target():
             return
         path = urlparse(self.path).path
 
@@ -1168,7 +1179,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self._reject_bad_host():
+        if self._reject_bad_host() or self._reject_unsendable_target():
             return
         path = urlparse(self.path).path
 
