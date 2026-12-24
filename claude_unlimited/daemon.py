@@ -525,6 +525,21 @@ def _is_grok_cli_path(path: str) -> bool:
     return path == grok_cli.BASE_PATH or path.startswith(grok_cli.BASE_PATH + "/")
 
 
+def _presented_local_credential(headers) -> str:
+    """The local credential (the placeholder token or a session token) a
+    proxy client presented. `Authorization` is read when it is there, with
+    or without its "Bearer " prefix; otherwise `x-api-key`, the header the
+    Messages API takes an API key in, which is where a client told to use
+    the token as its API key may put it. When both are sent, Authorization
+    decides, so a client that already sends it is judged exactly as before.
+    The value is only compared: it is never logged, and proxy.py strips both
+    headers before a request goes upstream."""
+    auth = headers.get("Authorization")
+    if auth is None:
+        return headers.get("x-api-key", "")
+    return auth[len("Bearer "):] if auth.startswith("Bearer ") else auth
+
+
 def _wants_event_stream(method: str, path: str, body: bytes) -> bool:
     """A /v1/messages call that asked for SSE — the only kind a keep-alive
     can be written into. Parsed, not pattern-matched: '"stream": true' can
@@ -1590,8 +1605,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         special and normal Rotation applies, while a session_tokens-minted one
         either pins the request to the Profile `--profile` asked for, or marks
         the session as distributing its branches across accounts."""
-        auth = self.headers.get("Authorization", "")
-        presented = auth[len("Bearer "):] if auth.startswith("Bearer ") else auth
+        presented = _presented_local_credential(self.headers)
         if placeholder_token.matches(presented):
             return (session_tokens.SessionGrant(),)
         grant = session_tokens.resolve_grant(presented)
