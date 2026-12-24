@@ -899,6 +899,10 @@ class Gateway:
         # information; one per request would be the flood the exhaustion
         # announcement above already avoids.
         self._capacity_noted_at: dict = {}
+        # Monotonic time of the last Activity line about an Anthropic overload
+        # (see _note_overload). One for the whole pool, not per Profile: every
+        # Claude subscription reaches the same API.
+        self._overload_noted_at: Optional[float] = None
         # Profiles that took a 429 their ACCOUNT-level windows cannot explain,
         # so a per-model limit is the likely cause and the usage endpoint is
         # worth re-reading now instead of at the next 5-10 minute tick.
@@ -1635,9 +1639,24 @@ class Gateway:
             old_rt = self._runtime.get(profile.id)
             old_state = old_rt.state if old_rt is not None else None
             with self._lock:
+                # A 529/503 from Anthropic says the API is overloaded, not that
+                # this account is, and every other Claude subscription reaches
+                # the same API. Cooling them one by one empties the pool and
+                # costs each branch its prompt cache, so the account is kept
+                # and the answer relayed as sent, which Claude Code retries.
+                # With an account of another kind free to take that retry, the
+                # cooldown stays: it is what sends the retry there. A pinned
+                # session never moves, so for it the cooldown buys nothing.
+                kept_in_overload = (
+                    profile.kind == "oauth" and isinstance(observation, ProviderUnavailable)
+                    and (forced_profile_id is not None or not self._another_kind_can_serve(fit)))
+                if kept_in_overload:
+                    observation = Unknown(status_code=resp.status)
                 self._observe(profile.id, observation, now)
                 if isinstance(observation, ProviderUnavailable):
                     self._unavailable_cause[profile.id] = "overloaded"
+            if kept_in_overload:
+                self._note_overload(profile, resp.status)
             self._maybe_request_usage_recheck(profile.id, observation)
             new_rt = self._runtime.get(profile.id)
             self._persist()
@@ -3970,6 +3989,32 @@ class Gateway:
                                 current_profile_id=self._current_profile_id)
         updated = record_credits(snapshot, profile_id, credits.has_credits, credits.balance)
         self._runtime = {rt.profile_id: rt for rt in updated.profiles}
+
+    def _another_kind_can_serve(self, fit: Optional[RequestFit]) -> bool:
+        """Whether Rotation could give this request to an account that is not
+        a Claude subscription (Codex, Grok, Gemini or an API key). One set to
+        leave on a spent Fable week counts: choose() still serves on it once
+        nothing else can. Caller holds the lock."""
+        return any(rt.kind not in (None, "oauth") and rt.state == ProfileState.ELIGIBLE
+                   and rt.automatic and fits(rt, fit)
+                   for rt in self._runtime.values())
+
+    # Say that Anthropic is overloaded at most this often.
+    _OVERLOAD_NOTE_INTERVAL_SECONDS = 600.0
+
+    def _note_overload(self, profile: Profile, status: int) -> None:
+        """The Activity line for an overload that changed no Profile's state,
+        and would otherwise leave no trace on the Dashboard. A client retries
+        a 529 many times over, so one line per interval, not one per answer.
+        Call WITHOUT self._lock held."""
+        with self._lock:
+            tick = _pin_clock()
+            if (self._overload_noted_at is not None
+                    and tick - self._overload_noted_at < self._OVERLOAD_NOTE_INTERVAL_SECONDS):
+                return
+            self._overload_noted_at = tick
+        activity.record("error", f"{profile.name} — Anthropic is overloaded (HTTP {status})",
+                         meta="answer passed on to the client, which retries; the account stays in rotation")
 
     def _no_eligible_cause(self, snapshot) -> tuple:
         """(error code, message) when no Profile can serve and quota is not
