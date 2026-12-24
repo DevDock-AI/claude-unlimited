@@ -131,6 +131,12 @@ their own pointer, so they never move the account Claude Code is on.
 - When a window resets, the Profile rejoins rotation automatically.
 - An account whose credential was rejected shows "needs re-auth" and tries its own refresh
   token to recover, rather than waiting for a manual re-login.
+- An `api` Profile with `max_concurrency` takes at most that many turns at once; with
+  `background_max_concurrency`, subagents hold at most that many of them. A turn with no free
+  slot waits (`Gateway.SLOT_WAIT_SECONDS`), then gets `profile_busy` (a 503, or an SSE error
+  event once the keep-alive pings have started). A busy Profile is never a reason to rotate,
+  but a waiting turn is routed again when its Profile is edited, disabled or stops being
+  eligible.
 
 ## Branches: sessions and subagents
 

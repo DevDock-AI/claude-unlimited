@@ -80,6 +80,13 @@ class Profile:
     # (a local model server) this is how "always this model, exactly" is said.
     force_model: Optional[str] = None
     monthly_budget_cap: Optional[float] = None  # api kind only, optional
+    # api kind only, optional: how many requests the model server behind
+    # base_url is sent at once. One more waits for a slot to free (see
+    # Gateway._acquire_slot) and is answered 503 if none does in time.
+    max_concurrency: Optional[int] = None
+    # api kind only, optional, below max_concurrency: how many of those slots
+    # subagent requests may hold at once, so they alone can never fill them all.
+    background_max_concurrency: Optional[int] = None
     token_threshold: Optional[int] = None  # api kind only, optional: lifetime cumulative tokens at which Rotation stops picking this Profile. The api-kind analogue of switch_threshold, since an API key has no session-percentage window to measure against.
     tag_color: Optional[str] = None  # cosmetic only
     account_uuid: Optional[str] = None  # oauth kind only: the account identity Anthropic expects in the request body
@@ -274,6 +281,15 @@ def normalize_forced_subagents(profiles: List[Profile]) -> List[Profile]:
             for p in profiles]
 
 
+def _positive_int(value) -> Optional[int]:
+    """A limit read from the file: a whole number above zero, else None
+    (unset). A hand-edited value of the wrong type turns the limit off
+    instead of failing every load."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def load_pool() -> Pool:
     ensure_app_dir()
     if not CONFIG_FILE.exists():
@@ -293,6 +309,8 @@ def load_pool() -> Pool:
             default_model=p.get("default_model"),
             force_model=p.get("force_model"),
             monthly_budget_cap=p.get("monthly_budget_cap"),
+            max_concurrency=_positive_int(p.get("max_concurrency")),
+            background_max_concurrency=_positive_int(p.get("background_max_concurrency")),
             token_threshold=p.get("token_threshold"),
             tag_color=p.get("tag_color"),
             account_uuid=p.get("account_uuid"),

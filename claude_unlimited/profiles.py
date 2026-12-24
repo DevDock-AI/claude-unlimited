@@ -81,6 +81,19 @@ def _validate_effort_for_kind(kind: str, effort: Optional[str]) -> None:
         raise ValidationError(f"The reasoning effort of a Gemini profile must be one of {list(gemini_models.EFFORTS)}.")
 
 
+def _validate_concurrency(profile: Profile) -> None:
+    """The slot limits describe the model server behind an api Profile's
+    base_url. The subagent share has to leave the main agent at least one
+    slot, or it would not be a share."""
+    limit, subagents = profile.max_concurrency, profile.background_max_concurrency
+    if profile.kind != "api" and (limit is not None or subagents is not None):
+        raise ValidationError("max_concurrency and background_max_concurrency apply to API profiles only.")
+    if subagents is not None and (limit is None or subagents >= limit):
+        raise ValidationError(
+            "background_max_concurrency must be lower than max_concurrency, so subagents alone "
+            "can never fill every slot.")
+
+
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
     """Delegates to net_scope, which upstream.py reads too — the rule that
     decides what is saved and the rule that decides what is sent must be the
@@ -149,6 +162,8 @@ def _validate_field_types(**changes) -> None:
     _num("switch_threshold", kind=(int, float), minimum=0, maximum=100)
     _num("token_threshold", kind=int, minimum=0, allow_none=True)
     _num("monthly_budget_cap", kind=(int, float), minimum=0, allow_none=True)
+    _num("max_concurrency", kind=int, minimum=1, allow_none=True)
+    _num("background_max_concurrency", kind=int, minimum=1, allow_none=True)
     _num("token_expires_at", kind=int, minimum=0, allow_none=True)
 
     for key in ("enabled", "automatic", "forced_for_subagents", "leave_on_fable_limit"):
@@ -255,6 +270,8 @@ def create_profile(
     default_model: Optional[str] = None,
     force_model: Optional[str] = None,
     monthly_budget_cap: Optional[float] = None,
+    max_concurrency: Optional[int] = None,
+    background_max_concurrency: Optional[int] = None,
     token_threshold: Optional[int] = None,
     tag_color: Optional[str] = None,
     account_uuid: Optional[str] = None,
@@ -279,6 +296,7 @@ def create_profile(
     _validate_field_types(
         switch_threshold=switch_threshold, token_threshold=token_threshold,
         monthly_budget_cap=monthly_budget_cap, automatic=automatic,
+        max_concurrency=max_concurrency, background_max_concurrency=background_max_concurrency,
         default_model=default_model, force_model=force_model, tag_color=tag_color, plan=plan,
         codex_model=codex_model, codex_reasoning_effort=codex_reasoning_effort,
         claude_config_dir=claude_config_dir, codex_home=codex_home,
@@ -314,6 +332,8 @@ def create_profile(
         default_model=default_model,
         force_model=force_model,
         monthly_budget_cap=monthly_budget_cap,
+        max_concurrency=max_concurrency,
+        background_max_concurrency=background_max_concurrency,
         token_threshold=token_threshold,
         tag_color=tag_color,
         account_uuid=account_uuid,
@@ -326,6 +346,7 @@ def create_profile(
         leave_on_fable_limit=leave_on_fable_limit,
         token_expires_at=token_expires_at if kind == "oauth" else None,
     )
+    _validate_concurrency(profile)
 
     if credential_already_encoded:
         # A codex-kind (chatgpt_subscription) credential, already encoded by
@@ -509,6 +530,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
     allowed = {
         "name", "priority", "switch_threshold", "enabled", "automatic",
         "default_model", "force_model", "monthly_budget_cap", "token_threshold", "tag_color", "base_url", "auth_mode", "plan",
+        "max_concurrency", "background_max_concurrency",
         "claude_config_dir", "codex_home", "codex_model", "codex_reasoning_effort",
         "forced_for_subagents", "leave_on_fable_limit", "token_expires_at",
     }
@@ -539,6 +561,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
         updated = replace(existing, **changes)
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
         _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
+        _validate_concurrency(updated)
         released: list[Profile] = []
         if updated.forced_for_subagents:
             others, released = _claim_forced_subagents(
