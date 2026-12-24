@@ -937,8 +937,9 @@ What it guarantees:
 - **Fails open** — if anything inside ECO fails, the original request is sent.
 
 How savings are counted: the **bytes** removed are exact, recorded per request. **Tokens** are
-estimated from what that same request was actually billed, and **cost** from that model's
-input price, so Statistics marks both as approximate. Settings → ECO shows this same list.
+estimated from what that same request was actually billed, and **cost** from the mix of input
+and cache prices that request paid, so Statistics marks both as approximate. Settings → ECO shows
+this same list.
 
 ### Primitive speech
 

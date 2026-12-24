@@ -634,7 +634,7 @@
   "settings.eco.safety.never_worse": "Nunca más larga, nunca vacía. Si la reescritura no acorta la salida, se envía la original.",
   "settings.eco.safety.marked": "Cada recorte indica cuánto se quitó —un recuento como «… +27 more» o «(39 duplicate lines, ECO)»— y volver a pasar ECO sobre un texto que ya acortó no cambia nada.",
   "settings.eco.safety.fails_open": "Si algo falla dentro de ECO, se envía la solicitud original. ECO nunca puede ser la causa de que falle una solicitud.",
-  "settings.eco.measured": "Cómo se cuenta el ahorro: los bytes eliminados son exactos y se registran por solicitud. Los tokens se estiman a partir de lo que esa misma solicitud facturó realmente, y el coste a partir del precio de entrada del modelo; Estadísticas marca ambos como aproximados.",
+  "settings.eco.measured": "Cómo se cuenta el ahorro: los bytes eliminados son exactos y se registran por solicitud. Los tokens se estiman a partir de lo que esa misma solicitud facturó realmente, y el coste a partir de la mezcla de precios de entrada y de caché que pagó esa solicitud; Estadísticas marca ambos como aproximados.",
   "settings.speech.title": "Habla primitiva",
   "settings.speech.sub": "El modelo responde con menos palabras, sin perder ningún dato",
   "settings.speech.mode": "Nivel de habla",
