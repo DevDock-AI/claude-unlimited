@@ -21,6 +21,7 @@ Security posture:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -78,7 +79,31 @@ from .router import PoolSnapshot, branch_shares, spending_on_credits
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 4317
-ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost", "claude.unlimited"}
+ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}
+# The name of the optional hosts line in Settings. It is ours only while that
+# line is there: without it, whoever answers DNS on the network can point the
+# name at 127.0.0.1, and a page of theirs under it would be this Dashboard's
+# own origin (DNS rebinding), CSRF token included.
+HOSTS_FILE_NAME = "claude.unlimited"
+
+
+def _hosts_file() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "drivers", "etc", "hosts")
+    return Path("/etc/hosts")
+
+
+def _hosts_file_name_is_local() -> bool:
+    """Whether the hosts file, which a browser asks before DNS, gives
+    HOSTS_FILE_NAME loopback addresses only."""
+    try:
+        lines = _hosts_file().read_text(encoding="utf-8", errors="replace").splitlines()
+        rows = [line.split("#", 1)[0].split() for line in lines]
+        addresses = [ipaddress.ip_address(row[0]) for row in rows
+                     if HOSTS_FILE_NAME in (name.lower() for name in row[1:])]
+    except (OSError, ValueError):
+        return False
+    return bool(addresses) and all(address.is_loopback for address in addresses)
 
 
 class _Flight:
@@ -661,10 +686,15 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def _reject_bad_host(self) -> bool:
         host_header = (self.headers.get("Host") or "").split(":")[0]
-        if host_header not in ALLOWED_HOST_NAMES:
-            self._send_json(400, {"error": "invalid_host", "message": "Host header not recognized."})
-            return True
-        return False
+        if host_header in ALLOWED_HOST_NAMES:
+            return False
+        named = host_header == HOSTS_FILE_NAME
+        if named and _hosts_file_name_is_local():
+            return False
+        self._send_json(400, {"error": "invalid_host", "message": (
+            f"To use this name, add the line `127.0.0.1  {HOSTS_FILE_NAME}` to {_hosts_file()}; until then open "
+            "http://127.0.0.1 on the same port." if named else "Host header not recognized.")})
+        return True
 
     def _read_json_body(self, max_bytes: int = 1_000_000):
         length = int(self.headers.get("Content-Length", 0))
