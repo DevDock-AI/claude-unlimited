@@ -658,6 +658,29 @@ def _upstream_error_payload(result) -> dict:
     return {"type": "error", "error": {"type": error_type, "message": text}}
 
 
+# A provider's answer is relayed on the Dashboard's own origin, so what a
+# browser would act on there is left out, and _RELAYED_SECURITY_HEADERS makes a
+# page of it inert. By name, not a list of the good ones: the CLIs read many
+# headers of their providers (rate limits, request ids, x-codex-*), and new ones
+# come without notice.
+_DROPPED_RELAYED_HEADERS = frozenset({
+    "connection", "transfer-encoding", "content-length", "set-cookie", "set-cookie2", "clear-site-data", "refresh",
+    "alt-svc", "strict-transport-security", "content-security-policy", "content-security-policy-report-only",
+    "x-frame-options", "x-content-type-options", "report-to", "reporting-endpoints", "nel", "link",
+    "service-worker-allowed", "sourcemap", "x-sourcemap",
+})
+_DROPPED_RELAYED_PREFIXES = ("access-control-", "cross-origin-")
+_RELAYED_SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _relayed_header(name: str) -> bool:
+    lowered = name.lower()
+    return lowered not in _DROPPED_RELAYED_HEADERS and not lowered.startswith(_DROPPED_RELAYED_PREFIXES)
+
+
 def _discard_result(result) -> None:
     """Close a gateway result nobody will read. Its body's cleanup is what
     releases the Profile's in-flight slot and upstream connection. Safe on a
@@ -1884,8 +1907,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         try:
             self.send_response(result.status)
             for k, v in result.headers.items():
-                if k.lower() in ("connection", "transfer-encoding", "content-length"):
-                    continue
+                if _relayed_header(k):
+                    self.send_header(k, v)
+            for k, v in _RELAYED_SECURITY_HEADERS.items():
                 self.send_header(k, v)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
