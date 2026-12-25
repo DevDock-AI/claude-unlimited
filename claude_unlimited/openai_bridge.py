@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, replace
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 from urllib.parse import urlsplit
 
 from . import activity, codex_state, openai_credential, openai_login, refresh_backoff, responses_backend
@@ -291,6 +291,9 @@ class ConversationContext:
     agent_id: Optional[str] = None
     # Only for a nested subagent (Claude Code omits it for a direct one).
     parent_agent_id: Optional[str] = None
+    # Called each time the provider answers or sends something, also when none
+    # of it is for the client: a model that is thinking, for instance.
+    on_progress: Optional[Callable[[], None]] = None
 
 
 def _refresh_if_needed(profile: Profile, cred: openai_credential.StoredOpenAICredential) -> openai_credential.StoredOpenAICredential:
@@ -607,6 +610,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
             conn._create_connection = upstream_connect
             conn.request("POST", request_target, body=payload, headers=headers)
             resp = conn.getresponse()
+            if context and context.on_progress:
+                context.on_progress()
         except (OSError, http.client.HTTPException) as exc:   # BadStatusLine is not an OSError
             raise OpenAIBridgeError(f"Could not reach {attempt_parts.hostname}: {exc}") from exc
 
@@ -706,6 +711,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
                 # inside a JSON string, only as the escape \r.
                 if b"\r\n" in buffer:
                     buffer = buffer.replace(b"\r\n", b"\n")
+                if chunk and context and context.on_progress:
+                    context.on_progress()
                 while b"\n\n" in buffer:
                     frame, _, buffer = buffer.partition(b"\n\n")
                     event = _parse_sse_frame(frame)

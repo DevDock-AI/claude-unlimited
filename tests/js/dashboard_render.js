@@ -76,7 +76,7 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
     usage_5h_percent: 100, usage_5h_resets_at: null, usage_window_label: 'weekly', usage_7d_percent: null,
     codex_model: 'grok-x', codex_reasoning_effort: 'high', live_agents: 0 };
   const codex = { ...grok, id: 'c1', name: 'Codex A', kind: 'codex', auth_mode: 'chatgpt_subscription', plan: 'plus',
-    codex_model: null, codex_reasoning_effort: null };
+    codex_model: null, codex_reasoning_effort: null, max_concurrency: 3, background_max_concurrency: 1 };
   run(`_lastProfiles = ${JSON.stringify([grok, codex])}`);
 
   const out = {};
@@ -98,7 +98,7 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
     sub: els.pd_sub.textContent, status: els.pd_status_tag.textContent, bars: text(els.pd_bars.innerHTML),
     grok_fields: els.pd_grok_fields.style.display, codex_fields: els.pd_codex_fields.style.display,
     model: els.pd_grok_model.dataset.value, effort: els.pd_grok_reasoning.dataset.value,
-    model_help: text(els.pd_grok_model_help.innerHTML),
+    model_help: text(els.pd_grok_model_help.innerHTML), concurrency_fields: els.pd_concurrency_fields.style.display,
   };
   els.pd_grok_model.dataset.value = 'grok-y';
   els.pd_grok_reasoning.dataset.value = '';
@@ -114,7 +114,16 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   out.codex_detail = {
     sub: els.pd_sub.textContent, bars: text(els.pd_bars.innerHTML),
     grok_fields: els.pd_grok_fields.style.display, codex_fields: els.pd_codex_fields.style.display,
+    concurrency_fields: els.pd_concurrency_fields.style.display,
+    slots: [els.pd_max_concurrency_input.value, els.pd_background_max_concurrency_input.value].map(String),
   };
+  els.pd_name_input.value = 'Codex A';
+  els.pd_max_concurrency_input.value = '4';
+  els.pd_background_max_concurrency_input.value = '';
+  responses['/api/profiles/c1'] = { profile: codex };
+  calls.length = 0;
+  await run(`saveProfileDetail()`);
+  out.codex_detail_save = JSON.parse((calls.find((c) => c.method === 'PATCH') || {}).body || 'null');
 
   // One table: the Codex list and the Grok list merge by claude_model.
   responses['/api/codex/model-map'] = {

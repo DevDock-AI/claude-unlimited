@@ -451,7 +451,7 @@ endpoint refuses the forced one. A refusal is remembered for that profile, so la
 go straight to the model that works. A "prompt is too long" error is never mistaken for a
 refused model.
 
-For a model server you run yourself, two more optional fields in the profile's edit dialog
+For a model server you run yourself, four more optional fields in the profile's edit dialog
 describe its limits:
 
 - **Context window** — the server's window in tokens. Every turn is then sized before it is
@@ -468,8 +468,18 @@ describe its limits:
   reserve the whole reply up front refuse a prompt that would leave no room for it. With a
   context window set, this is also what is kept free for the reply; without it, 32,000
   tokens are.
+- **Requests at once** — at most this many requests go to the profile at the same time. One
+  more waits up to two minutes for a slot to free, then gets an error saying all slots are
+  busy. It is not moved to another account while the server is only busy; if the profile is
+  cooled down or disabled while it waits, it goes wherever a new request would.
+- **Of which subagents** — how many of those slots subagent requests may hold at once.
+  Subagents alone can then never fill every slot, so a burst of them cannot leave your main
+  session queued behind them. It has to be lower than **Requests at once**.
 
-Both are empty by default, and an empty field changes nothing.
+A Codex profile's edit dialog has the last two as well. Requests that the `codex` CLI sends
+through the pool are not counted.
+
+All four are empty by default, and an empty field changes nothing.
 
 ---
 

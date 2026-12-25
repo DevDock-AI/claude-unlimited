@@ -723,7 +723,7 @@
   /* The Detail modal's codex-only fields sit in one block rather than
      .modal-body's rows, so they need the same 18px rhythm the rest of the
      modal uses (see #manualPane, #importPane above). */
-  #pd_codex_fields { display: flex; flex-direction: column; gap: 18px; }
+  #pd_codex_fields, #pd_concurrency_fields { display: flex; flex-direction: column; gap: 18px; }
   /* The static mapping table is reference material, not a control: a tinted,
      bordered block (same idea as .code-row) sets it apart, reusing the
      .advanced-toggle/.advanced-body disclosure collapsed by default. */
@@ -3012,6 +3012,18 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+      <div id="pd_concurrency_fields" style="display:none">
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.max_concurrency_label">Requests at once (optional)</div>
+          <input class="text-input mono" id="pd_max_concurrency_input" type="number" min="1" step="1" placeholder="4">
+          <div class="field-help" data-i18n="modal.detail.max_concurrency_help">How many requests this profile is sent at the same time. One more waits up to two minutes for a free slot, then gets an error saying all slots are busy.</div>
+        </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.background_max_concurrency_label">Of which subagents (optional)</div>
+          <input class="text-input mono" id="pd_background_max_concurrency_input" type="number" min="1" step="1" placeholder="2">
+          <div class="field-help" data-i18n="modal.detail.background_max_concurrency_help">How many of those slots subagents may hold at once, so subagents alone can never fill every slot. Lower than the number above.</div>
         </div>
       </div>
       <div id="pd_grok_fields" style="display:none">
