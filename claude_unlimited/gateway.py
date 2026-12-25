@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
-from . import activity, codex_cli, eco, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, unsaved_credentials, usage_history, usage_probe, usage_tracking
+from . import activity, codex_cli, eco, eco_forms, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, unsaved_credentials, usage_history, usage_probe, usage_tracking
 from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
@@ -330,20 +330,24 @@ def _eco_compact(body: bytes, tier: str) -> tuple[bytes, "eco.CompactionStats"]:
     Called once per handle(), not per rotation attempt: a failover re-sends
     from the original body, and compacting an already-compacted body is how
     markers stack up.
+
+    "off" is for results that are new. Those already sent shortened stay so
+    (eco_forms.py), and what that saves is recorded without a tier.
     """
-    if tier == "off" or not body:
+    if not body or eco_forms.nothing_to_do(tier):
         return body, eco.CompactionStats()
     try:
         parsed = json.loads(body)
     except (ValueError, TypeError):
         return body, eco.CompactionStats()
     try:
-        new_body, stats = eco.compact_request(parsed, tier)
+        new_body, stats = eco.compact_request(parsed, tier, eco_forms.shorten)
     except Exception:
         return body, eco.CompactionStats()
     if not stats.touched:
         return body, stats
-    object.__setattr__(stats, "tier", tier)
+    if tier != "off":
+        object.__setattr__(stats, "tier", tier)
     try:
         # Compact separators and real UTF-8: the defaults inflate non-ASCII to
         # \uXXXX escapes and add a byte per key/element, which made the body
