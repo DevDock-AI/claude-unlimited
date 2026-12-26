@@ -155,6 +155,23 @@ def test_a_rejected_model_falls_back_to_the_next_one(monkeypatch):
     assert _sent_model(conns[1]) == "gpt-6.1-terra"     # first rung below it
 
 
+@pytest.mark.parametrize("kind, base_url, model, tries", [
+    ("codex", "https://models.example/v1", "qwen4", 1),
+    ("grok", "https://models.example/v1", "qwen4", 1),
+    ("codex", "https://models.example/v1", "gpt-6.1-sol", 2),   # a gateway to the provider's own models
+    ("codex", None, "a-retired-model", 2),
+])
+def test_only_a_model_of_the_provider_is_replaced_on_the_users_own_server(monkeypatch, kind, base_url, model, tries):
+    conns = _install_fake_connections(monkeypatch, [_model_error("model not found", 404), _ok()])
+    profile = _subscription_profile(kind=kind, auth_mode="api_key", base_url=base_url, codex_model=model)
+
+    result = run(profile, _cred(), b'{"messages": [{"role": "user", "content": "hi"}]}')
+    list(result.body_chunks)
+
+    assert _sent_model(conns[0]) == model
+    assert (len(conns), result.status) == (tries, 404 if tries == 1 else 200)
+
+
 def test_a_working_substitution_is_reused_on_the_next_request(monkeypatch):
     conns = _install_fake_connections(monkeypatch, [
         _model_error("The model `gpt-6.1-sol` does not exist."), _ok(), _ok(),

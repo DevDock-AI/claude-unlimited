@@ -535,15 +535,17 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     # is honoured as the first candidate but is not the only one: a pinned
     # model that gets retired should degrade to a working one rather than take
     # the Profile down with it.
+    # Not on a server of the user's own for a model the ladder does not list:
+    # such a server serves arbitrary names, and a GPT model is no stand-in there.
+    use_ladder = fmt.uses_model_ladder and (
+        is_subscription or parts.hostname == urlsplit(backend.api_base_url).hostname
+        or target.model in backend.fallback_models(""))
     # What a Gemini key may use is decided per key (project), so what one key
     # was refused says nothing about the next one.
     model_scope = f"{parts.hostname}#{profile.id}" if backend.kind == "gemini" else parts.hostname
-    first_choice = _substitute_model(model_scope, target.model) if fmt.uses_model_ladder else target.model
+    first_choice = _substitute_model(model_scope, target.model) if use_ladder else target.model
     candidates = [first_choice]
-    if fmt.uses_model_ladder:
-        # Scoped to formats served by the Codex backend, whose lineup the
-        # ladder describes. A local server serves arbitrary model names, so
-        # substituting a Codex model for a rejected one would be nonsense.
+    if use_ladder:
         candidates += [m for m in backend.fallback_models(first_choice) if m not in candidates]
 
     # Only agent turns (requests offering tools) belong to the conversation.
