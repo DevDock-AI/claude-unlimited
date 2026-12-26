@@ -778,11 +778,12 @@ class Gateway:
     _USED_NOW_GRACE_SECONDS = 900.0  # 15 minutes — see the class docstring
     # Upper bound on how long a single in-flight request can keep a Profile
     # "Used now". A real streaming request finishes in seconds to a couple of
-    # minutes; anything still marked in-flight past this is a leaked/hung slot
+    # minutes, and one that is not streamed may take ten (see upstream.py);
+    # anything still marked in-flight past this is a leaked/hung slot
     # (a client that walked away, an upstream that never closed), so stop
     # counting it rather than pinning the indicator — and the idle check — on
     # forever. Generous enough never to drop a genuinely-live request.
-    _IN_FLIGHT_MAX_SECONDS = 300.0  # 5 minutes
+    _IN_FLIGHT_MAX_SECONDS = 660.0  # 11 minutes
     _REFRESH_CHECK_COOLDOWN_SECONDS = 60.0
     # Recovery attempts on a Profile that is ALREADY needs-re-auth get their
     # own, much longer interval.
