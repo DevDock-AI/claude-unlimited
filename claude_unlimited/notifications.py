@@ -30,24 +30,26 @@ def _applescript_string_literal(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def send_macos_notification(title: str, message: str) -> None:
+def send_macos_notification(title: str, message: str) -> bool:
     if sys.platform != "darwin":
-        return
+        return False
     script = f'display notification "{_applescript_string_literal(message)}" with title "{_applescript_string_literal(title)}"'
     try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5, check=False)
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError):
-        pass  # best-effort: a notification must never break a request
+        return False  # best-effort: a notification must never break a request
+    return True
 
 
-def send_linux_notification(title: str, message: str) -> None:
+def send_linux_notification(title: str, message: str) -> bool:
     if sys.platform != "linux" or shutil.which("notify-send") is None:
-        return  # no libnotify provider: degrade to no notification, never an error
+        return False  # no libnotify provider: degrade to no notification, never an error
     try:
         subprocess.run(["notify-send", "--app-name=Claude Unlimited", title, message],
-                        capture_output=True, timeout=5, check=False)
+                        capture_output=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError):
-        pass
+        return False
+    return True
 
 
 def _powershell_string_literal(text: str) -> str:
@@ -55,9 +57,9 @@ def _powershell_string_literal(text: str) -> str:
     return text.replace("'", "''")
 
 
-def send_windows_notification(title: str, message: str) -> None:
+def send_windows_notification(title: str, message: str) -> bool:
     if sys.platform != "win32":
-        return
+        return False
     # BurntToast isn't built in, so this drives the WinRT toast API directly
     # rather than take a dependency.
     script = (
@@ -76,20 +78,26 @@ def send_windows_notification(title: str, message: str) -> None:
         # CREATE_NO_WINDOW: the daemon runs without a console, so PowerShell
         # would otherwise flash a console window for every notification sent.
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                        capture_output=True, timeout=5, check=False,
+                        capture_output=True, timeout=5, check=True,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
-        pass
+        return False
+    return True
 
 
-def send(title: str, message: str) -> None:
+def send(title: str, message: str) -> bool:
     """Fire a desktop notification on whatever platform this is. Each backend
     self-guards on sys.platform, so calling all three sends exactly one. This
     is the single dispatch point — the "test notification" button must use it,
-    not one platform's sender, or it silently does nothing off that platform."""
-    send_macos_notification(title, message)
-    send_linux_notification(title, message)
-    send_windows_notification(title, message)
+    not one platform's sender, or it silently does nothing off that platform.
+
+    True when the system's command accepted it, which is all that can be known:
+    a notification the user has switched off in the system looks the same."""
+    return any((
+        send_macos_notification(title, message),
+        send_linux_notification(title, message),
+        send_windows_notification(title, message),
+    ))
 
 
 def notify_if_enabled(category: str, title: str, message: str, settings: Settings) -> None:

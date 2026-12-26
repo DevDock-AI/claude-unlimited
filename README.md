@@ -1072,7 +1072,8 @@ Desktop notifications tell you what's happening without watching the dashboard:
 | **Update available** | A new version has been released, downloaded, or installed |
 
 Turn them on per category in **Settings → Notifications**, and use **Send test
-notification** there to confirm they reach you.
+notification** there to confirm they reach you. If the system's notification
+command is missing or fails, the dashboard says so.
 
 > **Not seeing any?** Check two things. First, **Settings → Notifications** — each
 > category has its own switch, and *Rotated* and *Quota reset* are **off by default**, so

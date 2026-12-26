@@ -3299,8 +3299,12 @@ async function loadSettings() {
 
 async function sendTestNotification() {
   try {
-    await api('/api/notifications/test', { method: 'POST', body: '{}' });
-    showToast('success', t('toast.test_notification_sent'), t('toast.test_notification_sub'));
+    const result = await api('/api/notifications/test', { method: 'POST', body: '{}' });
+    if (result.sent) {
+      showToast('success', t('toast.test_notification_sent'), t('toast.test_notification_sub'));
+    } else {
+      showToast('error', t('toast.test_notification_failed'), t('toast.test_notification_not_sent'));
+    }
   } catch (e) {
     showToast('error', t('toast.test_notification_failed'), e.message);
   }

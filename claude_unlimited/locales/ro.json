@@ -291,6 +291,7 @@
   "toast.activity_exported": "Jurnal de activitate exportat",
   "toast.autostart_failed": "Nu s-a putut schimba pornirea automată",
   "toast.test_notification_sent": "Notificare de test trimisă",
+  "toast.test_notification_not_sent": "Comanda de notificare a sistemului lipsește sau a eșuat. Pe Linux, verifică dacă notify-send este instalat.",
   "toast.test_notification_sub": "Verifică Centrul de notificări macOS dacă nu ai văzut-o",
   "toast.test_notification_failed": "Nu s-a putut trimite notificarea de test",
   "toast.regenerate_title": "Regenerezi tokenul substitut?",

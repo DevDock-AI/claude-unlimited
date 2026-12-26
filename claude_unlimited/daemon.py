@@ -1530,9 +1530,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # send(), not send_macos_notification — the latter is a no-op off
             # macOS, so the test button reported success while doing nothing on
             # Linux and Windows.
-            notifications.send(
+            sent = notifications.send(
                 "Claude Unlimited", "This is a test notification — if you can see this, notifications are working.")
-            self._send_json(200, {"sent": True})
+            self._send_json(200, {"sent": sent})
             return
 
         if path == "/api/export":
