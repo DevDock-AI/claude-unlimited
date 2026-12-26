@@ -4,11 +4,17 @@ These lock in which systemd commands get run; they do not exercise a real
 systemd user session. See linux_systemd.py's module docstring.
 """
 
+import os
+import shutil
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from claude_unlimited.daemon_installer import linux_systemd as backend
+
+_real_enable_linger, _real_disable_linger = backend._enable_linger, backend._disable_linger
 
 
 def _ok(stdout="", returncode=0):
@@ -20,6 +26,7 @@ def isolated_unit_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "UNIT_DIR", tmp_path / "systemd-user")
     monkeypatch.setattr(backend, "UNIT_PATH", tmp_path / "systemd-user" / backend.UNIT_NAME)
     monkeypatch.setattr(backend, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(backend, "LINGER_MARKER", tmp_path / "linger-enabled")
     # Never touch a real loginctl or systemd version during these tests.
     # The disable call once ran for real here and switched off lingering for
     # the account running the suite, stopping every user unit at the next
@@ -143,3 +150,45 @@ def test_the_suite_never_reaches_a_real_loginctl_on_uninstall(monkeypatch):
     monkeypatch.setattr(backend, "_run_systemctl", lambda *a: None)
     backend.uninstall()
     assert not any(argv and argv[0] == "loginctl" for argv in seen), seen
+
+
+@pytest.mark.parametrize("before", ["yes", "no"])
+def test_uninstall_leaves_lingering_as_install_found_it(monkeypatch, before):
+    lingering = [before]
+
+    def fake_loginctl(argv, **kw):
+        assert argv[0] == "loginctl"
+        if argv[1] == "show-user":
+            return _ok(stdout=f"Linger={lingering[0]}\n")
+        lingering[0] = "yes" if argv[1] == "enable-linger" else "no"
+        return _ok()
+
+    monkeypatch.setattr(backend, "_enable_linger", _real_enable_linger)
+    monkeypatch.setattr(backend, "_disable_linger", _real_disable_linger)
+    monkeypatch.setattr(backend, "_run_systemctl", lambda *a: _ok())
+    monkeypatch.setattr(backend.subprocess, "run", fake_loginctl)
+
+    backend.install(4317)
+    backend.install(4318)  # finds the lingering its first run switched on
+    assert lingering == ["yes"]
+    backend.uninstall()
+    assert lingering == [before]
+    assert not backend.LINGER_MARKER.exists()
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("switched_on_by_install", [True, False])
+def test_the_uninstall_script_leaves_lingering_as_install_found_it(tmp_path, switched_on_by_install):
+    (tmp_path / ".claude-unlimited").mkdir()
+    if switched_on_by_install:
+        (tmp_path / ".claude-unlimited" / "linger-enabled").write_text("")
+    script = Path(__file__).resolve().parents[1] / "uninstall.sh"
+    # An empty PATH and functions in place of every command the script runs.
+    out = subprocess.run(
+        [shutil.which("bash"), "-c",
+         "uname() { echo Linux; }; id() { echo someone; }; rm() { :; }; systemctl() { :; }\n"
+         "loginctl() { echo loginctl $*; }\n"
+         f". '{script}'"],
+        env={"HOME": str(tmp_path), "PATH": str(tmp_path / "none")},
+        capture_output=True, text=True, check=True).stdout
+    assert ("loginctl disable-linger someone" in out) is switched_on_by_install

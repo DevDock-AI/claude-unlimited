@@ -21,6 +21,8 @@ UNIT_NAME = "claude-unlimited.service"
 UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
 UNIT_PATH = UNIT_DIR / UNIT_NAME
 LOG_DIR = Path.home() / ".claude-unlimited" / "logs"
+# There when install was the one that switched lingering on. uninstall.sh reads it too.
+LINGER_MARKER = Path.home() / ".claude-unlimited" / "linger-enabled"
 
 
 class DaemonInstallerError(RuntimeError):
@@ -111,9 +113,14 @@ def _enable_linger() -> None:
         import getpass
 
         user = getpass.getuser()
+        shown = subprocess.run(["loginctl", "show-user", user, "--property=Linger"],
+                               capture_output=True, text=True)
+        if (shown.stdout or "").strip() == "Linger=yes":
+            return
         result = subprocess.run(["loginctl", "enable-linger", user],
                                 capture_output=True, text=True)
         if result.returncode == 0:
+            LINGER_MARKER.write_text("", encoding="utf-8")
             return
     except (OSError, subprocess.SubprocessError):
         pass
@@ -167,11 +174,16 @@ def install(port: int) -> None:
 
 
 def _disable_linger() -> None:
+    """Only when install switched it on: lingering belongs to the account, and
+    without it the user's other services stop at logout too."""
+    if not LINGER_MARKER.exists():
+        return
     try:
         import getpass
 
         subprocess.run(["loginctl", "disable-linger", getpass.getuser()],
                        capture_output=True, text=True)
+        LINGER_MARKER.unlink()
     except (OSError, subprocess.SubprocessError):
         pass
 
