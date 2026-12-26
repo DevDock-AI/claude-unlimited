@@ -1030,6 +1030,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     "days": usage_history.daily_totals(
                         ranged, days=min(usage_history.RANGE_TO_SPAN_DAYS.get(range_key, 30), 182)),
                     "history_begins": usage_history.history_begins_at(),
+                    # Requests missing from every figure above, because the
+                    # store did not take their rows.
+                    "unsaved": db.unsaved_rows(),
                 }
             self._send_json(200, _single_flight(self.path, compute))
             return
@@ -2482,6 +2485,7 @@ def _oauth_refresh_loop() -> None:
         except Exception:
             pass
         grok_cli.sweep_login_dirs(GROK_ACCOUNTS_DIR)   # a login a killed add-grok-account left behind
+        db.write_waiting()   # with no request coming in, nothing else would write them
 
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
@@ -2542,6 +2546,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.
+        db.write_waiting()   # the last chance for rows still in memory
         db.close_this_thread()
         try:
             PID_FILE.unlink(missing_ok=True)

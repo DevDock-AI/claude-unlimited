@@ -1286,7 +1286,7 @@ was skipped.
 |---|---|
 | Credentials | macOS Keychain / Linux Secret Service / Windows DPAPI — never plaintext on disk |
 | Account configuration | `~/.claude-unlimited/config.json` |
-| Usage history, activity log, project attribution | `~/.claude-unlimited/claude_unlimited.db` — one local SQLite file, kept in full (older `*.jsonl` logs are imported once on first start and renamed `*.imported`). Each usage row also says why its account was chosen, whether a subagent sent the request, and the Claude Code session id |
+| Usage history, activity log, project attribution | `~/.claude-unlimited/claude_unlimited.db` — one local SQLite file, kept in full (older `*.jsonl` logs are imported once on first start and renamed `*.imported`). Each usage row also says why its account was chosen, whether a subagent sent the request, and the Claude Code session id. When the file cannot be written (a full disk, for example), up to 20,000 usage rows wait in memory and are written once it can be; **Statistics** says how many wait and how many were dropped |
 | Logs | `~/.claude-unlimited/logs/` |
 | Isolated login directories | `~/.claude-unlimited/claude-accounts/<id>/` and `~/.claude-unlimited/codex-accounts/<id>/` — one per subscription account, where its browser login runs. A Grok login uses a throwaway directory under `grok-accounts/` that is deleted afterwards. The plaintext token file a login writes there is deleted once it is imported; the credentials live in the OS keystore |
 | Your Claude Code setup | `~/.claude` — untouched |

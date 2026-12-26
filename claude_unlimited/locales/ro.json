@@ -30,6 +30,8 @@
   "stats.unattributed": "Neatribuit",
   "stats.no_data": "Nimic înregistrat în această perioadă",
   "stats.history_begins": "Istoricul începe la",
+  "stats.rows_waiting": "Cereri care nu sunt încă în aceste cifre: {n}. Baza de date de utilizare nu a putut fi scrisă, așa că sunt păstrate în memorie până când va fi posibil.",
+  "stats.rows_dropped": "Cereri care lipsesc definitiv din aceste cifre, pentru că nu au putut fi salvate: {n} de la pornirea daemonului.",
   "nav.settings": "Setări",
   "topbar.add_profile": "Adaugă profil",
   "panel.profiles": "Profiluri",

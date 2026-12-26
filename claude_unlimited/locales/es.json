@@ -30,6 +30,8 @@
   "stats.unattributed": "Sin atribuir",
   "stats.no_data": "Nada registrado en este periodo",
   "stats.history_begins": "El historial empieza el",
+  "stats.rows_waiting": "Solicitudes que aún no están en estas cifras: {n}. No se pudo escribir en la base de datos de uso, así que se guardan en memoria hasta que se pueda.",
+  "stats.rows_dropped": "Solicitudes que faltan definitivamente en estas cifras porque no se pudieron guardar: {n} desde que se inició el daemon.",
   "nav.settings": "Ajustes",
   "topbar.add_profile": "Añadir perfil",
   "panel.profiles": "Perfiles",
