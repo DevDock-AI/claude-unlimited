@@ -253,6 +253,7 @@
   "profiles.menu_disable": "Deaktivieren",
   "profiles.menu_enable": "Aktivieren",
   "activity.export_log": "Protokoll exportieren",
+  "activity.load_older": "Ältere laden",
   "activity.clear_dates": "Löschen",
   "settings.notifications.test_label": "Testbenachrichtigung senden",
   "settings.notifications.test_sub": "Bestätigt, dass macOS-Benachrichtigungen funktionieren, und löst bei Bedarf die Berechtigungsabfrage aus",

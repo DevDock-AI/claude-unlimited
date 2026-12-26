@@ -253,6 +253,7 @@
   "profiles.menu_disable": "Dezactivează",
   "profiles.menu_enable": "Activează",
   "activity.export_log": "Exportă jurnalul",
+  "activity.load_older": "Încarcă evenimente mai vechi",
   "activity.clear_dates": "Golește",
   "settings.notifications.test_label": "Trimite o notificare de test",
   "settings.notifications.test_sub": "Confirmă că notificările macOS funcționează și declanșează cererea de permisiune dacă e nevoie",
