@@ -2246,7 +2246,9 @@ def _install_deferred_update_if_idle() -> None:
     outcome = updater.run_update_cycle(__version__, "auto_install")
     _record_update_outcome(outcome, settings)
     with _update_lock:
-        _update_state["install_deferred_until_idle"] = outcome.action == "downloaded"
+        # One try. Whatever failed waits for the next regular check: this runs
+        # every few minutes, and each try downloads the release again.
+        _update_state["install_deferred_until_idle"] = False
     if outcome.action != "installed":
         return
     _restart_for_update(_RUNNING_PORT)
