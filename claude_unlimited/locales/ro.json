@@ -299,6 +299,7 @@
   "toast.reset_title": "Elimini TOATE profilurile?",
   "toast.reset_body": "Șterge imediat fiecare credențial salvat din Keychain. Această acțiune nu poate fi anulată.",
   "toast.reset_done": "Toate profilurile eliminate",
+  "toast.action_failed": "Acțiunea nu a putut fi finalizată",
   "toast.profiles_removed_count": "profil(uri) eliminat(e)",
   "toast.test_connection_running": "Se testează conexiunea…",
   "toast.test_connection_ok": "Conexiunea funcționează",

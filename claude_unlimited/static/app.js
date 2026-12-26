@@ -2200,7 +2200,12 @@ async function submitConfirmModal() {
   }
   const cb = _confirmCallback;
   closeConfirmModal();
-  if (cb) await cb();
+  if (!cb) return;
+  try {
+    await cb();
+  } catch (e) {
+    showToast('error', t('toast.action_failed'), e.message);
+  }
 }
 
 // ---- Profile Detail modal ----

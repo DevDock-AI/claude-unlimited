@@ -80,6 +80,13 @@ def test_the_grok_cli_toggle_patches_the_setting_and_the_sections_need_a_grok_pr
     assert rendered["visible_without_grok"] == {"cli": "none"}
 
 
+def test_a_confirmed_action_that_fails_says_so(rendered):
+    assert set(rendered["refused"]) == {
+        "removeProfileFromDetail", "resetAllProfiles", "regeneratePlaceholderToken", "killProcess"}
+    for toasts in rendered["refused"].values():
+        assert toasts == [["error", "Couldn't complete that action", "offline"]]
+
+
 def test_every_grok_string_the_page_asks_for_exists_in_english():
     en = json.loads((PKG / "locales" / "en.json").read_text(encoding="utf-8"))
     page = (PKG / "static" / "app.js").read_text(encoding="utf-8") + (PKG / "static" / "index.html").read_text(encoding="utf-8")

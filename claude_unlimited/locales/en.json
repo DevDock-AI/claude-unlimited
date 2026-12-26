@@ -299,6 +299,7 @@
   "toast.reset_title": "Remove ALL profiles?",
   "toast.reset_body": "Deletes every stored credential from Keychain immediately. This cannot be undone.",
   "toast.reset_done": "All profiles removed",
+  "toast.action_failed": "Couldn't complete that action",
   "toast.profiles_removed_count": "profile(s) removed",
   "toast.test_connection_running": "Testing connection…",
   "toast.test_connection_ok": "Connection works",
