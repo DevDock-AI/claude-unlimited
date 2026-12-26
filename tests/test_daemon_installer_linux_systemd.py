@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from claude_unlimited import config
 from claude_unlimited.daemon_installer import linux_systemd as backend
 
 
@@ -41,6 +42,10 @@ def test_install_writes_unit_file_enables_and_restarts():
     # The crash-loop protection must be present, or a fast-failing daemon gets
     # permanently disabled by systemd's default start limit.
     assert "StartLimitIntervalSec=0" in contents
+    # A stop lets open answers finish: systemd has to wait longer than that.
+    assert f"TimeoutStopSec={config.STOP_TIMEOUT_SECONDS}\n" in contents
+    assert config.STOP_TIMEOUT_SECONDS > config.STOP_DRAIN_SECONDS
+    assert "KillMode=mixed\n" in contents
 
     calls = [c.args for c in mock_run.call_args_list]
     assert ("daemon-reload",) in calls
@@ -122,6 +127,18 @@ def test_status_not_running_when_inactive():
 def test_start_requires_installed():
     with pytest.raises(backend.DaemonInstallerError):
         backend.start()
+
+
+def test_a_restart_that_ends_its_own_systemctl_is_no_failure():
+    """Under a unit without KillMode=mixed, the daemon that restarts itself
+    sees its systemctl child end by SIGTERM while it finishes its answers."""
+    backend.UNIT_DIR.mkdir(parents=True)
+    backend.UNIT_PATH.write_text("[Unit]\n")
+    with patch.object(backend, "_run_systemctl", return_value=_ok(returncode=-15)):
+        backend.start()
+    with patch.object(backend, "_run_systemctl", return_value=_ok(returncode=1)):
+        with pytest.raises(backend.DaemonInstallerError):
+            backend.start()
 
 
 def test_stop_requires_installed():

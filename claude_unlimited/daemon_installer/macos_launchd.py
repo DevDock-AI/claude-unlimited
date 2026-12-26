@@ -12,12 +12,17 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+from ..config import STOP_TIMEOUT_SECONDS
 
 LABEL = "com.claude-unlimited.daemon"
 LAUNCH_AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 PLIST_PATH = LAUNCH_AGENTS_DIR / f"{LABEL}.plist"
 LOG_DIR = Path.home() / ".claude-unlimited" / "logs"
+# launchctl bootout's exit code while the job is still ending: "Operation now in progress"
+_STILL_ENDING = 36
 
 
 class DaemonInstallerError(RuntimeError):
@@ -46,6 +51,8 @@ def install(port: int) -> None:
         "RunAtLoad": True,
         "KeepAlive": True,
         "ProcessType": "Background",
+        # A stop lets open answers finish first; launchd's default is 20 s.
+        "ExitTimeOut": STOP_TIMEOUT_SECONDS,
         # Without this, stdout is block-buffered and daemon.out.log lags a
         # whole run — the log is only useful if it is written as it happens.
         "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
@@ -55,7 +62,12 @@ def install(port: int) -> None:
     with open(PLIST_PATH, "wb") as f:
         plistlib.dump(plist, f)
 
-    _run_launchctl("bootout", f"{_domain_target()}/{LABEL}")  # ignore failure: fine if it wasn't loaded
+    gone = _run_launchctl("bootout", f"{_domain_target()}/{LABEL}")  # ignore failure: fine if it wasn't loaded
+    # bootstrap refuses the label until the old daemon has ended.
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    while gone.returncode == _STILL_ENDING and time.monotonic() < deadline:
+        time.sleep(0.5)
+        gone = _run_launchctl("bootout", f"{_domain_target()}/{LABEL}")
     result = _run_launchctl("bootstrap", _domain_target(), str(PLIST_PATH))
     if result.returncode != 0:
         raise DaemonInstallerError(f"launchctl bootstrap failed: {(result.stderr or result.stdout).strip()}")
@@ -93,6 +105,10 @@ def status() -> dict:
 def start() -> None:
     if not is_installed():
         raise DaemonInstallerError("Not installed — run `claude-unlimited install` first.")
+    try:
+        stop()   # kickstart's -k kills, and by which signal is not documented
+    except DaemonInstallerError:
+        pass   # none is running
     result = _run_launchctl("kickstart", "-k", f"{_domain_target()}/{LABEL}")
     if result.returncode != 0:
         raise DaemonInstallerError(f"launchctl kickstart failed: {(result.stderr or result.stdout).strip()}")
@@ -101,6 +117,12 @@ def start() -> None:
 def stop() -> None:
     if not is_installed():
         raise DaemonInstallerError("Not installed — nothing to stop.")
+    pid = status()["pid"]
     result = _run_launchctl("kill", "SIGTERM", f"{_domain_target()}/{LABEL}")
     if result.returncode != 0:
         raise DaemonInstallerError(f"launchctl kill failed: {(result.stderr or result.stdout).strip()}")
+    # launchctl only sends the signal. Wait for the end, as `systemctl stop`
+    # does: the caller's next step would cut the answers still open.
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    while pid is not None and status()["pid"] == pid and time.monotonic() < deadline:
+        time.sleep(0.25)

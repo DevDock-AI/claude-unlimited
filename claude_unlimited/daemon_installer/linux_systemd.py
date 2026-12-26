@@ -14,8 +14,11 @@ and a crash-loop must not permanently disable the unit.
 from __future__ import annotations
 
 import shlex
+import signal
 import subprocess
 from pathlib import Path
+
+from ..config import STOP_TIMEOUT_SECONDS
 
 UNIT_NAME = "claude-unlimited.service"
 UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
@@ -91,6 +94,10 @@ def _unit_contents(port: int) -> str:
         f"ExecStart={exec_start}\n"
         "Restart=on-failure\n"
         "RestartSec=2\n"
+        # A stop lets open answers finish first. KillMode=mixed sends SIGTERM
+        # to the daemon alone, not to the helpers it is running for them.
+        f"TimeoutStopSec={STOP_TIMEOUT_SECONDS}\n"
+        "KillMode=mixed\n"
         f"{log_lines}"
         "\n"
         "[Install]\n"
@@ -221,7 +228,9 @@ def start() -> None:
     if not is_installed():
         raise DaemonInstallerError("Not installed — run `claude-unlimited install` first.")
     result = _run_systemctl("restart", UNIT_NAME)  # restart, not start: idempotent either way, matches launchd's kickstart -k
-    if result.returncode != 0:
+    # When the daemon restarts itself, a unit written without KillMode=mixed
+    # sends SIGTERM to this systemctl too. The restart is under way by then.
+    if result.returncode not in (0, -signal.SIGTERM):
         raise DaemonInstallerError(f"systemctl --user restart failed: {(result.stderr or result.stdout).strip()}")
 
 

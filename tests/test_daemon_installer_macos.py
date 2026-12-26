@@ -4,6 +4,7 @@ import subprocess
 import pytest
 
 import claude_unlimited.daemon_installer.macos_launchd as launchd
+from claude_unlimited import config
 
 # The launchd backend is macOS's. These assert its plist layout and launchctl
 # invocations, so on Windows they are not a failure, they are inapplicable —
@@ -54,6 +55,7 @@ def test_install_writes_plist_and_bootstraps(isolated_paths, monkeypatch):
     assert plist["Label"] == launchd.LABEL
     assert plist["ProgramArguments"][-2:] == ["--port", "4317"]
     assert plist["RunAtLoad"] is True
+    assert plist["ExitTimeOut"] == config.STOP_TIMEOUT_SECONDS   # a stop lets open answers finish
 
 
 def test_install_raises_on_bootstrap_failure(isolated_paths, monkeypatch):
@@ -134,6 +136,34 @@ def test_stop_kills_when_installed(isolated_paths, monkeypatch):
     launchd.install(port=4317)
     launchd.stop()
     assert any(c[0] == "kill" for c in fake.calls)
+
+
+def test_install_waits_until_the_old_daemon_has_ended(isolated_paths, monkeypatch):
+    calls, bootouts = [], [36, 36, 3]   # 36: still ending, 3: no such job
+
+    def launchctl(*args):
+        calls.append(args[0])
+        code = bootouts.pop(0) if args[0] == "bootout" else 5 if bootouts else 0
+        return subprocess.CompletedProcess(args, code, stdout="", stderr="Bootstrap failed: 5: Input/output error")
+    monkeypatch.setattr(launchd, "_run_launchctl", launchctl)
+    monkeypatch.setattr(launchd.time, "sleep", lambda s: None)
+    launchd.install(port=4317)
+    assert calls == ["bootout"] * 3 + ["bootstrap"]
+
+
+def test_start_asks_the_old_daemon_to_stop_and_waits(isolated_paths, monkeypatch):
+    monkeypatch.setattr(launchd, "_run_launchctl", FakeLaunchctl())
+    launchd.install(port=4317)
+    calls, pids = [], ["41", "41", "41", "52"]   # KeepAlive starts the next one by itself
+
+    def launchctl(*args):
+        calls.append(args[0])
+        out = f"\tpid = {pids.pop(0)}\n" if args[0] == "print" else ""
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+    monkeypatch.setattr(launchd, "_run_launchctl", launchctl)
+    monkeypatch.setattr(launchd.time, "sleep", lambda s: None)
+    launchd.start()
+    assert calls == ["print", "kill", "print", "print", "print", "kickstart"]
 
 
 def test_reinstall_with_different_port_updates_plist(isolated_paths, monkeypatch):

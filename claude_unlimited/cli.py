@@ -37,7 +37,7 @@ from . import i18n
 from . import updater
 from . import profiles as profile_repo
 from . import responses_backend
-from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool
+from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, STOP_TIMEOUT_SECONDS, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
 # The escalation ladder for stopping a process. SIGKILL is Unix-only — even
@@ -791,6 +791,25 @@ def _is_our_daemon(pid: int) -> bool:
     return "claude_unlimited" in result.stdout
 
 
+def _wait_until_gone(pid: int) -> None:
+    """A daemon told to stop frees the port at once and then lets its open
+    answers finish. Starting another beside it, or deleting its files, has to
+    wait until it has ended."""
+    start, told = time.time(), False
+    while (waited := time.time() - start) < STOP_TIMEOUT_SECONDS:
+        try:
+            state = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
+                                   capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return
+        if not state or state.startswith("Z"):   # Z: ended, its parent has not noticed
+            return
+        if waited >= 2 and not told:
+            told = True
+            print("Waiting for open answers to finish…")
+        time.sleep(0.25)
+
+
 def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
     """Stops a daemon that the service manager does not own.
 
@@ -820,6 +839,7 @@ def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
                     break
                 time.sleep(0.25)
             if not _probe_health(LOOPBACK_HOST, port, timeout=0.5):
+                _wait_until_gone(pid)
                 break
 
     # The pid file names one daemon — the last to write it. A second detached
@@ -844,6 +864,7 @@ def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
                         break
                     time.sleep(0.25)
                 if not _probe_health(LOOPBACK_HOST, port, timeout=0.5):
+                    _wait_until_gone(stray)
                     break
 
     if _probe_health(LOOPBACK_HOST, port, timeout=1.0):
