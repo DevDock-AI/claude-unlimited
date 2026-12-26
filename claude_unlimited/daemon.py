@@ -574,6 +574,8 @@ def _proxy_error_payload(result) -> tuple:
         # wording, so it is relayed RAW — invalid_request_error, no
         # [claude-unlimited] prefix.
         error_type = "invalid_request_error"
+    elif result.error == "invalid_request":
+        error_type = "invalid_request_error"
     else:
         # overloaded_error only when an upstream really said 503/529: Claude
         # Code reports any other as "Repeated 529 Overloaded errors", hiding

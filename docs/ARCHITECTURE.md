@@ -127,6 +127,8 @@ their own pointer, so they never move the account Claude Code is on.
 - It stays there — *sticky* — until it crosses its `switch_threshold` or hits a real quota
   limit.
 - A brief rate limit is a cooldown, never a state change away from eligible.
+- On an account whose requests are translated, a body that is not a JSON object is answered
+  with a 400. It says nothing about the account, so no Profile is cooled down for it.
 - A cooldown honours a real `Retry-After`; with none, it backs off exponentially, because
   retrying a rate-limited endpoint every minute never lets the window clear.
 - When a window resets, the Profile rejoins rotation automatically.

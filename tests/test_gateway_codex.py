@@ -280,6 +280,27 @@ def test_openai_bridge_connection_failure_rotates_to_next_profile(pool_env, monk
     assert result.profile_id == "a"
 
 
+@pytest.mark.parametrize("forced", [None, "c"])
+@pytest.mark.parametrize("body", [b'{"model": "claude-opus-5", "messages": [{"role": "us', b"[]"])
+def test_a_body_that_is_not_a_json_object_is_a_400_and_cools_no_profile(pool_env, monkeypatch, body, forced):
+    from claude_unlimited import daemon
+
+    monkeypatch.setattr(gateway_module, "secret_store", FakeSecretStore({"c": "tok-c", "d": "tok-d"}))
+    save_pool(Pool(profiles=[_codex_profile(), _codex_profile(id="d", name="D", priority=2)]))
+    monkeypatch.setattr(gateway_module.openai_bridge.http.client, "HTTPSConnection",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not reach OpenAI")))
+
+    gw = Gateway(transport=lambda req: (_ for _ in ()).throw(AssertionError("no transport expected")))
+    result = gw.handle("POST", "/v1/messages", {}, body, forced_profile_id=forced)
+
+    status, payload = daemon._proxy_error_payload(result)
+    assert (status, payload["error"]["type"]) == (400, "invalid_request_error")
+    assert "JSON" in payload["error"]["message"]
+    assert all(rt.state == gateway_module.ProfileState.ELIGIBLE and rt.cooldown_until is None
+               for rt in gw.runtime_snapshot().values())
+    assert gw.serving_now_ids() == set()
+
+
 def test_pinned_codex_profile_that_fails_returns_error_not_rotate(pool_env, monkeypatch):
     save_pool(Pool(profiles=[_codex_profile()]))
 

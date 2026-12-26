@@ -1951,6 +1951,15 @@ class Gateway:
             activity.record("error", f"{profile.name} — could not reach {provider}",
                              meta=f"network error, rotating to next eligible profile ({exc})")
             return None
+        except openai_bridge.InvalidRequestError as exc:
+            # The same bytes would fail on every account, so nothing is
+            # observed and no other Profile is tried.
+            with self._lock:
+                self._mark_profile_idle(profile.id)
+            activity.record("error", "Request refused: its body is not a JSON object",
+                            meta=f"no account cooled down, client={_client_label(headers)}")
+            return GatewayResult(status=400, headers={}, body_chunks=None, profile_id=None,
+                                  error="invalid_request", error_detail=f"[claude-unlimited] {exc}")
         except BaseException:
             # Same reasoning as the Anthropic path: an unexpected failure must
             # still surface, but not while leaking this Profile's in-flight
