@@ -161,6 +161,22 @@ def test_an_exhausted_account_is_absorbed_and_the_request_moves(env, monkeypatch
     assert gw.runtime_snapshot()["a"].state != ProfileState.ELIGIBLE
 
 
+def test_rotation_can_reach_the_fifth_profile(env, monkeypatch):
+    profile_ids = ("p1", "p2", "p3", "p4", "p5")
+    _pool(profiles=[
+        Profile(id=pid, name=pid, kind="codex", auth_mode="chatgpt_subscription",
+                priority=priority, automatic=True)
+        for priority, pid in enumerate(profile_ids, start=1)
+    ])
+    monkeypatch.setattr(gateway_module, "secret_store", FakeStore({pid: _cred(pid) for pid in profile_ids}))
+    spent = (429, {"x-codex-primary-used-percent": "100"}, b'{"error":{"type":"usage_limit_reached"}}')
+    sent = _upstream(monkeypatch, [spent] * 4 + [(200, OK_HEADERS, COMPLETED)])
+    result = Gateway().handle_codex_cli(*_request())
+    assert result.status == 200 and result.profile_id == profile_ids[-1]
+    assert _drain(result) == COMPLETED
+    assert [s["cred"].account_id for s in sent] == [f"acct-{pid}" for pid in profile_ids]
+
+
 def test_a_conversation_stays_on_its_account(env, monkeypatch):
     _pool()
     sent = _upstream(monkeypatch, [(200, OK_HEADERS, COMPLETED)])

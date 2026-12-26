@@ -245,6 +245,24 @@ def test_a_spent_account_rotates_before_the_first_byte_and_the_conversation_stay
     assert [s["headers"]["Authorization"][7:13] for s in sent] == ["real-b"]
 
 
+def test_rotation_can_reach_the_fifth_profile(env, monkeypatch):
+    profile_ids = ("p1", "p2", "p3", "p4", "p5")
+    _pool(profiles=[
+        Profile(id=pid, name=pid, kind="grok", auth_mode="grok_subscription",
+                priority=priority, automatic=True)
+        for priority, pid in enumerate(profile_ids, start=1)
+    ])
+    monkeypatch.setattr(gateway_module, "secret_store", FakeStore({
+        pid: encode(StoredOpenAICredential(access_token=f"test-{pid}", refresh_token=None, account_id=pid))
+        for pid in profile_ids
+    }))
+    sent = _upstream(monkeypatch, [(429, {}, USAGE_LIMIT)] * 4 + [(200, OK_HEADERS, COMPLETED)])
+    result = Gateway().handle_grok_cli(*_request())
+    assert result.status == 200 and result.profile_id == profile_ids[-1]
+    assert _drain(result) == COMPLETED
+    assert [s["cred"].account_id for s in sent] == list(profile_ids)
+
+
 def test_a_conversation_that_moves_account_drops_only_the_reasoning_it_cannot_carry(env, monkeypatch):
     _pool()
     sent = _upstream(monkeypatch, [(200, OK_HEADERS, COMPLETED)])
