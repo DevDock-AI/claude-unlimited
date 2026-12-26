@@ -201,6 +201,11 @@ async function setLanguage(code, { persist } = { persist: true }) {
     updateModeSelect._cuOptions = UPDATE_MODE_OPTIONS();
     updateModeSelect._cuRenderValue();
   }
+  const profileSortSelect = document.getElementById('profileSortSelect');
+  if (profileSortSelect && profileSortSelect._cuRenderValue) {
+    profileSortSelect._cuOptions = PROFILE_SORT_OPTIONS();
+    profileSortSelect._cuRenderValue();
+  }
   // Same treatment as updateModeSelect above — these are wired at module
   // load, before loadLocales() resolves, so their labels start out as raw
   // i18n keys until this runs.
@@ -4546,11 +4551,13 @@ document.querySelectorAll('#profileStatusFilters .filter-chip').forEach((chip) =
     loadProfilesTable();
   });
 });
-setupSelectInput(document.getElementById('profileSortSelect'), [
+const PROFILE_SORT_OPTIONS = () => [
   { value: 'priority', label: t('profiles.sort_priority') },
   { value: 'name', label: t('profiles.sort_name') },
   { value: 'usage', label: t('profiles.sort_usage') },
-], (value) => { _profileSort = value; loadProfilesTable(); });
+];
+setupSelectInput(document.getElementById('profileSortSelect'), PROFILE_SORT_OPTIONS(),
+  (value) => { _profileSort = value; loadProfilesTable(); });
 
 // Activity page: export + date range
 document.getElementById('activityExportBtn').addEventListener('click', exportActivityLog);
