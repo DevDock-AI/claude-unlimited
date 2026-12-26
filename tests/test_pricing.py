@@ -134,6 +134,51 @@ def test_unknown_model_returns_none_with_and_without_a_catalogue(vendored_catalo
     assert pricing.find_price("some-future-model-nobody-has-seen", catalogue=None) is None
 
 
+# ---- a catalogue row that cannot be right ----
+
+
+def _with_row(vendored_catalogue, model, **rates):
+    """The shipped snapshot with one Claude row changed or added."""
+    row = mc.ModelInfo(model, model, True, **{"input_cost": 3e-6, "output_cost": 15e-6, "rank": 0, **rates})
+    others = tuple(m for m in vendored_catalogue.anthropic if m.id != model)
+    return mc.Catalogue(anthropic=(row, *others), openai=vendored_catalogue.openai)
+
+
+@pytest.mark.parametrize("rates", [
+    {"input_cost": 0},
+    {"output_cost": -15e-6},
+    {"input_cost": 3.0},                  # USD per million where USD per token belongs
+    {"output_cost": 15e-9},               # a thousand times too low
+    {"cache_read_cost": 3e-6},            # a cache hit at ten times its price
+    {"cache_write_cost": float("nan")},
+    {"output_cost": float("inf")},
+    {"input_cost": 10 ** 400},            # json reads it; no float holds it
+])
+def test_a_broken_catalogue_rate_leaves_the_shipped_price_in_place(vendored_catalogue, rates):
+    cat = _with_row(vendored_catalogue, "claude-sonnet-4-6", **rates)
+    shipped = pricing.find_price("claude-sonnet-4-6", catalogue=None)
+    assert pricing.find_price("claude-sonnet-4-6", catalogue=cat) == shipped
+    assert pricing.find_price("gpt-5.6-sol", catalogue=cat) == \
+        pricing.find_price("gpt-5.6-sol", catalogue=vendored_catalogue)
+
+
+def test_a_real_price_change_in_the_catalogue_is_followed(vendored_catalogue):
+    cat = _with_row(vendored_catalogue, "claude-sonnet-4-6", input_cost=1e-6, output_cost=5e-6)
+    assert pricing.find_price("claude-sonnet-4-6", catalogue=cat).input_per_mtok == pytest.approx(1)
+
+
+@pytest.mark.parametrize("rates, priced", [
+    ({}, True),
+    ({"cache_read_cost": 0}, True),       # a provider may give cache hits away
+    ({"input_cost": 0, "output_cost": 0}, False),
+    ({"output_cost": 15.0}, False),
+    ({"cache_read_cost": -1e-7}, False),
+])
+def test_a_model_without_a_shipped_price_only_has_plain_limits(vendored_catalogue, rates, priced):
+    cat = _with_row(vendored_catalogue, "claude-example-1", **rates)
+    assert (pricing.find_price("claude-example-1", catalogue=cat) is not None) == priced
+
+
 # ---- OpenAI / Codex pricing ----
 #
 # Every Codex request was recorded uncosted because find_price scanned only

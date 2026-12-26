@@ -3,8 +3,9 @@ literal table below as fallback (docs/tickets/007, stage 2).
 
 Rates come first from model_catalogue.current(), which is itself a chain
 (live LiteLLM fetch -> disk cache -> vendored snapshot); a model the
-catalogue doesn't carry — retired families past their deprecation date, or
-any run where the catalogue never loaded — falls back to the MODEL_PRICES
+catalogue doesn't carry — retired families past their deprecation date, a
+row whose rates cannot be right, or any run where the catalogue never
+loaded — falls back to the MODEL_PRICES
 literals, which stay in the file exactly for that (a long-lived local
 history may still reference claude-3-opus). PRICING_SOURCE and
 PRICING_FETCHED record where the literal table came from and when. Prices
@@ -171,6 +172,17 @@ MODEL_PRICES: tuple[ModelPrice, ...] = (
 )
 
 
+# The catalogue is a file many people edit, and a slip in it (a price per
+# million tokens where one per token belongs, a zero, a minus sign) would go
+# straight into every cost estimate. For a model listed above, a catalogue row
+# is used while each rate is within a factor of 5 of the one here: room for a
+# real price change, none for a slip of units. Any other model only has to
+# stay inside the limits below, in USD per million tokens.
+CATALOGUE_PRICE_BAND = 5
+CATALOGUE_RATE_LIMITS = (0.01, 2_000)
+_LISTED = {p.prefix: p for p in MODEL_PRICES}
+
+
 # Announced changes to a MODEL_PRICES row: (effective from, the row then),
 # oldest first. Google states dates without a timezone; UTC is used.
 PRICE_CHANGES: tuple[tuple[datetime, ModelPrice], ...] = (
@@ -190,9 +202,26 @@ def _in_force(price: ModelPrice, at: datetime) -> ModelPrice:
     return price
 
 
+def _is_plausible(price: ModelPrice) -> bool:
+    """Whether a catalogue row's rates can be right. NaN fails every
+    comparison, so it is refused like any other bad number."""
+    def rates(p: ModelPrice) -> tuple:
+        return (p.input_per_mtok, p.output_per_mtok, p.cache_write_5m_per_mtok,
+                p.cache_write_1h_per_mtok, p.cache_read_per_mtok)
+
+    listed = _LISTED.get(price.prefix)
+    if listed is not None:
+        return all(known / CATALOGUE_PRICE_BAND <= rate <= known * CATALOGUE_PRICE_BAND
+                   for rate, known in zip(rates(price), rates(listed)))
+    low, high = CATALOGUE_RATE_LIMITS
+    return (min(price.input_per_mtok, price.output_per_mtok) >= low
+            and all(0 <= rate <= high for rate in rates(price)))
+
+
 def _price_from_model_info(info, cache_write_multipliers=None) -> Optional[ModelPrice]:
     """A ModelPrice from a catalogue ModelInfo, or None when LiteLLM didn't
-    state both base rates — never a guessed price. Cache rates use
+    state both base rates, or stated one that cannot be right (see
+    _is_plausible) — never a guessed price. Cache rates use
     LiteLLM's own fields when present and a multiple of the input rate
     otherwise; `cache_write_multipliers` is the (5m, 1h) pair to use, which
     differs by vendor — see ANTHROPIC_CACHE_WRITE_MULTIPLIERS and
@@ -208,14 +237,18 @@ def _price_from_model_info(info, cache_write_multipliers=None) -> Optional[Model
             return stated * 1_000_000
         return input_per_mtok * multiplier
 
-    return ModelPrice(
-        prefix=model_catalogue.base_id(info.id).lower(),
-        input_per_mtok=input_per_mtok,
-        cache_write_5m_per_mtok=per_mtok(info.cache_write_cost, write_5m),
-        cache_write_1h_per_mtok=per_mtok(info.cache_write_1h_cost, write_1h),
-        cache_read_per_mtok=per_mtok(info.cache_read_cost, CACHE_READ_INPUT_MULTIPLIER),
-        output_per_mtok=output_per_mtok,
-    )
+    try:
+        price = ModelPrice(
+            prefix=model_catalogue.base_id(info.id).lower(),
+            input_per_mtok=input_per_mtok,
+            cache_write_5m_per_mtok=per_mtok(info.cache_write_cost, write_5m),
+            cache_write_1h_per_mtok=per_mtok(info.cache_write_1h_cost, write_1h),
+            cache_read_per_mtok=per_mtok(info.cache_read_cost, CACHE_READ_INPUT_MULTIPLIER),
+            output_per_mtok=output_per_mtok,
+        )
+    except OverflowError:  # an integer no float can hold
+        return None
+    return price if _is_plausible(price) else None
 
 
 # Models priced by prompt length: prefix -> (threshold, multiplier). A
@@ -256,7 +289,7 @@ _USE_CURRENT_CATALOGUE = object()  # sentinel: default to model_catalogue.curren
 def find_price(model: Optional[str], catalogue=_USE_CURRENT_CATALOGUE,
                at: Optional[datetime] = None) -> Optional[ModelPrice]:
     """Longest-prefix match, catalogue first, MODEL_PRICES literals when
-    the catalogue is unavailable or doesn't carry the model at all.
+    the catalogue is unavailable or has no usable price for the model.
     `catalogue` exists for tests: pass a Catalogue to inject one, or None
     to force the literal fallback. `at` is when the request ran (default
     now), for a model whose announced price change has a date."""
