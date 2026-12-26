@@ -65,6 +65,35 @@ def test_install_raises_on_systemctl_failure_and_cleans_up_the_unit():
     assert not backend.UNIT_PATH.exists()
 
 
+@pytest.mark.parametrize("step", ["daemon-reload", "enable", "restart"])
+def test_failed_reinstall_restores_the_previous_unit(step):
+    # Without a user bus (`su`, cron) every systemctl call fails; that must not
+    # cost the user the unit that starts the daemon at the next login.
+    with patch.object(backend, "_run_systemctl", return_value=_ok()):
+        backend.install(4317)
+    previous_unit = backend.UNIT_PATH.read_bytes()
+    failed = False
+    recovery = []
+
+    def fail_once(*args):
+        nonlocal failed
+        if failed:
+            recovery.append((args, backend.is_installed() and backend.UNIT_PATH.read_bytes()))
+        elif args[0] == step:
+            failed = True
+            return _ok(returncode=1, stdout="boom")
+        return _ok()
+
+    with patch.object(backend, "_run_systemctl", side_effect=fail_once):
+        with pytest.raises(backend.DaemonInstallerError, match=rf"{step} failed: boom"):
+            backend.install(4318)
+
+    assert recovery == [
+        (("daemon-reload",), previous_unit),
+        (("restart", backend.UNIT_NAME), previous_unit),
+    ]
+
+
 def test_install_on_a_systemd_less_box_raises_cleanly_and_leaves_no_unit():
     # _run_systemctl turns a missing `systemctl` into DaemonInstallerError; the
     # very first call (is-system-running) must abort before any unit is written.

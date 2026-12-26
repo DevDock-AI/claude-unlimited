@@ -136,6 +136,7 @@ def install(port: int) -> None:
 
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    previous_unit = UNIT_PATH.read_bytes() if UNIT_PATH.exists() else None
     UNIT_PATH.write_text(_unit_contents(port), encoding="utf-8")
 
     try:
@@ -158,9 +159,15 @@ def install(port: int) -> None:
                 f"systemctl --user restart failed: {(restart_result.stderr or restart_result.stdout).strip()}")
     except DaemonInstallerError:
         # Leave the machine as we found it: a half-registered unit that then
-        # makes status()/doctor() misreport is worse than no unit.
-        UNIT_PATH.unlink(missing_ok=True)
+        # makes status()/doctor() misreport is worse than no unit, but a
+        # service that was installed before gets its old unit back.
+        if previous_unit is None:
+            UNIT_PATH.unlink(missing_ok=True)
+        else:
+            UNIT_PATH.write_bytes(previous_unit)
         _run_systemctl("daemon-reload")
+        if previous_unit is not None:
+            _run_systemctl("restart", UNIT_NAME)
         raise
 
     _enable_linger()
