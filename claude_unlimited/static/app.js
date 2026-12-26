@@ -958,7 +958,8 @@ function formatBytes(n) {
 
 function statsAxisLabel(iso, granularity) {
   if (!iso) return '';
-  const d = new Date(iso);
+  // Only hourly buckets carry a time; JS reads a bare date as UTC midnight (see chartBucketLabel).
+  const d = new Date(granularity === 'hour' ? iso : iso + 'T00:00:00');
   if (isNaN(d.getTime())) return String(iso);
   if (granularity === 'hour') return `${String(d.getHours()).padStart(2, '0')}:00`;
   if (granularity === 'month') return d.toLocaleDateString(undefined, { month: 'short' });
