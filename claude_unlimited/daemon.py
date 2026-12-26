@@ -442,9 +442,11 @@ def _merge_deleted_profiles(rows: list[dict], profiles) -> list[dict]:
             gone.append(row)
     if not gone:
         return kept
+    costs = [r["cost_usd"] for r in gone if r["cost_usd"] is not None]
     merged = {
         "key": "__deleted__",
-        "cost_usd": round(sum(r.get("cost_usd") or 0 for r in gone), 6),
+        "cost_usd": round(sum(costs), 6) if costs else None,
+        "uncosted_events": sum(r["uncosted_events"] for r in gone),
         "tokens": sum(r.get("tokens") or 0 for r in gone),
         "requests": sum(r.get("requests") or 0 for r in gone),
         "share": round(sum(r.get("share") or 0 for r in gone), 1),

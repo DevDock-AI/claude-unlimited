@@ -866,6 +866,7 @@ it deliberately stays true for 15 minutes after the last request so the dashboar
 - **Statistics** — cost and tokens over time, by model, project and account, over ranges
   from today to all time. Also shows which model each request asked for against the one
   that actually served it, an activity grid of calls per day, and what ECO has saved.
+  A model without a published price shows a dash, not $0.00, and its requests are counted.
 - **Activity** — every rotation, session, and config change, filterable and exportable.
 - **Settings** — updates, [models parity](#which-gpt-model-runs-your-claude-model),
   auto-start, process controls, notifications, export/import, language.

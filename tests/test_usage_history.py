@@ -391,6 +391,18 @@ def test_totals_of_nothing_has_no_cache_percentage():
     assert t["requests"] == 0 and t["cost_usd"] == 0 and t["cache_hit_percent"] is None
 
 
+def test_totals_distinguishes_unpriced_requests_from_a_known_zero():
+    unpriced = _ev(model="unpriced", cost_usd=None, merged_requests=3)
+    totals = usage_history.totals([unpriced])
+    assert totals["cost_usd"] is None
+    assert totals["uncosted_events"] == totals["requests"] == 3
+
+    totals = usage_history.totals([unpriced, _ev(model="priced", cost_usd=0.0)])
+    assert totals["cost_usd"] == 0.0
+    assert totals["uncosted_events"] == 3
+    assert totals["requests"] == 4
+
+
 def test_split_by_ranks_by_cost_and_adds_shares():
     events = [_ev(model="a", cost_usd=3.0), _ev(model="b", cost_usd=1.0), _ev(model="b", cost_usd=0.5)]
     rows = usage_history.split_by(events, "model")
@@ -404,6 +416,36 @@ def test_split_by_folds_the_tail_into_other():
     assert len(rows) == 4 and rows[-1]["other"] is True
     assert rows[-1]["requests"] == 6                      # every tail row is still counted
     assert round(sum(r["share"] for r in rows)) == 100
+
+
+def test_split_by_keeps_cost_rank_and_reports_unpriced_other():
+    priced = [_ev(model=f"m{i}", cost_usd=i + 1, input_tokens=10, output_tokens=10)
+              for i in range(6)]
+    unpriced = _ev(model="unpriced", cost_usd=None, input_tokens=1_000_000,
+                   output_tokens=0, merged_requests=3)
+    rows = usage_history.split_by([unpriced, *priced], "model")
+    assert [r["key"] for r in rows[:-1]] == [f"m{i}" for i in reversed(range(6))]
+    assert rows[-1]["other"] is True
+    assert rows[-1]["cost_usd"] is None
+    assert rows[-1]["uncosted_events"] == rows[-1]["requests"] == 3
+    assert rows[-1]["tokens"] == 1_000_000
+
+    zero = _ev(model="zero", cost_usd=0.0)
+    other = usage_history.split_by([unpriced, zero, *priced], "model")[-1]
+    assert other["cost_usd"] == 0.0
+    assert other["uncosted_events"] == 3
+    assert other["requests"] == 4
+
+
+@pytest.mark.parametrize("dimension", ["model", "project", "profile", "requested_model"])
+def test_split_by_counts_unpriced_requests_in_a_mixed_row(dimension):
+    events = [_ev(model="mixed", cost_usd=None, merged_requests=2),
+              _ev(model="mixed", cost_usd=0.5)]
+    [row] = usage_history.split_by(events, dimension)
+    assert row["cost_usd"] == 0.5
+    assert row["share"] == 100.0
+    assert row["uncosted_events"] == 2
+    assert row["requests"] == 3
 
 
 def test_split_by_requested_model_falls_back_to_what_served_it():

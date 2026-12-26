@@ -831,6 +831,12 @@ function statsMoney(n) {
   return n < 1 && n > 0 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
 }
 
+/// A row's cost, and how many of its requests are missing from it.
+function statsRankValue(r, detail = `${r.share}%`) {
+  const value = r.cost_usd === null ? statsMoney(null) : `${statsMoney(r.cost_usd)} · ${detail}`;
+  return r.uncosted_events ? `${value} · ${t('stats.unpriced')}: ${r.uncosted_events}` : value;
+}
+
 function renderStatsRank(rows, { valueOf, metaOf }) {
   if (!rows || !rows.length) return `<div class="stats-empty">${esc(t('stats.no_data'))}</div>`;
   const max = Math.max(...rows.map((r) => r.cost_usd || 0), 0.0001);
@@ -1132,24 +1138,24 @@ async function loadStats(opts = {}) {
     <div class="stats-cols" style="margin-top:10px">
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_model'))}</div>
-        ${renderStatsRank(data.by_model, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_model, { valueOf: (r) => statsRankValue(r),
                                            metaOf: (r) => `${formatTokenCount(r.tokens)} · ${r.requests}` })}
       </div>
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_project'))}</div>
-        ${renderStatsRank(data.by_project, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_project, { valueOf: (r) => statsRankValue(r),
                                              metaOf: (r) => `${r.requests} ${t('stats.requests_word')}` })}
       </div>
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_account'))}</div>
-        ${renderStatsRank(data.by_profile, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_profile, { valueOf: (r) => statsRankValue(r),
                                              metaOf: (r) => r.kind || '' })}
       </div>
     </div>
 
     <div class="panel" style="margin-top:10px">
       <div class="panel-title">${esc(t('stats.asked_for'))}</div>
-      ${renderStatsRank(data.by_requested_model, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.requests}` })}
+      ${renderStatsRank(data.by_requested_model, { valueOf: (r) => statsRankValue(r, r.requests) })}
     </div>
 
     <div class="stats-cols stats-trio">

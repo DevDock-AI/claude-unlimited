@@ -164,5 +164,19 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   await run(`refreshCodexCreditsVisibility()`);
   out.visible_without_grok = { cli: els.grokCliSection.style.display };
 
+  const unknown = { key: 'unpriced', cost_usd: null, share: 0, requests: 2, tokens: 200, uncosted_events: 2 };
+  const zero = { key: 'zero', cost_usd: 0, share: 0, requests: 1, tokens: 100, uncosted_events: 0 };
+  const mixed = { key: 'mixed', cost_usd: 1, share: 100, requests: 3, tokens: 300, uncosted_events: 2 };
+  const statsUrl = '/api/usage/stats?range=1m';
+  responses[statsUrl] = {
+    totals: mixed, by_model: [mixed, zero, unknown], by_project: [unknown],
+    by_profile: [unknown], by_requested_model: [unknown],
+  };
+  await run('loadStats()');
+  out.stats_mixed = text(run('_lastLiveHtml.statsBody'));
+  responses[statsUrl] = { totals: unknown, by_model: [unknown] };
+  await run('delete _lastLiveHtml.statsBody; loadStats()');
+  out.stats_unpriced = text(run('_lastLiveHtml.statsBody'));
+
   console.log(JSON.stringify(out, null, 2));
 })().catch((e) => { console.error(e); process.exit(1); });
