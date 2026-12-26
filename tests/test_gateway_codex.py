@@ -138,6 +138,19 @@ def test_count_tokens_path_never_calls_openai_bridge(pool_env, monkeypatch):
     assert b"input_tokens" in body
 
 
+def test_count_tokens_counts_the_tools_too(pool_env):
+    save_pool(Pool(profiles=[_codex_profile()]))
+    gw = Gateway(transport=lambda req: (_ for _ in ()).throw(AssertionError("no transport expected")))
+    tools = [{"name": "Read", "description": "Reads a file. " * 100, "input_schema": {"type": "object"}}]
+
+    def count(**fields):
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}], **fields}).encode()
+        return json.loads(b"".join(gw.handle("POST", "/v1/messages/count_tokens", {}, body).body_chunks))["input_tokens"]
+
+    assert count(tools=[]) == count()
+    assert count(tools=tools) - count() == pytest.approx(len(json.dumps(tools)) / 4, abs=1)
+
+
 def test_unsupported_path_returns_404_not_a_mistranslated_bridge_call(pool_env, monkeypatch):
     save_pool(Pool(profiles=[_codex_profile()]))
 
