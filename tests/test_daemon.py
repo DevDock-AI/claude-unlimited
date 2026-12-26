@@ -1,4 +1,5 @@
 import json
+import threading
 import urllib.request
 
 import pytest
@@ -16,6 +17,27 @@ def test_accepts_loopback_host_and_binds_it():
     try:
         assert server.server_address[0] == "127.0.0.1"
     finally:
+        server.server_close()
+
+
+def test_health_says_degraded_while_the_config_cannot_be_read(monkeypatch, tmp_path):
+    monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
+    monkeypatch.setattr("claude_unlimited.config.CONFIG_FILE", tmp_path / "config.json")
+    server = make_server(host="127.0.0.1", port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def health():
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/health", timeout=30) as resp:
+            return resp.status, json.loads(resp.read())
+    try:
+        well = health()
+        assert well[0] == 200 and "degraded" not in well[1]
+        (tmp_path / "config.json").write_text("{")
+        assert health() == (200, {**well[1], "degraded": "config_unreadable"})
+        (tmp_path / "config.json").unlink()
+        assert health() == well
+    finally:
+        server.shutdown()
         server.server_close()
 
 

@@ -692,7 +692,14 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
 
         if path == "/health":
-            self._send_json(200, {"status": "ok", "version": __version__})
+            health = {"status": "ok", "version": __version__}
+            # The process is alive, so status and the 200 stay: service managers and
+            # `restart` go by them. No detail: this endpoint needs no login.
+            try:
+                load_pool()
+            except Exception:
+                health["degraded"] = "config_unreadable"
+            self._send_json(200, health)
             return
 
         if (path.rstrip("/") or "/") in _VIEW_ROUTES:

@@ -513,7 +513,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
 
     # --- 4. Sanity-check the install -----------------------------------------
     Say ""
-    Invoke-CU doctor
+    Invoke-CU doctor --port $Port
 
     # --- 5. Register the background service ----------------------------------
     Say ""
