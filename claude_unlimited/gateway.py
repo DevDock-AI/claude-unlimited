@@ -1327,6 +1327,31 @@ class Gateway:
                     notifications.notify_if_enabled("quota_reset", "Claude Unlimited",
                                                       f"{name} is available again.", pool.settings)
 
+            if (is_turn and not waited and decision.profile_id is None and forced_profile_id is None
+                    and (branch is not None or self._manual_profile_id is None)):
+                # Refusing a turn over a cooldown of a few seconds costs
+                # the user the turn, or part of the conversation when the
+                # accounts that are free cannot hold it and the client is
+                # asked to compact (below). Once per request, and not counted
+                # as an attempt. Side calls (token counting, the model list)
+                # are answered at once as before, and so is a "Take over"
+                # that is too small: no other account may replace it.
+                # The one manual-only Profile this turn could still get: the
+                # current one, or with per-branch routing only the one
+                # forced for subagents.
+                manual_ok = snapshot.current_profile_id
+                if branch is not None:
+                    subagent_profile = self._forced_subagent_profile(pool) if is_subagent else None
+                    manual_ok = subagent_profile.id if subagent_profile is not None else None
+                back_at = _first_cooldown_end(snapshot, now, fit, attempted, manual_ok)
+                wait = (back_at - datetime.now(timezone.utc)).total_seconds() if back_at is not None else None
+                if wait is not None and wait <= COOLDOWN_WAIT_SECONDS:
+                    waited = True
+                    attempts_left += 1
+                    time.sleep(max(wait, 0.0) + random.uniform(0.05, COOLDOWN_WAIT_SPREAD_SECONDS))
+                    now = datetime.now(timezone.utc)
+                    continue
+
             if decision.reason == "no_profile_fits_request" and guard is not None:
                 # Capacity exists; no account that may take this request can
                 # HOLD it. Not a 503 (Claude Code would hold for ten minutes
@@ -1349,26 +1374,6 @@ class Gateway:
                                              error_detail="Pinned provider requires funding (HTTP 402).")
                     return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                                           error=decision.reason)
-                if is_turn and not waited and decision.profile_id is None:
-                    # Refusing a turn over a cooldown of a few seconds costs
-                    # the user the turn. Once per request, and not counted as
-                    # an attempt. Side calls (token counting, the model list)
-                    # are answered at once as before.
-                    # The one manual-only Profile this turn could still get: the
-                    # current one, or with per-branch routing only the one
-                    # forced for subagents.
-                    manual_ok = snapshot.current_profile_id
-                    if branch is not None:
-                        subagent_profile = self._forced_subagent_profile(pool) if is_subagent else None
-                        manual_ok = subagent_profile.id if subagent_profile is not None else None
-                    back_at = _first_cooldown_end(snapshot, now, fit, attempted, manual_ok)
-                    wait = (back_at - datetime.now(timezone.utc)).total_seconds() if back_at is not None else None
-                    if wait is not None and wait <= COOLDOWN_WAIT_SECONDS:
-                        waited = True
-                        attempts_left += 1
-                        time.sleep(max(wait, 0.0) + random.uniform(0.05, COOLDOWN_WAIT_SPREAD_SECONDS))
-                        now = datetime.now(timezone.utc)
-                        continue
                 budget_blocked = [rt for rt in snapshot.profiles
                                   if rt.budget_unavailable and rt.state == ProfileState.COOLDOWN
                                   and (rt.automatic or rt.profile_id == snapshot.current_profile_id)

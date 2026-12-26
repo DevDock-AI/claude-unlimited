@@ -993,6 +993,54 @@ def test_a_cooling_claude_account_is_waited_for_only_when_codex_cannot_serve(poo
     assert result.status == 200 and result.profile_id == served_by
 
 
+@pytest.mark.parametrize("taken_over, status, served_by, waits", [(False, 200, "a", 1), (True, 400, None, 0)],
+                         ids=["rotation", "take-over"])
+def test_a_conversation_too_large_for_codex_waits_for_the_cooling_claude_account(pool_env, monkeypatch, taken_over,
+                                                                                  status, served_by, waits):
+    """Codex is free but cannot hold it, the Claude account is back in a
+    moment: waiting beats telling the client to compact. A "Take over" of
+    Codex is never replaced, so there the client is told at once."""
+    from claude_unlimited.observation import ShortRateLimit
+
+    pauses, sleep = [], gateway_module.time.sleep
+    monkeypatch.setattr(gateway_module, "COOLDOWN_WAIT_SPREAD_SECONDS", 0.05)
+    monkeypatch.setattr(gateway_module.time, "sleep", lambda s: (pauses.append(s), sleep(s)))
+    save_pool(Pool(profiles=[_oauth(priority=1), _codex_profile(priority=2)]))
+    served = _codex_recorder(monkeypatch)
+    gw = Gateway(transport=_anthropic_ok)
+    gw.runtime_snapshot()
+    if taken_over:
+        gw.force_active("c")
+    body = _big_body()
+    with gw._lock:
+        gw._observe("a", ShortRateLimit(retry_after_seconds=2.0), _dt.now(_tz.utc))
+    result = _drain(gw.handle("POST", "/v1/messages", {}, body))
+    assert result.status == status and result.profile_id == served_by
+    assert len(pauses) == waits and served == []
+
+
+@pytest.mark.parametrize("runtime, body, status", [
+    ({"last_usage_percent": 99.0}, _small_body(), 503),
+    ({"budget_unavailable": True}, _small_body(), 402),
+    ({}, _big_body(), 503),
+], ids=["out-of-capacity", "waiting-on-funding", "too-small-for-the-conversation"])
+def test_a_cooling_account_that_could_not_take_the_turn_is_not_waited_for(pool_env, monkeypatch, runtime, body, status):
+    from datetime import timedelta
+
+    pauses = []
+    monkeypatch.setattr(gateway_module.time, "sleep", pauses.append)
+    save_pool(Pool(profiles=[_codex_profile()]))
+    gw = Gateway(transport=_anthropic_ok)
+    gw.runtime_snapshot()
+    with gw._lock:
+        rt = gw._runtime["c"]
+        rt.state, rt.cooldown_until = ProfileState.COOLDOWN, _dt.now(_tz.utc) + timedelta(seconds=10)
+        for name, value in runtime.items():
+            setattr(rt, name, value)
+    result = gw.handle("POST", "/v1/messages", {}, body)
+    assert result.status == status and pauses == []
+
+
 def test_bodies_under_the_byte_floor_are_never_parsed_for_the_guard(pool_env, monkeypatch):
     """Stage 1 is free: with no branch mode on, a normal turn must not cost a
     JSON parse of the whole conversation."""
