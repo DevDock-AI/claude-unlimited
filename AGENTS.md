@@ -144,7 +144,7 @@ injected, so the suite runs offline and cannot spend someone's quota.
 - Do not point the updater at a different repository; the source is hardcoded
   on purpose.
 - Do not add background polling of a provider's API. Beyond the requests a
-  user's own session makes, the daemon sends exactly four kinds of request on
+  user's own session makes, the daemon sends exactly five kinds of request on
   its own, and no others: a daily update check against GitHub's public API; an
   OAuth **token refresh** when a stored token is near expiry (heavily
   throttled per account, and only ever the token endpoint — it keeps an idle
@@ -158,5 +158,10 @@ injected, so the suite runs offline and cannot spend someone's quota.
   is still unknown, at most once per 24 hours per account (the attempt time is
   stored, so a failure waits too), only while the user is active, never for
   disabled or auth-invalid accounts, and never for Codex, Grok or API-key
-  accounts. It fills in the Pro/Max/Ultra badge and nothing else. Nothing else
-  polls a provider, and API-key accounts (Gemini included) are never polled.
+  accounts. It fills in the Pro/Max/Ultra badge and nothing else. The fifth
+  exists only when the user sets it up: a health check of the server behind an
+  API profile (`health_url`, empty by default), a plain GET every 30 seconds
+  while the user is active, on the same host as the profile's `base_url`, with
+  no credential, no redirect followed and a 5-second limit, its response body
+  neither stored nor shown (`upstream.check_health`). Nothing else polls a
+  provider, and an API key (Gemini included) is never used for polling.

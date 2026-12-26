@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from . import gpt_windows
+from . import gpt_windows, net_scope
 
 APP_DIR = Path.home() / ".claude-unlimited"
 CONFIG_FILE = APP_DIR / "config.json"
@@ -101,6 +101,11 @@ class Profile:
     # reserves prompt + max_tokens per request needs it, and with
     # context_window set it is the reply reserve kept out of the input budget.
     max_output_tokens: Optional[int] = None
+    # api kind only, optional: a URL on base_url's own host that answers 2xx
+    # while the server is up. Read while the user is active, with no
+    # credential; two failed reads in a row cool the Profile down while
+    # another can serve (Gateway.record_health). None sends nothing.
+    health_url: Optional[str] = None
     # CONCURRENCY_KINDS only, optional: how many requests this Profile is sent
     # at once. One more waits for a slot to free (see Gateway._acquire_slot)
     # and is answered 503 if none does in time.
@@ -322,13 +327,23 @@ def _positive_int(value) -> Optional[int]:
     return None
 
 
+def _health_url(p: Profile) -> Optional[str]:
+    """The Profile's health_url if profiles.py would save it, else None (unset)."""
+    try:
+        net_scope.validate_health_url(p.health_url, p.base_url)
+    except (TypeError, AttributeError, ValueError):
+        return None
+    return p.health_url
+
+
 def normalize_server_limits(profiles: List[Profile]) -> List[Profile]:
-    """The server and request limits, holding only what profiles.py would have
-    saved. A hand-edited file or an import bundle can carry others: on a kind
-    that has no such limit, of the wrong type, a window that leaves no usable
-    input budget, or a subagent share that is not below the total. Every later
-    edit of that Profile would then be refused, and such a window would refuse
-    every turn, so each reads as unset instead."""
+    """The server and request limits and health_url, holding only what
+    profiles.py would have saved. A hand-edited file or an import bundle can
+    carry others: on a kind that has no such limit, of the wrong type, a window
+    that leaves no usable input budget, a subagent share that is not below the
+    total, or a health_url on another host than base_url. Every later edit of
+    that Profile would then be refused, and such a window would refuse every
+    turn, so each reads as unset instead."""
     normalized = []
     for p in profiles:
         window = cap = slots = subagent_slots = None
@@ -341,7 +356,8 @@ def normalize_server_limits(profiles: List[Profile]) -> List[Profile]:
             if subagent_slots and (not slots or subagent_slots >= slots):
                 subagent_slots = None
         normalized.append(replace(p, context_window=window, max_output_tokens=cap,
-                                  max_concurrency=slots, background_max_concurrency=subagent_slots))
+                                  max_concurrency=slots, background_max_concurrency=subagent_slots,
+                                  health_url=_health_url(p) if p.kind == "api" else None))
     return normalized
 
 
@@ -421,6 +437,7 @@ def _parse_pool(text: str) -> Pool:
             monthly_budget_cap=p.get("monthly_budget_cap"),
             context_window=p.get("context_window"),
             max_output_tokens=p.get("max_output_tokens"),
+            health_url=p.get("health_url"),
             max_concurrency=p.get("max_concurrency"),
             background_max_concurrency=p.get("background_max_concurrency"),
             token_threshold=p.get("token_threshold"),
