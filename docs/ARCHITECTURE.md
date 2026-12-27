@@ -135,6 +135,10 @@ their own pointer, so they never move the account Claude Code is on.
   request. Then it cools down as usual, so the client's retry goes there. A session pinned
   with `--profile` always keeps its account.
 - When a window resets, the Profile rejoins rotation automatically.
+- A turn that finds no Profile able to serve, while one is only cooling down and back within
+  20 seconds, waits for it once instead of getting a 503, or instead of being told to compact
+  because the accounts that are free cannot hold the conversation. Waiting turns resume a
+  random moment apart, up to 2 seconds after the cooldown ends.
 - An account whose credential was rejected shows "needs re-auth" and tries its own refresh
   token to recover, rather than waiting for a manual re-login.
 
