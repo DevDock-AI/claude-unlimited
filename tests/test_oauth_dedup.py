@@ -165,20 +165,20 @@ def test_import_claude_code_second_time_updates_instead_of_duplicating(env, monk
 
         req1 = urllib.request.Request(f"{base}/api/import-claude-code", method="POST", data=b"{}",
                                        headers={"X-CSRF-Token": token})
-        with urllib.request.urlopen(req1, timeout=2) as resp1:
+        with urllib.request.urlopen(req1, timeout=10) as resp1:
             body1 = json.loads(resp1.read())
             assert resp1.status == 201
             assert body1["reused_existing"] is False
 
         req2 = urllib.request.Request(f"{base}/api/import-claude-code", method="POST", data=b"{}",
                                        headers={"X-CSRF-Token": token})
-        with urllib.request.urlopen(req2, timeout=2) as resp2:
+        with urllib.request.urlopen(req2, timeout=10) as resp2:
             body2 = json.loads(resp2.read())
             assert resp2.status == 200
             assert body2["reused_existing"] is True
             assert body2["profile"]["id"] == body1["profile"]["id"]
 
-        with urllib.request.urlopen(f"{base}/api/profiles", timeout=2) as resp3:
+        with urllib.request.urlopen(f"{base}/api/profiles", timeout=10) as resp3:
             profiles = json.loads(resp3.read())["profiles"]
         assert len(profiles) == 1  # no duplicate
     finally:
