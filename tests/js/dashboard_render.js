@@ -117,6 +117,8 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   };
 
   // Every action behind the confirm dialog, refused: the stub answers 404 to all of them.
+  delete responses['/api/profiles/c1'];   // an earlier step may have answered for it
+  run(`openProfileDetailModal('c1')`);
   const showToast = sandbox.showToast;
   out.refused = {};
   for (const action of ['removeProfileFromDetail', 'resetAllProfiles', 'regeneratePlaceholderToken', 'killProcess']) {
