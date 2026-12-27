@@ -50,6 +50,7 @@ from . import codex_cli
 from . import connection_test
 from . import context_window
 from . import daemon_installer
+from . import eco_forms
 from . import export_import
 from . import grok_cli
 from . import grok_models
@@ -2488,6 +2489,11 @@ def _oauth_refresh_loop() -> None:
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     server = make_server(host, port)
+    # Before the first request, and before anybody can change ECO's mode.
+    try:
+        eco_forms.begin(load_pool().settings.eco_tier)
+    except Exception:
+        pass  # an unreadable config: the first request that is shortened does it
     # Offline load (cache, else vendored snapshot) — synchronous but reads
     # one small local file, so startup never waits on the network. No fetch
     # happens here at all: refreshing is driven by `code` session launches
