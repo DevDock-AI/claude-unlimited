@@ -2842,6 +2842,9 @@ class Gateway:
             except _json.JSONDecodeError:
                 parsed = {}
             text_len = len(_json.dumps(parsed.get("messages", []))) + len(str(parsed.get("system", "")))
+            tools = parsed.get("tools")
+            if tools:
+                text_len += len(_json.dumps(tools))
             estimate = max(1, text_len // 4)
             payload = _json.dumps({"input_tokens": estimate}).encode("utf-8")
             return GatewayResult(status=200, headers={"content-type": "application/json"},
