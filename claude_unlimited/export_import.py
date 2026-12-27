@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from . import activity as activity_module
 from . import oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .profiles import _same_chatgpt_user, update_credential_raw, validate_auth_mode
-from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, save_pool
+from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, normalize_server_limits, save_pool
 
 BUNDLE_VERSION = 1
 PBKDF2_ITERATIONS = 600_000  # OWASP 2023 recommendation floor for PBKDF2-HMAC-SHA256
@@ -81,6 +81,9 @@ class ExportedProfile:
     leave_on_fable_limit: bool = False
     # Expiry of a `claude setup-token` token (epoch ms); None otherwise.
     token_expires_at: Optional[int] = None
+    # The model server's limits (api kind). Defaulted so older bundles import.
+    context_window: Optional[int] = None
+    max_output_tokens: Optional[int] = None
 
 
 def build_export_bundle(
@@ -118,6 +121,7 @@ def build_export_bundle(
                 forced_for_subagents=p.forced_for_subagents,
                 leave_on_fable_limit=p.leave_on_fable_limit,
                 token_expires_at=p.token_expires_at,
+                context_window=p.context_window, max_output_tokens=p.max_output_tokens,
             )))
         payload["profiles"] = exported
 
@@ -273,6 +277,7 @@ def apply_import(
                         forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                         leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                        context_window=item.get("context_window"), max_output_tokens=item.get("max_output_tokens"),
                         account_uuid=item.get("account_uuid") or existing.account_uuid,
                     )
                     pool.profiles = [updated if p.id == existing.id else p for p in pool.profiles]
@@ -294,14 +299,16 @@ def apply_import(
                     forced_for_subagents=bool(item.get("forced_for_subagents", False)),
                     leave_on_fable_limit=item.get("leave_on_fable_limit") is True,
                         token_expires_at=item.get("token_expires_at") if isinstance(item.get("token_expires_at"), int) else None,
+                    context_window=item.get("context_window"), max_output_tokens=item.get("max_output_tokens"),
                 )
                 _save_credential(new_profile.id, item)
                 pool.profiles.append(new_profile)
                 result["profiles_added"] += 1
             # A bundle can bring a forced-subagent Profile into a pool that
             # already has one; the holder already routing (earlier in the
-            # list) keeps it, rather than save_pool() rejecting the import.
-            pool.profiles = normalize_forced_subagents(pool.profiles)
+            # list) keeps it, rather than save_pool() rejecting the import. It
+            # can also bring server limits no save would take; those are unset.
+            pool.profiles = normalize_server_limits(normalize_forced_subagents(pool.profiles))
             save_pool(pool)
 
     if import_settings and parsed.settings:
