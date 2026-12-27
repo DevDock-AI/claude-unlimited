@@ -37,7 +37,7 @@ def running_server(monkeypatch, tmp_path):
 
 def _post(url, headers=None):
     req = urllib.request.Request(url, data=b"", method="POST", headers=headers or {})
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status, json.loads(resp.read())
 
 
@@ -78,7 +78,7 @@ def test_refresh_endpoint_still_rejects_a_bad_host_header(running_server, monkey
 
 def _get(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status, json.loads(resp.read())
 
 

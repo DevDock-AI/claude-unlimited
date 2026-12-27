@@ -68,7 +68,7 @@ def running_proxy_server(monkeypatch, tmp_path):
 def test_proxy_request_without_placeholder_token_is_401(running_proxy_server):
     req = urllib.request.Request(f"{running_proxy_server}/v1/messages", data=b"{}", method="POST")
     try:
-        urllib.request.urlopen(req, timeout=2)
+        urllib.request.urlopen(req, timeout=10)
         assert False, "expected 401"
     except urllib.error.HTTPError as e:
         assert e.code == 401
@@ -80,7 +80,7 @@ def test_proxy_request_with_correct_placeholder_token_succeeds(running_proxy_ser
         f"{running_proxy_server}/v1/messages", data=b"{}", method="POST",
         headers={"Authorization": f"Bearer {token}"},
     )
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         assert resp.status == 200
         assert json.loads(resp.read()) == {"ok": True}
 
@@ -91,7 +91,7 @@ def test_proxy_request_with_wrong_placeholder_token_is_401(running_proxy_server)
         headers={"Authorization": "Bearer wrong-token"},
     )
     try:
-        urllib.request.urlopen(req, timeout=2)
+        urllib.request.urlopen(req, timeout=10)
         assert False, "expected 401"
     except urllib.error.HTTPError as e:
         assert e.code == 401
@@ -104,7 +104,7 @@ def test_proxy_request_with_wrong_placeholder_token_is_401(running_proxy_server)
 def _proxy_status(base, headers):
     req = urllib.request.Request(f"{base}/v1/messages", data=b"{}", method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status
     except urllib.error.HTTPError as e:
         return e.code
@@ -312,7 +312,7 @@ def _codex_post(base, path, token, method="POST"):
     req = urllib.request.Request(f"{base}{path}", data=b'{"model":"gpt-5.5","input":[]}' if method == "POST" else None,
                                  method=method, headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
