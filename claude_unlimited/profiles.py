@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, gemini_models, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
+from . import activity, connectors, gemini_models, gpt_windows, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONFIG_LOCK, Profile, load_pool, save_pool
@@ -79,6 +79,25 @@ def _validate_effort_for_kind(kind: str, effort: Optional[str]) -> None:
         raise ValidationError(f"The reasoning effort of a Grok profile must be one of {list(grok_models.EFFORTS)}.")
     if kind == "gemini" and effort is not None and effort not in gemini_models.EFFORTS:
         raise ValidationError(f"The reasoning effort of a Gemini profile must be one of {list(gemini_models.EFFORTS)}.")
+
+
+def _validate_server_limits(profile: Profile) -> None:
+    """context_window and max_output_tokens describe the model server behind
+    an api Profile's base_url, and a window has to leave the guard a usable
+    input budget once the reply reserve is taken out, or every turn would
+    be refused."""
+    window, cap = profile.context_window, profile.max_output_tokens
+    if profile.kind != "api" and (window is not None or cap is not None):
+        raise ValidationError("context_window and max_output_tokens apply to API profiles only.")
+    if window is None:
+        return
+    info = gpt_windows.declared_window(None, window, cap)
+    if info.budget < gpt_windows.MIN_DECLARED_BUDGET:
+        reserve = cap or gpt_windows.OUTPUT_RESERVE
+        raise ValidationError(
+            f"A context window of {window} tokens leaves too little room for the prompt: {info.budget} "
+            f"tokens once {reserve} are kept for the reply, and at least {gpt_windows.MIN_DECLARED_BUDGET} "
+            "are needed. Lower max_output_tokens or raise context_window.")
 
 
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
@@ -149,6 +168,8 @@ def _validate_field_types(**changes) -> None:
     _num("switch_threshold", kind=(int, float), minimum=0, maximum=100)
     _num("token_threshold", kind=int, minimum=0, allow_none=True)
     _num("monthly_budget_cap", kind=(int, float), minimum=0, allow_none=True)
+    _num("context_window", kind=int, minimum=1, allow_none=True)
+    _num("max_output_tokens", kind=int, minimum=1, allow_none=True)
     _num("token_expires_at", kind=int, minimum=0, allow_none=True)
 
     for key in ("enabled", "automatic", "forced_for_subagents", "leave_on_fable_limit"):
@@ -255,6 +276,8 @@ def create_profile(
     default_model: Optional[str] = None,
     force_model: Optional[str] = None,
     monthly_budget_cap: Optional[float] = None,
+    context_window: Optional[int] = None,
+    max_output_tokens: Optional[int] = None,
     token_threshold: Optional[int] = None,
     tag_color: Optional[str] = None,
     account_uuid: Optional[str] = None,
@@ -278,7 +301,8 @@ def create_profile(
     # legitimate here and means "compute the next free slot" just below.
     _validate_field_types(
         switch_threshold=switch_threshold, token_threshold=token_threshold,
-        monthly_budget_cap=monthly_budget_cap, automatic=automatic,
+        monthly_budget_cap=monthly_budget_cap, context_window=context_window,
+        max_output_tokens=max_output_tokens, automatic=automatic,
         default_model=default_model, force_model=force_model, tag_color=tag_color, plan=plan,
         codex_model=codex_model, codex_reasoning_effort=codex_reasoning_effort,
         claude_config_dir=claude_config_dir, codex_home=codex_home,
@@ -314,6 +338,8 @@ def create_profile(
         default_model=default_model,
         force_model=force_model,
         monthly_budget_cap=monthly_budget_cap,
+        context_window=context_window,
+        max_output_tokens=max_output_tokens,
         token_threshold=token_threshold,
         tag_color=tag_color,
         account_uuid=account_uuid,
@@ -326,6 +352,7 @@ def create_profile(
         leave_on_fable_limit=leave_on_fable_limit,
         token_expires_at=token_expires_at if kind == "oauth" else None,
     )
+    _validate_server_limits(profile)
 
     if credential_already_encoded:
         # A codex-kind (chatgpt_subscription) credential, already encoded by
@@ -509,6 +536,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
     allowed = {
         "name", "priority", "switch_threshold", "enabled", "automatic",
         "default_model", "force_model", "monthly_budget_cap", "token_threshold", "tag_color", "base_url", "auth_mode", "plan",
+        "context_window", "max_output_tokens",
         "claude_config_dir", "codex_home", "codex_model", "codex_reasoning_effort",
         "forced_for_subagents", "leave_on_fable_limit", "token_expires_at",
     }
@@ -539,6 +567,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
         updated = replace(existing, **changes)
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
         _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
+        _validate_server_limits(updated)
         released: list[Profile] = []
         if updated.forced_for_subagents:
             others, released = _claim_forced_subagents(
