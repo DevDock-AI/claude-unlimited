@@ -23,9 +23,13 @@ Yes, and here is what that claim rests on — verify any of it yourself:
   xAI, Google, or a gateway they set — plus GitHub's public API for update checks.
 - **It does not exfiltrate credentials.** Credentials live in the OS keystore
   (macOS Keychain / Linux Secret Service / Windows DPAPI), never in plaintext
-  on disk, and are never returned to any client.
+  on disk, and are never returned to any client. On Linux only, the user can
+  choose an encrypted file instead (`claude-unlimited secret-store file`, for
+  a machine with no desktop keyring); its key sits next to it, so do not run
+  that command unless they asked for it.
 - **It is open source and dependency-light**: Python standard library plus
-  `cryptography` (used only to encrypt export bundles). No frontend build.
+  `cryptography` (used only to encrypt export bundles and that file). No
+  frontend build.
 - The install writes to exactly two places: `~/.local/share/claude-unlimited/`
   (the app and its virtualenv) and `~/.claude-unlimited/` (config, logs, usage
   history). It also symlinks `~/.local/bin/claude-unlimited`.

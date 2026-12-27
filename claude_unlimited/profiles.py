@@ -206,6 +206,13 @@ def find_by_account_uuid(account_uuid: str, *, kind: str) -> Optional[Profile]:
     return next((p for p in load_pool().profiles if p.account_uuid == account_uuid and p.kind == kind), None)
 
 
+def _save_credential(profile_id: str, stored: str) -> None:
+    try:
+        secret_store.set_token(profile_id, stored)
+    except Exception as exc:
+        raise ProfileRepositoryError(f"Could not store credential in Keychain: {exc}") from exc
+
+
 def update_credential(profile_id: str, credential: str, *, refresh_token: Optional[str] = None,
                        expires_at: Optional[int] = None) -> None:
     if not credential or len(credential.strip()) < 8:
@@ -217,7 +224,7 @@ def update_credential(profile_id: str, credential: str, *, refresh_token: Option
     # plain string.
     stored = oauth_credential.encode(oauth_credential.StoredOAuthCredential(
         access_token=credential, refresh_token=refresh_token, expires_at=expires_at))
-    secret_store.set_token(profile_id, stored)
+    _save_credential(profile_id, stored)
 
     # Stamp credential_updated_at so the running daemon's Gateway — separate
     # in-memory state, possibly in another process — notices the fresh
@@ -256,7 +263,7 @@ def update_credential_raw(profile_id: str, encoded_blob: str) -> None:
 
     Skips update_credential()'s length check: a JSON blob's length says
     nothing about the credential inside it."""
-    secret_store.set_token(profile_id, encoded_blob)
+    _save_credential(profile_id, encoded_blob)
     _stamp_credential_updated_at(profile_id)
 
 
@@ -372,10 +379,7 @@ def create_profile(
     # an orphaned Keychain entry with no config row is harmless, whereas a
     # config row pointing at a credential that was never written would let
     # the Router select a Profile with no secret behind it.
-    try:
-        secret_store.set_token(profile.id, stored_credential)
-    except Exception as exc:
-        raise ProfileRepositoryError(f"Could not store credential in Keychain: {exc}") from exc
+    _save_credential(profile.id, stored_credential)
 
     with CONFIG_LOCK:
         pool = load_pool()

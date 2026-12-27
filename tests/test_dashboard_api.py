@@ -132,6 +132,21 @@ def test_update_credential_rotates_the_stored_secret(running_server):
     assert decoded.access_token == "sk-ant-rotated-key"
 
 
+def test_update_credential_answers_with_the_stores_own_message_when_it_cannot_save(running_server, monkeypatch):
+    base, token = running_server
+    headers = {"X-CSRF-Token": token, "Content-Type": "application/json"}
+    _, body = _request(f"{base}/api/profiles", "POST",
+                       {"name": "API key", "kind": "api", "credential": "sk-ant-original-key"}, headers=headers)
+
+    def refuse(profile_id, stored):
+        raise RuntimeError("no keyring here, run this command")
+    monkeypatch.setattr(profile_repo.secret_store, "set_token", refuse)
+    status, body = _request(f"{base}/api/profiles/{body['profile']['id']}/credential", "POST",
+                            {"credential": "sk-ant-rotated-key"}, headers=headers)
+    assert status == 500
+    assert "no keyring here, run this command" in body["message"]
+
+
 def test_update_credential_requires_csrf(running_server):
     base, token = running_server
     headers = {"X-CSRF-Token": token, "Content-Type": "application/json"}
