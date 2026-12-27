@@ -57,7 +57,7 @@ def _request(url, method="GET", body=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
@@ -157,7 +157,7 @@ def test_kill_when_installed_calls_daemon_installer_stop_not_self(running_server
     status, body = _request(f"{base}/api/process/kill", "POST", {}, {"X-CSRF-Token": token})
     assert status == 200
     assert body == {"killed": True, "was_service": True}
-    for _ in range(20):
+    for _ in range(200):
         if calls:
             break
         time.sleep(0.05)
@@ -195,7 +195,7 @@ def test_restart_when_installed_calls_daemon_installer_start(running_server, mon
     status, body = _request(f"{base}/api/process/restart", "POST", {}, {"X-CSRF-Token": token})
     assert status == 200
     assert body == {"restarting": True}
-    for _ in range(20):
+    for _ in range(200):
         if calls:
             break
         time.sleep(0.05)

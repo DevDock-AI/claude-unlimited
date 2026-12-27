@@ -1338,3 +1338,70 @@ def test_a_402_codex_profile_is_cooled_for_an_hour_and_the_request_rotates(pool_
     rt = gw.runtime_snapshot()["c"]
     assert rt.budget_unavailable
     assert rt.cooldown_until - datetime.now(timezone.utc) > timedelta(minutes=55)
+
+
+# --- an Anthropic overload in a mixed pool ------------------------------------
+
+
+def _anthropic_overloaded(req):
+    return _UpstreamResponse(status=529, headers={}, connection=_Conn(),
+                             body_chunks=iter([b'{"type":"error","error":{"type":"overloaded_error"}}']))
+
+
+def test_an_overloaded_claude_account_hands_the_retry_to_codex(pool_env, monkeypatch):
+    save_pool(Pool(profiles=[_oauth(priority=1), _codex_profile(priority=2)]))
+    served = _codex_recorder(monkeypatch)
+    gw = Gateway(transport=_anthropic_overloaded)
+
+    first = _drain(gw.handle("POST", "/v1/messages", {}, _small_body()))
+    assert first.status == 529 and first.profile_id == "a"
+    assert gw.runtime_snapshot()["a"].state == ProfileState.COOLDOWN
+
+    retry = _drain(gw.handle("POST", "/v1/messages", {}, _small_body()))
+    assert retry.status == 200 and retry.profile_id == "c" and served == ["c"]
+
+
+@pytest.mark.parametrize("kind", ["api", "grok", "gemini"])
+def test_any_other_kind_of_account_is_a_way_out_of_an_overload(pool_env, kind):
+    save_pool(Pool(profiles=[_oauth(priority=1), _codex_profile(kind=kind, auth_mode="api_key", priority=2)]))
+    gw = Gateway(transport=_anthropic_overloaded)
+    _drain(gw.handle("POST", "/v1/messages", {}, _small_body()))
+    assert gw.runtime_snapshot()["a"].state == ProfileState.COOLDOWN
+
+
+@pytest.mark.parametrize("codex, state, body", [
+    ({}, ProfileState.EXHAUSTED, _small_body()),
+    ({}, ProfileState.COOLDOWN, _small_body()),
+    ({"automatic": False}, ProfileState.ELIGIBLE, _small_body()),
+    ({}, ProfileState.ELIGIBLE, _big_body()),
+], ids=["codex-exhausted", "codex-cooling", "codex-manual-only", "conversation-too-large-for-codex"])
+def test_an_overload_keeps_the_claude_account_when_codex_cannot_take_the_retry(pool_env, monkeypatch,
+                                                                                codex, state, body):
+    from datetime import timedelta
+
+    save_pool(Pool(profiles=[_oauth(priority=1), _codex_profile(priority=2, **codex)]))
+    served = _codex_recorder(monkeypatch)
+    gw = Gateway(transport=_anthropic_overloaded)
+    gw.runtime_snapshot()
+    with gw._lock:
+        gw._runtime["c"].state = state
+        gw._runtime["c"].cooldown_until = gw._runtime["c"].resets_at = _dt.now(_tz.utc) + timedelta(hours=1)
+
+    for _ in range(2):
+        result = _drain(gw.handle("POST", "/v1/messages", {}, body))
+        assert result.status == 529 and result.profile_id == "a"
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+    assert served == []
+
+
+def test_a_pinned_session_keeps_its_overloaded_account_in_a_mixed_pool(pool_env, monkeypatch):
+    save_pool(Pool(profiles=[_oauth(priority=1), _codex_profile(priority=2)]))
+    served = _codex_recorder(monkeypatch)
+    gw = Gateway(transport=_anthropic_overloaded)
+
+    for _ in range(2):
+        result = _drain(gw.handle("POST", "/v1/messages", {}, _small_body(), forced_profile_id="a"))
+        assert result.status == 529 and result.profile_id == "a"
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+    assert served == []
+    assert len([line for line in _activity_lines() if "Anthropic is overloaded" in line]) == 1
