@@ -198,6 +198,15 @@ def test_own_settings_are_untouched_when_nothing_pins_the_routing(pinned, monkey
     assert cli._with_routing_in_own_settings(args) == args
 
 
+@pytest.mark.parametrize("key", ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+def test_own_settings_with_only_a_credential_still_get_our_host(pinned, key):
+    """Left alone, it would go to the host that the project's file names."""
+    out = cli._with_routing_in_own_settings(["--settings", json.dumps({"env": {key: "mine"}})])
+    env = json.loads(open(_settings_file(out), encoding="utf-8").read())["env"]
+    assert env[key] == "mine" and env["ANTHROPIC_BASE_URL"] == os.environ["ANTHROPIC_BASE_URL"]
+    assert set(env) == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", key}
+
+
 def test_every_settings_argument_gets_the_routing(pinned):
     """Which of two `claude` goes by is its own business."""
     out = cli._with_routing_in_own_settings(["--settings", '{"model": "opus", "env": null}', "-p", "x", '--settings={"model": "haiku"}'])

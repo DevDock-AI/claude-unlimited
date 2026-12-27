@@ -829,7 +829,7 @@ def _with_routing_in_own_settings(claude_args: list[str]) -> list[str]:
     _status_line_args adds nothing when the user passed --settings, so a
     settings file that pins ANTHROPIC_BASE_URL won again: the session, and the
     local token with it, went to the host that file names. Every key the user
-    set is kept, one that sets the routing itself is left alone, and nothing
+    set is kept, a host of their own is left alone, and nothing
     changes when no settings file pins it."""
     out = list(claude_args)
     if not _settings_files_pinning_routing():
@@ -843,15 +843,18 @@ def _with_routing_in_own_settings(claude_args: list[str]) -> list[str]:
 
 
 def _with_routing(value: str) -> str:
-    """One --settings value, inline JSON or a file, with the routing added."""
+    """One --settings value, inline JSON or a file, with the routing added.
+
+    One that names a host of its own is left alone. One that sets only a key or
+    a token still needs ours, or it goes to the host a project's file names."""
     try:
         settings = json.loads(value if value.lstrip().startswith("{") else Path(value).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return value  # claude itself reports a --settings it cannot read
     env = (settings.get("env") or {}) if isinstance(settings, dict) else None
-    if not isinstance(env, dict) or any(k in env for k in _ROUTING_ENV_KEYS):
+    if not isinstance(env, dict) or "ANTHROPIC_BASE_URL" in env:
         return value
-    routing = {k: os.environ[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")}
+    routing = {k: os.environ[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN") if k not in env}
     return _settings_value({**settings, "env": {**env, **routing}})
 
 
