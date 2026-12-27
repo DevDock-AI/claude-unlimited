@@ -37,7 +37,7 @@ from . import i18n
 from . import updater
 from . import profiles as profile_repo
 from . import responses_backend
-from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, STOP_TIMEOUT_SECONDS, ensure_app_dir, load_pool
+from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, STOP_DRAIN_SECONDS, STOP_TIMEOUT_SECONDS, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
 # The escalation ladder for stopping a process. SIGKILL is Unix-only — even
@@ -734,7 +734,10 @@ def restart(port: int) -> int:
         # A daemon that `cu code` or `start` spawned while the service was
         # down keeps the port, so the service's fresh copy can't bind and the
         # health probe below would pass against the stale one.
-        _stop_running_daemon(port)
+        if _launchd_owns_the_daemon(port, service.get("pid")):
+            print(f"Restarting the background service; open answers get up to {STOP_DRAIN_SECONDS} s to finish…")
+        else:
+            _stop_running_daemon(port)
         try:
             daemon_installer.start()  # atomic stop+start
         except daemon_installer.DaemonInstallerError as exc:
@@ -791,23 +794,55 @@ def _is_our_daemon(pid: int) -> bool:
     return "claude_unlimited" in result.stdout
 
 
-def _wait_until_gone(pid: int) -> None:
+def _recorded_pid() -> Optional[int]:
+    """The pid the daemon writes on every start."""
+    try:
+        return int((Path.home() / ".claude-unlimited" / "daemon.pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _launchd_owns_the_daemon(port: int, service_pid: Optional[int]) -> bool:
+    """Whether the daemon is one that launchd brings back by itself once it
+    ends. Ended before daemon_installer.start(), which ends it too, the
+    service would start twice."""
+    return (sys.platform == "darwin" and service_pid is not None and service_pid == _recorded_pid()
+            and all(pid == service_pid for pid in _pids_listening_on(port)))
+
+
+def _wait_until_gone(pid: int) -> bool:
     """A daemon told to stop frees the port at once and then lets its open
     answers finish. Starting another beside it, or deleting its files, has to
-    wait until it has ended."""
+    wait until it has ended. False when it has not ended in time."""
     start, told = time.time(), False
     while (waited := time.time() - start) < STOP_TIMEOUT_SECONDS:
         try:
             state = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
                                    capture_output=True, text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
-            return
+            return True   # no `ps`, nothing to go by
         if not state or state.startswith("Z"):   # Z: ended, its parent has not noticed
-            return
+            return True
         if waited >= 2 and not told:
             told = True
             print("Waiting for open answers to finish…")
         time.sleep(0.25)
+    return False
+
+
+def _wait_for_stopping_daemon(port: int) -> bool:
+    """Waits until the daemon that has just closed this port has finished its
+    open answers. False when none has."""
+    marker = Path.home() / ".claude-unlimited" / f"daemon-{port}.stopping"
+    try:
+        pid = int(marker.read_text(encoding="utf-8"))
+        age = time.time() - marker.stat().st_mtime
+    except (OSError, ValueError):
+        return False
+    if age > STOP_TIMEOUT_SECONDS:   # no daemon has followed it
+        return False
+    _wait_until_gone(pid)
+    return True
 
 
 def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
@@ -818,13 +853,7 @@ def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
     does not touch them and the dashboard keeps answering. Uses the pid the
     daemon records on every start, then confirms the port actually stopped
     responding rather than assuming the signal worked."""
-    pid_file = Path.home() / ".claude-unlimited" / "daemon.pid"
-    pid = None
-    try:
-        pid = int(pid_file.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        pass
-
+    pid = _recorded_pid()
     if pid:
         for sig in _STOP_SIGNALS:
             try:
@@ -838,8 +867,7 @@ def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
                 if not _probe_health(LOOPBACK_HOST, port, timeout=0.5):
                     break
                 time.sleep(0.25)
-            if not _probe_health(LOOPBACK_HOST, port, timeout=0.5):
-                _wait_until_gone(pid)
+            if not _probe_health(LOOPBACK_HOST, port, timeout=0.5) and _wait_until_gone(pid):
                 break
 
     # The pid file names one daemon — the last to write it. A second detached
@@ -863,8 +891,7 @@ def _stop_running_daemon(port: int, timeout: float = 8.0) -> None:
                     if not _probe_health(LOOPBACK_HOST, port, timeout=0.5):
                         break
                     time.sleep(0.25)
-                if not _probe_health(LOOPBACK_HOST, port, timeout=0.5):
-                    _wait_until_gone(stray)
+                if not _probe_health(LOOPBACK_HOST, port, timeout=0.5) and _wait_until_gone(stray):
                     break
 
     if _probe_health(LOOPBACK_HOST, port, timeout=1.0):
@@ -991,8 +1018,18 @@ def purge(port: int = DEFAULT_PORT, assume_yes: bool = False) -> int:
 def _ensure_daemon(port: int) -> bool:
     """Starts the daemon if it is not already answering. Shared by `code` and
     `ui` so the two cannot drift apart on how routing is set up."""
-    if _probe_health(LOOPBACK_HOST, port):
+    # Asked twice: a daemon that was just told to stop answers one more request
+    # and closes its port right after it.
+    if _probe_health(LOOPBACK_HOST, port) and _probe_health(LOOPBACK_HOST, port):
         return True
+    if _wait_for_stopping_daemon(port):
+        # The service or the `restart` that stopped it starts the next one. One
+        # from here would take the port from it.
+        print("The daemon has just stopped, waiting a moment for the next one…")
+        for _ in range(25):
+            if _probe_health(LOOPBACK_HOST, port):
+                return True
+            time.sleep(0.2)
     print(f"Daemon isn't running on {LOOPBACK_HOST}:{port} yet — starting it now…")
     try:
         _spawn_background_daemon(port)

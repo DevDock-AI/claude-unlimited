@@ -151,19 +151,61 @@ def test_install_waits_until_the_old_daemon_has_ended(isolated_paths, monkeypatc
     assert calls == ["bootout"] * 3 + ["bootstrap"]
 
 
-def test_start_asks_the_old_daemon_to_stop_and_waits(isolated_paths, monkeypatch):
+def _start(monkeypatch, pids, codes=None):
+    """start() on an installed job. `pids`: what launchctl reports, one after
+    the other; the last one stays. Returns the calls after the install."""
     monkeypatch.setattr(launchd, "_run_launchctl", FakeLaunchctl())
     launchd.install(port=4317)
-    calls, pids = [], ["41", "41", "41", "52"]   # KeepAlive starts the next one by itself
+    calls, now = [], [0]
 
     def launchctl(*args):
-        calls.append(args[0])
-        out = f"\tpid = {pids.pop(0)}\n" if args[0] == "print" else ""
-        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+        calls.append(" ".join(a for a in args if not a.startswith("gui/")))
+        pid = (pids.pop(0) if len(pids) > 1 else pids[0]) if args[0] == "print" else None
+        return subprocess.CompletedProcess(args, (codes or {}).get(args[0], 0),
+                                           stdout=f"\tpid = {pid}\n" if pid else "", stderr="refused")
+
+    def sleep(seconds):
+        now[0] += seconds
     monkeypatch.setattr(launchd, "_run_launchctl", launchctl)
-    monkeypatch.setattr(launchd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(launchd.time, "sleep", sleep)
+    monkeypatch.setattr(launchd.time, "monotonic", lambda: now[0])
     launchd.start()
-    assert calls == ["print", "kill", "print", "print", "print", "kickstart"]
+    return [c for c in calls if c != "print"]
+
+
+def test_start_leaves_the_daemon_alone_that_launchd_has_started_by_itself(isolated_paths, monkeypatch):
+    # KeepAlive: one more start would end pid 52 and the answers it has begun
+    assert _start(monkeypatch, ["41", "41", "41", "41", "52"]) == ["kill SIGTERM"]
+
+
+def test_start_does_not_kill_when_the_old_daemon_has_ended(isolated_paths, monkeypatch):
+    assert _start(monkeypatch, ["41", "41", "41", None]) == ["kill SIGTERM", "kickstart"]
+
+
+def test_start_accepts_that_launchd_was_faster(isolated_paths, monkeypatch):
+    assert _start(monkeypatch, ["41", "41", None, None, "52"], {"kickstart": 37}) == ["kill SIGTERM", "kickstart"]
+
+
+def test_start_waits_for_a_start_that_launchd_puts_off(isolated_paths, monkeypatch):
+    assert _start(monkeypatch, ["41", "41"] + [None] * 20 + ["52"], {"kickstart": 1}) == ["kill SIGTERM", "kickstart"]
+
+
+def test_start_does_not_kill_a_daemon_that_came_up_meanwhile(isolated_paths, monkeypatch):
+    assert _start(monkeypatch, [None, None, "52"], {"kill": 3}) == ["kill SIGTERM"]
+
+
+def test_start_reports_a_job_that_does_not_come_back(isolated_paths, monkeypatch):
+    with pytest.raises(launchd.DaemonInstallerError, match="refused"):
+        _start(monkeypatch, ["41", "41", None], {"kickstart": 1})
+
+
+@pytest.mark.parametrize("codes", [None, {"kill": 1}])
+def test_start_forces_when_the_old_daemon_does_not_end(isolated_paths, monkeypatch, codes):
+    assert _start(monkeypatch, ["41"], codes) == ["kill SIGTERM", "kickstart -k"]
+
+
+def test_start_when_none_is_running(isolated_paths, monkeypatch):
+    assert _start(monkeypatch, [None], {"kill": 3}) == ["kill SIGTERM", "kickstart"]
 
 
 def test_reinstall_with_different_port_updates_plist(isolated_paths, monkeypatch):

@@ -1998,6 +1998,15 @@ def make_server(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> Threadin
 
 
 PID_FILE = APP_DIR / "daemon.pid"
+
+
+def _stopping_file(port: int) -> Path:
+    """Holds the pid of the daemon that closed this port last. The next one on
+    the port removes it, so that until then `cu code` waits for the service to
+    start that one and does not take the port from it."""
+    return PID_FILE.with_name(f"daemon-{port}.stopping")
+
+
 # The port this daemon is actually serving on, set by make_server(). Used by
 # the auto-update restart paths so a daemon on a non-default port relaunches
 # correctly instead of onto DEFAULT_PORT.
@@ -2606,6 +2615,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     # schtasks doesn't expose a scheduled task's child-process pid.
     try:
         ensure_app_dir()
+        _stopping_file(server.server_port).unlink(missing_ok=True)
         PID_FILE.write_text(str(os.getpid()))
     except OSError:
         pass
@@ -2614,7 +2624,11 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()   # first, so nothing new is accepted
+        try:
+            _stopping_file(server.server_port).write_text(str(os.getpid()))
+        except OSError:
+            pass
+        server.server_close()   # before the wait, so nothing new is accepted
         server.finish_answers(STOP_DRAIN_SECONDS)
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to

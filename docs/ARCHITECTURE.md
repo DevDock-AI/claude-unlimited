@@ -97,7 +97,9 @@ kind is not verified on the others — this is the project's most repeated defec
 **Surface**
 
 - `daemon.py` — the HTTP server and every route. On SIGTERM or Ctrl-C it closes the port,
-  gives open answers `STOP_DRAIN_SECONDS` (`config.py`) to finish, then ends. The launchd
+  gives open answers `STOP_DRAIN_SECONDS` (`config.py`) to finish, then ends. It leaves
+  `daemon-PORT.stopping` for the next one to remove, so that `cu code` waits for that one
+  instead of taking the port from it. The launchd
   job and the systemd unit allow `STOP_TIMEOUT_SECONDS` before they kill it.
 - `static/` — the Dashboard. Plain HTML/CSS/JS, no build step.
 - `locales/*.json` — one flat key→string map per language. A missing key falls back to

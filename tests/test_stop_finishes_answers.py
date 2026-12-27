@@ -26,6 +26,8 @@ def make(host, port):
     server = make_server(host, port)
     with open(port_file, "w") as f:
         f.write(str(server.server_address[1]))
+    d.ensure_app_dir()   # what the daemon before it on this port left behind
+    d._stopping_file(server.server_address[1]).write_text("1")
     return server
 
 def slow(self, method, path):
@@ -193,3 +195,86 @@ def test_the_cli_waits_until_the_old_daemon_has_ended(start, tmp_path, monkeypat
     cli._stop_running_daemon(port)
     assert proc.poll() == 0
     assert b"line 7" in _rest(sock)
+
+
+@pytest.mark.parametrize("in_pid_file", [True, False])
+def test_a_daemon_that_does_not_end_is_killed(start, tmp_path, monkeypatch, in_pid_file):
+    proc, port, pid_file = start(lines=60, drain=60)
+    if not in_pid_file:
+        pid_file.unlink()
+        monkeypatch.setattr(cli, "_pids_listening_on", lambda port: [proc.pid])
+        monkeypatch.setattr(cli, "_is_our_daemon", lambda pid: True)
+    sock = _ask(port)
+    monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(cli, "STOP_TIMEOUT_SECONDS", 1)
+    cli._stop_running_daemon(port)
+    assert proc.wait(timeout=5) == -signal.SIGKILL
+    sock.close()
+
+
+@pytest.mark.parametrize("asked_while", ["it finishes an answer", "the next one starts"])
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_cu_code_waits_for_a_daemon_that_is_stopping(start, tmp_path, monkeypatch, comes_back, asked_while):
+    """Its port is closed already. A daemon started now would keep the port
+    from the one that the service manager starts next."""
+    proc, port, _ = start(lines=4)
+    sock = _ask(port)
+    proc.send_signal(signal.SIGTERM)
+    marker = tmp_path / ".claude-unlimited" / f"daemon-{port}.stopping"
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert proc.poll() is None
+    if asked_while == "the next one starts":
+        proc.wait(timeout=20)
+    monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path))
+    spawned, probes = [], []
+
+    def probe(*args, **kwargs):   # the next one needs two more looks after the old one has ended
+        probes.append(proc.poll())
+        return bool(spawned) or (comes_back and probes.count(0) > 2)
+    monkeypatch.setattr(cli, "_probe_health", probe)
+    monkeypatch.setattr(cli, "_spawn_background_daemon", lambda port: spawned.append(proc.poll()))
+    assert cli._wait_for_stopping_daemon(port + 1) is False   # another port is not its business
+    assert cli._ensure_daemon(port) is True
+    assert spawned == ([] if comes_back else [0])   # 0: only after the old one had ended
+    assert b"line 3" in _rest(sock)
+
+
+def test_cu_code_does_not_rely_on_the_last_answer_of_a_stopping_daemon(start, tmp_path, monkeypatch):
+    """Told to stop, it answers one more request and closes its port after it."""
+    proc, port, _ = start(lines=1)
+    monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path))
+    ask, answered_by_the_next = cli._probe_health, []
+
+    def probe(*args, **kwargs):   # the next one is there as soon as the old one has ended
+        answered_by_the_next.append(proc.poll() is not None)
+        return answered_by_the_next[-1] or ask(*args, **kwargs)
+    monkeypatch.setattr(cli, "_probe_health", probe)
+    monkeypatch.setattr(cli, "_spawn_background_daemon", lambda port: pytest.fail("starts one of its own"))
+    proc.send_signal(signal.SIGTERM)
+    assert cli._ensure_daemon(port) is True
+    assert answered_by_the_next[-1]
+
+
+def test_the_next_daemon_removes_the_marker(start, tmp_path):
+    other = tmp_path / ".claude-unlimited" / "daemon-0.stopping"   # of another port
+    other.parent.mkdir(exist_ok=True)
+    other.write_text("1")
+    proc, port, _ = start(lines=1)   # its own is there when it starts, see CHILD
+    assert [p.name for p in other.parent.glob("*.stopping")] == [other.name]
+    own = other.with_name(f"daemon-{port}.stopping")
+    proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=20)
+    assert own.read_text() == str(proc.pid)
+
+
+def test_a_marker_that_no_daemon_followed_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path))
+    marker = tmp_path / ".claude-unlimited" / "daemon-4317.stopping"
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text(str(os.getpid()))   # the pid belongs to another process by now
+    monkeypatch.setattr(cli, "_wait_until_gone", lambda pid: pytest.fail("waits for a stranger"))
+    now = time.time()
+    monkeypatch.setattr(cli.time, "time", lambda: now + 60)
+    assert cli._wait_for_stopping_daemon(4317) is False

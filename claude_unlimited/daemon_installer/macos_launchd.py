@@ -105,13 +105,26 @@ def status() -> dict:
 def start() -> None:
     if not is_installed():
         raise DaemonInstallerError("Not installed — run `claude-unlimited install` first.")
+    old = status()["pid"]
     try:
-        stop()   # kickstart's -k kills, and by which signal is not documented
+        stop()
     except DaemonInstallerError:
-        pass   # none is running
-    result = _run_launchctl("kickstart", "-k", f"{_domain_target()}/{LABEL}")
-    if result.returncode != 0:
-        raise DaemonInstallerError(f"launchctl kickstart failed: {(result.stderr or result.stdout).strip()}")
+        pass   # none was running, or it has not ended
+    now = status()["pid"]
+    if now not in (None, old):
+        return   # KeepAlive has started the next one already
+    # -k kills, by a signal that is not documented: only for one that did not
+    # end when asked.
+    force = ["-k"] if now is not None else []
+    result = _run_launchctl("kickstart", *force, f"{_domain_target()}/{LABEL}")
+    if result.returncode == 0:
+        return
+    # KeepAlive may be about to start it: it pauses up to 10 s between two starts.
+    deadline = time.monotonic() + 10
+    while status()["pid"] in (None, old):
+        if time.monotonic() >= deadline:
+            raise DaemonInstallerError(f"launchctl kickstart failed: {(result.stderr or result.stdout).strip()}")
+        time.sleep(0.25)
 
 
 def stop() -> None:
@@ -124,5 +137,7 @@ def stop() -> None:
     # launchctl only sends the signal. Wait for the end, as `systemctl stop`
     # does: the caller's next step would cut the answers still open.
     deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
-    while pid is not None and status()["pid"] == pid and time.monotonic() < deadline:
+    while pid is not None and status()["pid"] == pid:
+        if time.monotonic() >= deadline:
+            raise DaemonInstallerError(f"the daemon (pid {pid}) has not ended after {STOP_TIMEOUT_SECONDS} s")
         time.sleep(0.25)

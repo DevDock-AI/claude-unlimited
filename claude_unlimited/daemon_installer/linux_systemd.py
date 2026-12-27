@@ -227,7 +227,7 @@ def status() -> dict:
 def start() -> None:
     if not is_installed():
         raise DaemonInstallerError("Not installed — run `claude-unlimited install` first.")
-    result = _run_systemctl("restart", UNIT_NAME)  # restart, not start: idempotent either way, matches launchd's kickstart -k
+    result = _run_systemctl("restart", UNIT_NAME)  # restart, not start: idempotent either way
     # When the daemon restarts itself, a unit written without KillMode=mixed
     # sends SIGTERM to this systemctl too. The restart is under way by then.
     if result.returncode not in (0, -signal.SIGTERM):
