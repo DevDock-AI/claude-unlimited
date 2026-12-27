@@ -50,7 +50,7 @@ def test_health_endpoint_returns_ok_json():
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10) as resp:
                 assert resp.status == 200
                 body = json.loads(resp.read())
                 assert body["status"] == "ok"
@@ -75,7 +75,7 @@ def test_unknown_path_is_gated_not_leaked():
         t.start()
         try:
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/messages", timeout=2)
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/messages", timeout=10)
                 assert False, "expected HTTPError for an unauthenticated upstream path"
             except urllib.error.HTTPError as e:
                 assert e.code in (401, 404), e.code

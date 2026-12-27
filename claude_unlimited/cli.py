@@ -150,7 +150,7 @@ def doctor(port: int = DEFAULT_PORT) -> int:
     try:
         import claude_unlimited.secret_store as _ss
 
-        print(f"Secret store: OK — {_ss.BACKEND_NAME} backend loaded")
+        print(f"Secret store: OK — {_ss.store_in_use()}")
     except Exception as exc:
         print(f"Secret store: MISSING — {exc}")
         ok = False
@@ -1940,6 +1940,30 @@ def install(port: int) -> int:
     return 0
 
 
+def secret_store_choice(action: str) -> int:
+    """Name the store credentials are saved in, or choose the encrypted file.
+
+    A command and not a Dashboard setting: it is needed before the first
+    account can be added, often over SSH, and a setting would travel to other
+    machines in an export."""
+    from . import secret_store
+
+    _banner()
+    try:
+        if action == "file":
+            where = secret_store.use_file_store()
+            print(f"From now on this machine saves credentials to an encrypted file in {where}.")
+            print("The key is stored beside them. That protects them from other users and from casual")
+            print("reading, not from a process running as you.")
+            print("An account already in the Secret Service is read from there until its next save.")
+        else:
+            print(f"Secret store: {secret_store.store_in_use()}")
+    except Exception as exc:
+        print(f"Secret store: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def hud(action: str) -> int:
     """Install, inspect or remove the macOS HUD by hand.
 
@@ -2537,6 +2561,9 @@ def main(argv=None) -> int:
     sub.add_parser("service-stop", help="stop the installed background daemon")
     hud_p = sub.add_parser("hud", help="install, check or remove the macOS HUD (it installs itself by default)")
     hud_p.add_argument("action", nargs="?", default="status", choices=("install", "status", "remove"))
+    store_p = sub.add_parser("secret-store", help="show where credentials are saved, or keep them in an encrypted "
+                                                  "file on a Linux machine with no desktop keyring")
+    store_p.add_argument("action", nargs="?", default="status", choices=("status", "file"))
     restart_p = sub.add_parser("restart", help="stop and start the daemon, service-managed or not")
     restart_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     purge_parser = sub.add_parser(
@@ -2581,6 +2608,8 @@ def main(argv=None) -> int:
         return service_stop()
     if args.cmd == "hud":
         return hud(args.action)
+    if args.cmd == "secret-store":
+        return secret_store_choice(args.action)
     if args.cmd == "restart":
         return restart(args.port)
     if args.cmd == "purge":

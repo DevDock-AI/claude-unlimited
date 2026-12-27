@@ -110,6 +110,18 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   await run(`saveProfileDetail()`);
   out.grok_detail_save = JSON.parse((calls.find((c) => c.method === 'PATCH') || {}).body || 'null');
 
+  // The sort list is built before the texts arrive and has to follow each language.
+  const sort = els.profileSortSelect;
+  const sortValue = { textContent: '' };
+  sort.querySelector = () => sortValue;
+  sort.dataset.value = 'usage';
+  out.profile_sort = {};
+  for (const code of ['es', 'en']) {
+    responses[`/api/locales/${code}`] = { strings: JSON.parse(fs.readFileSync(path.join(root, 'locales', `${code}.json`), 'utf8')) };
+    await run(`setLanguage('${code}', { persist: false })`);
+    out.profile_sort[code] = { list: sort._cuOptions.map((o) => o.label), closed: sortValue.textContent };
+  }
+
   run(`openProfileDetailModal('c1')`);
   out.codex_detail = {
     sub: els.pd_sub.textContent, bars: text(els.pd_bars.innerHTML),
