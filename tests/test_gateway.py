@@ -117,12 +117,53 @@ def test_a_network_error_with_another_profile_left_keeps_the_normal_cooldown(poo
 
 
 def test_no_profile_after_an_upstream_529_is_reported_as_overloaded(pool_env):
-    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    # An API key account: a Claude subscription keeps its place (below).
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", automatic=True, enabled=True)]))
     gw = Gateway(transport=lambda req: fake_response(529))
     first = gw.handle("POST", "/v1/messages", {}, b"{}")
     assert first.status == 529                       # the raw upstream answer is relayed unchanged
     second = gw.handle("POST", "/v1/messages", {}, b"{}")
     assert second.status == 503 and second.error == "upstream_overloaded"
+
+
+OVERLOADED = b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+
+
+@pytest.mark.parametrize("status", [529, 503])
+def test_an_overload_in_a_claude_only_pool_is_relayed_and_the_account_kept(pool_env, status):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw = Gateway(transport=lambda req: fake_response(status, body=OVERLOADED))
+    first = gw.handle("POST", "/v1/messages", {}, b"{}")
+    second = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert (first.status, second.status) == (status, status)   # Anthropic's own answer, which the client retries
+    assert b"".join(second.body_chunks) == OVERLOADED
+    assert first.profile_id == second.profile_id == "a"         # not rotated to b
+    rt = gw.runtime_snapshot()["a"]
+    assert rt.state == ProfileState.ELIGIBLE and rt.cooldown_until is None
+
+
+def test_an_overload_is_one_activity_line_until_the_interval_passes(pool_env, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: clock[0])
+    recorded = []
+    monkeypatch.setattr("claude_unlimited.gateway.activity.record",
+                        lambda category, text, meta=None: recorded.append((category, text)))
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw = Gateway(transport=lambda req: fake_response(529, body=OVERLOADED))
+    for _ in range(10):
+        gw.handle("POST", "/v1/messages", {}, b"{}")
+    gw.handle("POST", "/v1/messages", {}, b"{}", forced_profile_id="b")   # another account, same overload
+    assert recorded == [("error", "A — Anthropic is overloaded (HTTP 529)")]
+
+    clock[0] += Gateway._OVERLOAD_NOTE_INTERVAL_SECONDS
+    gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert len(recorded) == 2
 
 
 def test_rotates_transparently_on_quota_exhausted_without_client_seeing_it(pool_env):
