@@ -269,7 +269,7 @@ def test_a_slow_upstream_error_arrives_as_the_providers_own_sse_error(running_pr
     assert json.loads(last.split(b"data: ", 1)[1]) == envelope
 
 
-def test_a_fast_stream_is_untouched(running_proxy_server, fast_keepalive):
+def test_a_fast_stream_is_untouched(running_proxy_server):
     daemon._gateway._transport = lambda req: fake_response(200, body=b"payload")
     with urllib.request.urlopen(_stream_request(running_proxy_server), timeout=5) as resp:
         assert resp.read() == b"payload"

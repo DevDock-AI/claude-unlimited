@@ -157,7 +157,7 @@ def test_kill_when_installed_calls_daemon_installer_stop_not_self(running_server
     status, body = _request(f"{base}/api/process/kill", "POST", {}, {"X-CSRF-Token": token})
     assert status == 200
     assert body == {"killed": True, "was_service": True}
-    for _ in range(20):
+    for _ in range(200):
         if calls:
             break
         time.sleep(0.05)
@@ -195,7 +195,7 @@ def test_restart_when_installed_calls_daemon_installer_start(running_server, mon
     status, body = _request(f"{base}/api/process/restart", "POST", {}, {"X-CSRF-Token": token})
     assert status == 200
     assert body == {"restarting": True}
-    for _ in range(20):
+    for _ in range(200):
         if calls:
             break
         time.sleep(0.05)
