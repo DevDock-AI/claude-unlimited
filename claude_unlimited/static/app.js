@@ -201,6 +201,11 @@ async function setLanguage(code, { persist } = { persist: true }) {
     updateModeSelect._cuOptions = UPDATE_MODE_OPTIONS();
     updateModeSelect._cuRenderValue();
   }
+  const profileSortSelect = document.getElementById('profileSortSelect');
+  if (profileSortSelect && profileSortSelect._cuRenderValue) {
+    profileSortSelect._cuOptions = PROFILE_SORT_OPTIONS();
+    profileSortSelect._cuRenderValue();
+  }
   // Same treatment as updateModeSelect above — these are wired at module
   // load, before loadLocales() resolves, so their labels start out as raw
   // i18n keys until this runs.
@@ -2250,6 +2255,8 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_default_model_input').value = p.default_model || '';
   document.getElementById('pd_credential_input').value = ''; // never pre-filled — the daemon never sends the real secret back
   document.getElementById('pd_budget_input').value = p.monthly_budget_cap != null ? p.monthly_budget_cap.toFixed(2) : '';
+  document.getElementById('pd_context_window_input').value = p.context_window != null ? p.context_window : '';
+  document.getElementById('pd_max_output_tokens_input').value = p.max_output_tokens != null ? p.max_output_tokens : '';
 
   document.getElementById('pd_codex_fields').style.display = isCodex ? '' : 'none';
   if (isCodex) loadCodexMapping();
@@ -2397,6 +2404,10 @@ async function saveProfileDetail() {
     payload.default_model = document.getElementById('pd_default_model_input').value.trim() || null;
     const rawBudget = document.getElementById('pd_budget_input').value.replace(/[^0-9.]/g, '');
     payload.monthly_budget_cap = rawBudget === '' ? null : Number(rawBudget);
+    const rawWindow = document.getElementById('pd_context_window_input').value.trim();
+    payload.context_window = rawWindow === '' ? null : Math.round(Number(rawWindow));
+    const rawOutput = document.getElementById('pd_max_output_tokens_input').value.trim();
+    payload.max_output_tokens = rawOutput === '' ? null : Math.round(Number(rawOutput));
   }
   if (isCodex) {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
@@ -4546,11 +4557,13 @@ document.querySelectorAll('#profileStatusFilters .filter-chip').forEach((chip) =
     loadProfilesTable();
   });
 });
-setupSelectInput(document.getElementById('profileSortSelect'), [
+const PROFILE_SORT_OPTIONS = () => [
   { value: 'priority', label: t('profiles.sort_priority') },
   { value: 'name', label: t('profiles.sort_name') },
   { value: 'usage', label: t('profiles.sort_usage') },
-], (value) => { _profileSort = value; loadProfilesTable(); });
+];
+setupSelectInput(document.getElementById('profileSortSelect'), PROFILE_SORT_OPTIONS(),
+  (value) => { _profileSort = value; loadProfilesTable(); });
 
 // Activity page: export + date range
 document.getElementById('activityExportBtn').addEventListener('click', exportActivityLog);

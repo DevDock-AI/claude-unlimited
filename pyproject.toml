@@ -34,9 +34,10 @@ classifiers = [
     "Topic :: Utilities",
 ]
 # The ONE approved exception to "zero backend dependencies" — see
-# a recorded, deliberate exception. Used only
-# by claude_unlimited/export_import.py, for authenticated encryption of
-# Export bundles containing real credentials. No other module may import it.
+# a recorded, deliberate exception. Used only for authenticated encryption,
+# by claude_unlimited/export_import.py (Export bundles containing real
+# credentials) and claude_unlimited/secret_store/encrypted_file.py (the file
+# store a Linux user can choose, docs/adr/0012). No other module may import it.
 dependencies = ["cryptography>=42"]
 
 # Not a runtime dependency: the daemon still needs only the standard library
