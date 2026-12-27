@@ -70,7 +70,7 @@ def _hold(profile_id: str, name: str, spent_refresh_token: str, blob: str, exc: 
     # The exception's type only: its text may carry the command it ran.
     activity.record("error", f"{name} — could not save refreshed credential",
                     meta=f"kept in memory and retrying; unlock the keystore before restarting "
-                         f"the daemon, or this account needs a new login ({type(exc).__name__})")
+                         f"the daemon, or this account needs a new login ({type(exc.__cause__ or exc).__name__})")
     try:
         from . import notifications
         from .config import load_pool
