@@ -27,6 +27,7 @@ import re
 import platform
 import secrets
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
@@ -1906,6 +1907,12 @@ class _DaemonHTTPServer(ThreadingHTTPServer):
         # connection is accepted: its thread may only start after a stop looks.
         self.open_connections: dict = {}
         super().__init__(*args, **kwargs)
+
+    def server_bind(self):
+        # HTTPServer's own version looks up the machine's name for 127.0.0.1.
+        # Nothing here uses it, and a Mac can take 35 seconds to give up on it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address):
         self.open_connections[request] = False

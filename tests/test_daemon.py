@@ -19,6 +19,16 @@ def test_accepts_loopback_host_and_binds_it():
         server.server_close()
 
 
+def test_the_start_does_not_look_up_a_name(monkeypatch):
+    # A Mac can take 35 seconds to answer that nobody is called 127.0.0.1.
+    monkeypatch.setattr("socket.getfqdn", lambda *a: pytest.fail("a name lookup"))
+    server = make_server(host="127.0.0.1", port=0)
+    try:
+        assert server.server_port == server.server_address[1] > 0
+    finally:
+        server.server_close()
+
+
 def test_health_endpoint_returns_ok_json():
     server = make_server(host="127.0.0.1", port=0)
     port = server.server_address[1]
