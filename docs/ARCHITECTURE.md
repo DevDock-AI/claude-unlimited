@@ -169,8 +169,10 @@ Precedence for one request, first match wins:
    with the lowest load per unit of weight, where the weight is its unused weekly quota per
    hour to the reset (`_branch_weights`: capped against the pool median, scaled by 5h
    headroom, a small floor for accounts without a weekly window), and the choice is
-   remembered as this branch's pin. Only in distribute mode, or for a subagent when a forced
-   Profile exists but is not currently eligible.
+   remembered as this branch's pin. A Claude Profile whose week is at 100% and has not reset
+   is passed over while another eligible Profile can take the branch; it stays `ELIGIBLE`
+   (extra usage can still serve it), so steps 2 and 5 are unaffected. Only in distribute mode,
+   or for a subagent when a forced Profile exists but is not currently eligible.
    (`branch_assigned`)
 5. **Normal rotation** — `router.choose()`, sticky-until-threshold.
 
