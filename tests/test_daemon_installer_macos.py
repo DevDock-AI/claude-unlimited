@@ -31,7 +31,8 @@ class FakeLaunchctl:
         for prefix, result in self.responses.items():
             if args[: len(prefix)] == prefix:
                 return result
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        # `print` finds the job only where a test says so
+        return subprocess.CompletedProcess(args, 113 if args[0] == "print" else 0, stdout="", stderr="")
 
 
 def test_is_installed_false_before_install(isolated_paths):
@@ -138,17 +139,42 @@ def test_stop_kills_when_installed(isolated_paths, monkeypatch):
     assert any(c[0] == "kill" for c in fake.calls)
 
 
-def test_install_waits_until_the_old_daemon_has_ended(isolated_paths, monkeypatch):
-    calls, bootouts = [], [36, 36, 3]   # 36: still ending, 3: no such job
+@pytest.mark.parametrize("bootouts, still_there", [
+    ([36, 36, 3], 0),   # 36: still ending, 3: no such job
+    ([0], 3),           # bootout reports success at once, and `print` finds the job three more times
+    ([36, 0], 2),
+])
+def test_install_waits_until_the_old_daemon_has_ended(isolated_paths, monkeypatch, bootouts, still_there):
+    calls, bootouts, left = [], list(bootouts), [still_there]
 
     def launchctl(*args):
         calls.append(args[0])
-        code = bootouts.pop(0) if args[0] == "bootout" else 5 if bootouts else 0
+        code = 0
+        if args[0] == "bootout":
+            code = bootouts.pop(0)
+        elif args[0] == "print":
+            code = 0 if left[0] else 113
+            left[0] = max(0, left[0] - 1)
+        elif bootouts or left[0]:   # bootstrap, too early
+            code = 5
         return subprocess.CompletedProcess(args, code, stdout="", stderr="Bootstrap failed: 5: Input/output error")
     monkeypatch.setattr(launchd, "_run_launchctl", launchctl)
     monkeypatch.setattr(launchd.time, "sleep", lambda s: None)
+    expected = len(bootouts)
     launchd.install(port=4317)
-    assert calls == ["bootout"] * 3 + ["bootstrap"]
+    assert calls.count("bootout") == expected
+    assert calls.count("bootstrap") == 1 and calls[-1] == "bootstrap"
+
+
+def test_install_does_not_wait_for_ever(isolated_paths, monkeypatch):
+    now, found = [0.0], subprocess.CompletedProcess(["launchctl"], 0, stdout="state = running\n", stderr="")
+    refused = subprocess.CompletedProcess(["launchctl"], 5, stdout="", stderr="Bootstrap failed: 5: Input/output error")
+    monkeypatch.setattr(launchd, "_run_launchctl", FakeLaunchctl(responses={("print",): found, ("bootstrap",): refused}))
+    monkeypatch.setattr(launchd.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(launchd.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    with pytest.raises(launchd.DaemonInstallerError, match="Input/output error"):
+        launchd.install(port=4317)
+    assert now[0] == config.STOP_TIMEOUT_SECONDS
 
 
 def _start(monkeypatch, pids, codes=None):

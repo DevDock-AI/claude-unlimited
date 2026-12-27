@@ -228,6 +228,7 @@ def test_cu_code_waits_for_a_daemon_that_is_stopping(start, tmp_path, monkeypatc
     if asked_while == "the next one starts":
         proc.wait(timeout=20)
     monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds, sleep=time.sleep: sleep(seconds / 10))
     spawned, probes = [], []
 
     def probe(*args, **kwargs):   # the next one needs two more looks after the old one has ended
@@ -239,6 +240,18 @@ def test_cu_code_waits_for_a_daemon_that_is_stopping(start, tmp_path, monkeypatc
     assert cli._ensure_daemon(port) is True
     assert spawned == ([] if comes_back else [0])   # 0: only after the old one had ended
     assert b"line 3" in _rest(sock)
+
+
+@pytest.mark.parametrize("starts_after, own", [(10, 0), (None, 1)])
+def test_cu_code_waits_as_long_as_launchd_may_hold_a_start_back(monkeypatch, starts_after, own):
+    slept, spawned = [0.0], []
+    monkeypatch.setattr(cli, "_wait_for_stopping_daemon", lambda port: True)
+    monkeypatch.setattr(cli, "_probe_health", lambda *args, **kwargs: bool(spawned) or (
+        starts_after is not None and slept[0] >= starts_after))
+    monkeypatch.setattr(cli, "_spawn_background_daemon", lambda port: spawned.append(port))
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: slept.__setitem__(0, slept[0] + seconds))
+    assert cli._ensure_daemon(4999) is True
+    assert len(spawned) == own
 
 
 def test_cu_code_does_not_rely_on_the_last_answer_of_a_stopping_daemon(start, tmp_path, monkeypatch):

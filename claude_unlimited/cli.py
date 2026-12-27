@@ -1024,9 +1024,10 @@ def _ensure_daemon(port: int) -> bool:
         return True
     if _wait_for_stopping_daemon(port):
         # The service or the `restart` that stopped it starts the next one. One
-        # from here would take the port from it.
+        # from here would take the port from it. launchd can hold a start back
+        # for up to 10 s.
         print("The daemon has just stopped, waiting a moment for the next one…")
-        for _ in range(25):
+        for _ in range(60):
             if _probe_health(LOOPBACK_HOST, port):
                 return True
             time.sleep(0.2)

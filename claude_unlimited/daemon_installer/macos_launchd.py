@@ -63,11 +63,13 @@ def install(port: int) -> None:
         plistlib.dump(plist, f)
 
     gone = _run_launchctl("bootout", f"{_domain_target()}/{LABEL}")  # ignore failure: fine if it wasn't loaded
-    # bootstrap refuses the label until the old daemon has ended.
+    # bootstrap refuses the label until the old daemon has ended. bootout can
+    # say so (36), or return 0 while the job is still there.
     deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
-    while gone.returncode == _STILL_ENDING and time.monotonic() < deadline:
+    while (gone.returncode == _STILL_ENDING or _is_registered()) and time.monotonic() < deadline:
         time.sleep(0.5)
-        gone = _run_launchctl("bootout", f"{_domain_target()}/{LABEL}")
+        if gone.returncode == _STILL_ENDING:
+            gone = _run_launchctl("bootout", f"{_domain_target()}/{LABEL}")
     result = _run_launchctl("bootstrap", _domain_target(), str(PLIST_PATH))
     if result.returncode != 0:
         raise DaemonInstallerError(f"launchctl bootstrap failed: {(result.stderr or result.stdout).strip()}")
@@ -80,6 +82,10 @@ def uninstall() -> None:
 
 def is_installed() -> bool:
     return PLIST_PATH.exists()
+
+
+def _is_registered() -> bool:
+    return _run_launchctl("print", f"{_domain_target()}/{LABEL}").returncode == 0
 
 
 def status() -> dict:
