@@ -22,6 +22,7 @@ from __future__ import annotations
 import http.client
 import itertools
 import json
+import random
 import threading
 import time
 from collections import deque
@@ -62,6 +63,12 @@ NETWORK_RETRY_DELAY_SECONDS = 0.25
 # A transient network error with no Retry-After on the last Profile that can
 # serve cools it down only this long, so the pool does not refuse everything.
 LAST_PROFILE_NETWORK_COOLDOWN_SECONDS = 5.0
+# A turn that finds no Profile able to serve, while one is only cooling down
+# and back within this long, waits for it once instead of getting a 503.
+COOLDOWN_WAIT_SECONDS = 20.0
+# Turns waiting for the same Profile resume spread over this long after its
+# cooldown ends: a burst in the same instant could earn the next 429.
+COOLDOWN_WAIT_SPREAD_SECONDS = 2.0
 
 # How long an idle branch keeps its account pin. A pin is only a routing
 # preference, so outliving Anthropic's prompt cache costs nothing; expiring too
@@ -746,6 +753,22 @@ def _capacity_exhaustion(snapshot, pool) -> tuple[bool, Optional[datetime]]:
     return True, min(deadlines) if deadlines else None
 
 
+def _first_cooldown_end(snapshot, now: datetime, fit, attempted: set,
+                        manual_ok: Optional[str]) -> Optional[datetime]:
+    """When the first Profile that is only cooling down, and that Rotation
+    could give this request to once it is back, can serve again. None when
+    there is no such Profile. Left out: one out of capacity or waiting on
+    funding, one set to leave whose Fable week is spent, one this conversation
+    does not fit, one this request already tried, and a manual-only one other
+    than `manual_ok`."""
+    ends = [rt.cooldown_until for rt in snapshot.profiles
+            if rt.state == ProfileState.COOLDOWN and rt.cooldown_until is not None
+            and not rt.budget_unavailable and not _out_of_capacity(rt) and not must_leave(rt, now)
+            and (rt.automatic or rt.profile_id == manual_ok)
+            and fits(rt, fit) and rt.profile_id not in attempted]
+    return min(ends) if ends else None
+
+
 def _exhaustion_message(resets_at: Optional[datetime]) -> str:
     if resets_at is None:
         return MESSAGE_ALL_EXHAUSTED
@@ -990,6 +1013,10 @@ class Gateway:
         # information; one per request would be the flood the exhaustion
         # announcement above already avoids.
         self._capacity_noted_at: dict = {}
+        # Monotonic time of the last Activity line about an Anthropic overload
+        # (see _note_overload). One for the whole pool, not per Profile: every
+        # Claude subscription reaches the same API.
+        self._overload_noted_at: Optional[float] = None
         # Profiles that took a 429 their ACCOUNT-level windows cannot explain,
         # so a per-model limit is the likely cause and the usage endpoint is
         # worth re-reading now instead of at the next 5-10 minute tick.
@@ -1327,6 +1354,7 @@ class Gateway:
         now = datetime.now(timezone.utc)
         attempted: set[str] = set()
         thinking_repair_attempted = False
+        waited = False
         previous_profile_id = self._current_profile_id
         is_subagent = project_attribution.is_subagent(headers)
         # Which conversation branch is this? None for anything that isn't
@@ -1370,7 +1398,9 @@ class Gateway:
         # Profile it waits for; set by the first wait.
         slot_deadline: Optional[float] = None
 
-        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))):
+        attempts_left = max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))
+        while attempts_left > 0:
+            attempts_left -= 1
             # The Profile a pinned request is held to: the pin itself, or —
             # for a subagent — the "Forced in subagents" Profile.
             held_to = forced_profile_id
@@ -1417,6 +1447,31 @@ class Gateway:
                     activity.record("rotation", f"{name} quota reset — eligible again")
                     notifications.notify_if_enabled("quota_reset", "Claude Unlimited",
                                                       f"{name} is available again.", pool.settings)
+
+            if (is_turn and not waited and decision.profile_id is None and forced_profile_id is None
+                    and (branch is not None or self._manual_profile_id is None)):
+                # Refusing a turn over a cooldown of a few seconds costs
+                # the user the turn, or part of the conversation when the
+                # accounts that are free cannot hold it and the client is
+                # asked to compact (below). Once per request, and not counted
+                # as an attempt. Side calls (token counting, the model list)
+                # are answered at once as before, and so is a "Take over"
+                # that is too small: no other account may replace it.
+                # The one manual-only Profile this turn could still get: the
+                # current one, or with per-branch routing only the one
+                # forced for subagents.
+                manual_ok = snapshot.current_profile_id
+                if branch is not None:
+                    subagent_profile = self._forced_subagent_profile(pool) if is_subagent else None
+                    manual_ok = subagent_profile.id if subagent_profile is not None else None
+                back_at = _first_cooldown_end(snapshot, now, fit, attempted, manual_ok)
+                wait = (back_at - datetime.now(timezone.utc)).total_seconds() if back_at is not None else None
+                if wait is not None and wait <= COOLDOWN_WAIT_SECONDS:
+                    waited = True
+                    attempts_left += 1
+                    time.sleep(max(wait, 0.0) + random.uniform(0.05, COOLDOWN_WAIT_SPREAD_SECONDS))
+                    now = datetime.now(timezone.utc)
+                    continue
 
             if decision.reason == "no_profile_fits_request" and guard is not None:
                 # Capacity exists; no account that may take this request can
@@ -1785,9 +1840,24 @@ class Gateway:
             old_rt = self._runtime.get(profile.id)
             old_state = old_rt.state if old_rt is not None else None
             with self._lock:
+                # A 529/503 from Anthropic says the API is overloaded, not that
+                # this account is, and every other Claude subscription reaches
+                # the same API. Cooling them one by one empties the pool and
+                # costs each branch its prompt cache, so the account is kept
+                # and the answer relayed as sent, which Claude Code retries.
+                # With an account of another kind free to take that retry, the
+                # cooldown stays: it is what sends the retry there. A pinned
+                # session never moves, so for it the cooldown buys nothing.
+                kept_in_overload = (
+                    profile.kind == "oauth" and isinstance(observation, ProviderUnavailable)
+                    and (forced_profile_id is not None or not self._another_kind_can_serve(fit)))
+                if kept_in_overload:
+                    observation = Unknown(status_code=resp.status)
                 self._observe(profile.id, observation, now)
                 if isinstance(observation, ProviderUnavailable):
                     self._unavailable_cause[profile.id] = "overloaded"
+            if kept_in_overload:
+                self._note_overload(profile, resp.status)
             self._maybe_request_usage_recheck(profile.id, observation)
             new_rt = self._runtime.get(profile.id)
             self._persist()
@@ -4236,6 +4306,32 @@ class Gateway:
                                 current_profile_id=self._current_profile_id)
         updated = record_credits(snapshot, profile_id, credits.has_credits, credits.balance)
         self._runtime = {rt.profile_id: rt for rt in updated.profiles}
+
+    def _another_kind_can_serve(self, fit: Optional[RequestFit]) -> bool:
+        """Whether Rotation could give this request to an account that is not
+        a Claude subscription (Codex, Grok, Gemini or an API key). One set to
+        leave on a spent Fable week counts: choose() still serves on it once
+        nothing else can. Caller holds the lock."""
+        return any(rt.kind not in (None, "oauth") and rt.state == ProfileState.ELIGIBLE
+                   and rt.automatic and fits(rt, fit)
+                   for rt in self._runtime.values())
+
+    # Say that Anthropic is overloaded at most this often.
+    _OVERLOAD_NOTE_INTERVAL_SECONDS = 600.0
+
+    def _note_overload(self, profile: Profile, status: int) -> None:
+        """The Activity line for an overload that changed no Profile's state,
+        and would otherwise leave no trace on the Dashboard. A client retries
+        a 529 many times over, so one line per interval, not one per answer.
+        Call WITHOUT self._lock held."""
+        with self._lock:
+            tick = _pin_clock()
+            if (self._overload_noted_at is not None
+                    and tick - self._overload_noted_at < self._OVERLOAD_NOTE_INTERVAL_SECONDS):
+                return
+            self._overload_noted_at = tick
+        activity.record("error", f"{profile.name} — Anthropic is overloaded (HTTP {status})",
+                         meta="answer passed on to the client, which retries; the account stays in rotation")
 
     def _no_eligible_cause(self, snapshot) -> tuple:
         """(error code, message) when no Profile can serve and quota is not
