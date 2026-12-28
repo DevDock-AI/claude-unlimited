@@ -106,6 +106,24 @@ def test_apply_import_adds_new_profile(env):
     assert env.get_token(pool.profiles[0].id) == "imported-tok-long"
 
 
+def test_apply_import_says_why_a_credential_could_not_be_saved(env, monkeypatch):
+    """Moving a setup to a server is where the store most often refuses."""
+    profile_repo.create_profile(name="X", kind="oauth", credential="tok-long-enough", account_uuid="u1")
+    bundle = ei.build_export_bundle(include_profiles=True, include_settings=False, include_activity=False,
+                                     passphrase="right-passphrase")
+    parsed = ei.import_bundle(bundle, passphrase="right-passphrase")
+
+    def refuse(profile_id, stored):
+        raise RuntimeError("no keyring here, run this command")
+    monkeypatch.setattr(env, "set_token", refuse)
+    with pytest.raises(ei.ExportImportError, match="'X'.*no keyring here, run this command"):
+        ei.apply_import(parsed, import_profiles=True, import_settings=False, conflict_strategy="use_imported")
+    profile_repo.reset_all_profiles()
+    with pytest.raises(ei.ExportImportError, match="no keyring here, run this command"):
+        ei.apply_import(parsed, import_profiles=True, import_settings=False)
+    assert load_pool().profiles == []
+
+
 def test_apply_import_keep_existing_skips_conflicting_profile(env):
     profile_repo.create_profile(name="Existing", kind="oauth", credential="original-tok-long", account_uuid="dup-uuid")
     bundle_profiles = [{
