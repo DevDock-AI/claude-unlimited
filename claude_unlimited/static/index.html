@@ -432,6 +432,9 @@
     .set-layout { grid-template-columns: 1fr; }
     .set-nav { position: static; flex-direction: row; overflow-x: auto; }
     .set-nav-item { white-space: nowrap; }
+    .set-panes .seg-row, .section-head.with-actions { flex-wrap: wrap; }
+    .set-panes .seg-row .seg-btn { flex-basis: auto; white-space: normal; }
+    .set-panes .section-actions { flex-shrink: 1; }
   }
   .section-head { padding: 16px 20px; border-bottom: 1px solid var(--border); }
   /* Opt-in, NOT applied to every head: most heads stack a title above a
@@ -530,6 +533,9 @@
   .model-map-table tr:last-child td { border-bottom: none; }
   /* The parity table's first column is now an editable Claude-model dropdown,
      not bold static text — let the select-input style stand. */
+  /* Up to eight columns of selects: with ChatGPT, Grok and Gemini accounts the
+     table is wider than its card on any screen, and .section clips. */
+  .parity-scroll { overflow-x: auto; }
   #parityTable td:first-child { font-weight: 400; }
   #parityTable td:last-child { width: 1%; white-space: nowrap; text-align: right; }
   .parity-del { display: inline-flex; align-items: center; justify-content: center;
@@ -1644,20 +1650,22 @@
           <div class="banner-btn" id="parityAddMissingBtn" data-i18n="settings.parity.add_missing">Add them</div>
         </div>
         <div class="field-sub" data-i18n="settings.parity.desc">The models listed here are exactly what Claude Code's model picker offers for Codex-served sessions. Each row maps a Claude model to a Codex model and reasoning effort; the Claude effort applies when a Claude account serves the request.</div>
-        <table class="model-map-table" id="parityTable">
-          <thead><tr>
-            <th data-i18n="settings.parity.col_claude_model">Claude model</th>
-            <th data-i18n="settings.parity.col_claude_effort">Claude effort</th>
-            <th data-i18n="modal.add_profile.codex_mapping_col_openai">OpenAI/Codex model</th>
-            <th data-i18n="settings.parity.col_codex_effort">Codex effort</th>
-            <th id="parityGrokModelTh" style="display:none" data-i18n="settings.grok_parity.col_model">Grok model</th>
-            <th id="parityGrokEffortTh" style="display:none" data-i18n="settings.grok_parity.col_effort">Grok effort</th>
-            <th id="parityGeminiModelTh" style="display:none" data-i18n="settings.gemini_parity.col_model">Gemini model</th>
-            <th id="parityGeminiEffortTh" style="display:none" data-i18n="settings.gemini_parity.col_effort">Gemini effort</th>
-            <th aria-hidden="true"></th>
-          </tr></thead>
-          <tbody id="parityRows"></tbody>
-        </table>
+        <div class="parity-scroll">
+          <table class="model-map-table" id="parityTable">
+            <thead><tr>
+              <th data-i18n="settings.parity.col_claude_model">Claude model</th>
+              <th data-i18n="settings.parity.col_claude_effort">Claude effort</th>
+              <th data-i18n="modal.add_profile.codex_mapping_col_openai">OpenAI/Codex model</th>
+              <th data-i18n="settings.parity.col_codex_effort">Codex effort</th>
+              <th id="parityGrokModelTh" style="display:none" data-i18n="settings.grok_parity.col_model">Grok model</th>
+              <th id="parityGrokEffortTh" style="display:none" data-i18n="settings.grok_parity.col_effort">Grok effort</th>
+              <th id="parityGeminiModelTh" style="display:none" data-i18n="settings.gemini_parity.col_model">Gemini model</th>
+              <th id="parityGeminiEffortTh" style="display:none" data-i18n="settings.gemini_parity.col_effort">Gemini effort</th>
+              <th aria-hidden="true"></th>
+            </tr></thead>
+            <tbody id="parityRows"></tbody>
+          </table>
+        </div>
         <div class="field-row">
           <div class="btn" id="parityAddBtn" data-i18n="settings.parity.add_row">+ Add model</div>
         </div>
