@@ -21,13 +21,12 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
-from . import grok_backend, openai_credential
+from . import grok_backend, openai_credential, self_launch
 from .codex_cli import (  # noqa: F401  (re-exported: one implementation for both CLIs)
     UsageTee, error_body, has_account_bound_items, looks_like_refused_ciphertext, relay,
     strip_account_bound, usage_limit_body,
@@ -189,7 +188,7 @@ def token_command() -> str:
     """The command grok runs to obtain its token (GROK_AUTH_PROVIDER_COMMAND):
     `claude-unlimited grok-token`, which prints TOKEN_ENV, the local credential
     the launcher put in the environment. Never a real xAI credential."""
-    argv = [sys.executable, "-m", "claude_unlimited", "grok-token"]
+    argv = self_launch.module_argv("grok-token")   # grok runs it in the user's project folder
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 

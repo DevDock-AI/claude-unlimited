@@ -66,6 +66,24 @@ def test_estimate_cost_includes_cache_write_tokens():
     assert cost == pytest.approx(2.50, abs=1e-6)
 
 
+@pytest.mark.parametrize("split, expected", [
+    ({"ephemeral_5m_input_tokens": 1_000_000, "ephemeral_1h_input_tokens": 0}, 2.50),
+    ({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000}, 4.00),
+    ({"ephemeral_5m_input_tokens": 750_000, "ephemeral_1h_input_tokens": 250_000}, 2.875),
+    ({"ephemeral_1h_input_tokens": 9_000_000}, 4.00),   # never more than the total written
+    ({"ephemeral_1h_input_tokens": -5}, 2.50),
+    ({"ephemeral_1h_input_tokens": "x"}, 2.50),
+    ({}, 2.50),
+    (None, 2.50),
+])
+def test_cache_writes_to_the_1_hour_cache_cost_the_1_hour_rate(split, expected):
+    cost = pricing.estimate_cost_usd("claude-sonnet-5", {
+        "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000,
+        "cache_creation": split,
+    })
+    assert cost == pytest.approx(expected, abs=1e-6)
+
+
 def test_estimate_cost_unknown_model_returns_none():
     assert pricing.estimate_cost_usd("totally-unknown-model", {"input_tokens": 100, "output_tokens": 100}) is None
 

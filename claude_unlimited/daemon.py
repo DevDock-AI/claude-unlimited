@@ -21,10 +21,12 @@ Security posture:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import platform
+import posixpath
 import secrets
 import signal
 import subprocess
@@ -39,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from . import db
@@ -50,6 +52,7 @@ from . import codex_cli
 from . import connection_test
 from . import context_window
 from . import daemon_installer
+from . import eco_forms
 from . import export_import
 from . import grok_cli
 from . import grok_models
@@ -66,6 +69,7 @@ from . import pricing
 from . import profiles as profile_repo
 from . import project_attribution
 from . import project_usage
+from . import self_launch
 from . import session_tokens
 from . import updater
 from . import usage_history
@@ -76,7 +80,31 @@ from .router import PoolSnapshot, branch_shares, spending_on_credits
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 4317
-ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost", "claude.unlimited"}
+ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}
+# The name of the optional hosts line in Settings. It is ours only while that
+# line is there: without it, whoever answers DNS on the network can point the
+# name at 127.0.0.1, and a page of theirs under it would be this Dashboard's
+# own origin (DNS rebinding), CSRF token included.
+HOSTS_FILE_NAME = "claude.unlimited"
+
+
+def _hosts_file() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "drivers", "etc", "hosts")
+    return Path("/etc/hosts")
+
+
+def _hosts_file_name_is_local() -> bool:
+    """Whether the hosts file, which a browser asks before DNS, gives
+    HOSTS_FILE_NAME loopback addresses only."""
+    try:
+        lines = _hosts_file().read_text(encoding="utf-8", errors="replace").splitlines()
+        rows = [line.split("#", 1)[0].split() for line in lines]
+        addresses = [ipaddress.ip_address(row[0]) for row in rows
+                     if HOSTS_FILE_NAME in (name.lower() for name in row[1:])]
+    except (OSError, ValueError):
+        return False
+    return bool(addresses) and all(address.is_loopback for address in addresses)
 
 
 class _Flight:
@@ -372,6 +400,8 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model
         "default_model": p.default_model,
         "force_model": p.force_model,
         "monthly_budget_cap": p.monthly_budget_cap,
+        "context_window": p.context_window,
+        "max_output_tokens": p.max_output_tokens,
         "token_threshold": p.token_threshold,
         "tag_color": p.tag_color,
         "account_uuid": p.account_uuid,
@@ -442,9 +472,11 @@ def _merge_deleted_profiles(rows: list[dict], profiles) -> list[dict]:
             gone.append(row)
     if not gone:
         return kept
+    costs = [r["cost_usd"] for r in gone if r["cost_usd"] is not None]
     merged = {
         "key": "__deleted__",
-        "cost_usd": round(sum(r.get("cost_usd") or 0 for r in gone), 6),
+        "cost_usd": round(sum(costs), 6) if costs else None,
+        "uncosted_events": sum(r["uncosted_events"] for r in gone),
         "tokens": sum(r.get("tokens") or 0 for r in gone),
         "requests": sum(r.get("requests") or 0 for r in gone),
         "share": round(sum(r.get("share") or 0 for r in gone), 1),
@@ -525,6 +557,23 @@ def _is_grok_cli_path(path: str) -> bool:
     return path == grok_cli.BASE_PATH or path.startswith(grok_cli.BASE_PATH + "/")
 
 
+# The local token is for model calls. These routes manage the account itself
+# and would take the credential the proxy puts on a request: the Admin API, and
+# the provider's own /api/ tree, which do_GET and do_POST keep for the
+# Dashboard and which an encoded letter ("/%61pi/oauth/profile") got past.
+# Everything else stays open: Claude Code calls many /v1/ routes, and more with
+# each release, so a list of the good ones would break it.
+_ACCOUNT_ROUTES = ("/api", "/v1/organizations")
+
+
+def _is_account_route(path: str) -> bool:
+    plain = path
+    for _ in range(3):   # a server decodes once; more only in case something in between decodes too
+        plain = unquote(plain)
+    plain = posixpath.normpath("/" + plain.replace("\\", "/").lstrip("/")).lower()
+    return any(plain == route or plain.startswith(route + "/") for route in _ACCOUNT_ROUTES)
+
+
 def _presented_local_credential(headers) -> str:
     """The local credential (the placeholder token or a session token) a
     proxy client presented. `Authorization` is read when it is there, with
@@ -573,6 +622,8 @@ def _proxy_error_payload(result) -> tuple:
         # Code's reactive compaction keys on the exact Anthropic envelope and
         # wording, so it is relayed RAW — invalid_request_error, no
         # [claude-unlimited] prefix.
+        error_type = "invalid_request_error"
+    elif result.error == "invalid_request":
         error_type = "invalid_request_error"
     else:
         # overloaded_error only when an upstream really said 503/529: Claude
@@ -653,10 +704,15 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     def _reject_bad_host(self) -> bool:
         host_header = (self.headers.get("Host") or "").split(":")[0]
-        if host_header not in ALLOWED_HOST_NAMES:
-            self._send_json(400, {"error": "invalid_host", "message": "Host header not recognized."})
-            return True
-        return False
+        if host_header in ALLOWED_HOST_NAMES:
+            return False
+        named = host_header == HOSTS_FILE_NAME
+        if named and _hosts_file_name_is_local():
+            return False
+        self._send_json(400, {"error": "invalid_host", "message": (
+            f"To use this name, add the line `127.0.0.1  {HOSTS_FILE_NAME}` to {_hosts_file()}; until then open "
+            "http://127.0.0.1 on the same port." if named else "Host header not recognized.")})
+        return True
 
     def _read_json_body(self, max_bytes: int = 1_000_000):
         length = int(self.headers.get("Content-Length", 0))
@@ -677,9 +733,21 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 break
             remaining -= len(chunk)
 
+    def _reject_unsendable_target(self) -> bool:
+        """True after answering a request whose target holds a character HTTP
+        does not allow there. http.client refuses to send it on, and that
+        refusal read as a network failure: one such request cooled every
+        account of the pool."""
+        if self.path.isascii() and self.path.isprintable():
+            return False
+        self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": (
+            "[claude-unlimited] The request path holds a character HTTP does not allow; percent-encode it.")}})
+        return True
+
     def _check_csrf(self) -> bool:
         token = self.headers.get("X-CSRF-Token", "")
-        if not secrets.compare_digest(token, _CSRF_TOKEN):
+        # compare_digest raises on a non-ASCII str, which is simply a wrong one
+        if not token.isascii() or not secrets.compare_digest(token, _CSRF_TOKEN):
             self._send_json(403, {"error": "csrf", "message": "Missing or invalid X-CSRF-Token header."})
             return False
         return True
@@ -687,12 +755,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     # ---- routes ----
 
     def do_GET(self) -> None:  # noqa: N802
-        if self._reject_bad_host():
+        if self._reject_bad_host() or self._reject_unsendable_target():
             return
         path = urlparse(self.path).path
 
         if path == "/health":
-            self._send_json(200, {"status": "ok", "version": __version__})
+            health = {"status": "ok", "version": __version__}
+            # The process is alive, so status and the 200 stay: service managers and
+            # `restart` go by them. No detail: this endpoint needs no login.
+            try:
+                load_pool()
+            except Exception:
+                health["degraded"] = "config_unreadable"
+            self._send_json(200, health)
             return
 
         if (path.rstrip("/") or "/") in _VIEW_ROUTES:
@@ -1030,6 +1105,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     "days": usage_history.daily_totals(
                         ranged, days=min(usage_history.RANGE_TO_SPAN_DAYS.get(range_key, 30), 182)),
                     "history_begins": usage_history.history_begins_at(),
+                    # Requests missing from every figure above, because the
+                    # store did not take their rows.
+                    "unsaved": db.unsaved_rows(),
                 }
             self._send_json(200, _single_flight(self.path, compute))
             return
@@ -1122,7 +1200,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self._reject_bad_host():
+        if self._reject_bad_host() or self._reject_unsendable_target():
             return
         path = urlparse(self.path).path
 
@@ -1294,6 +1372,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 profile_repo.update_credential(profile_id, credential)
             except profile_repo.ValidationError as exc:
                 self._send_json(400, {"error": "validation", "message": str(exc)})
+                return
+            except profile_repo.ProfileRepositoryError as exc:
+                self._send_json(500, {"error": "repository", "message": str(exc)})
                 return
             except (ValueError, TypeError) as exc:
                 self._send_json(400, {"error": "bad_request", "message": str(exc)})
@@ -1629,6 +1710,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         (grant,) = auth_result
 
         length = int(self.headers.get("Content-Length", 0) or 0)
+        if _is_account_route(path):
+            self._discard_body(length)
+            activity.record("error", "Request refused: an account route is not relayed", meta=repr(path[:200]))
+            self._send_json(403, {"type": "error", "error": {"type": "permission_error", "message": (
+                "[claude-unlimited] This route manages the account itself and is not relayed; the local token is "
+                "for model calls.")}})
+            return
         if length > MAX_REQUEST_BYTES:
             # Bigger than anything any provider takes, so don't hold it in
             # memory. The body is still read off the socket (and dropped): a
@@ -2170,7 +2258,8 @@ def _restart_for_update(port: int) -> bool:
 
     # Detached: hand off to a replacement that starts once the port is free.
     handoff = (
-        "import socket, subprocess, sys, time\n"
+        self_launch.DROP_CURRENT_FOLDER +
+        "import socket, subprocess, time\n"
         f"port = {int(port)}\n"
         "for _ in range(120):\n"
         "    s = socket.socket()\n"
@@ -2178,11 +2267,10 @@ def _restart_for_update(port: int) -> bool:
         "        s.bind(('127.0.0.1', port)); s.close(); break\n"
         "    except OSError:\n"
         "        s.close(); time.sleep(0.5)\n"
-        f"subprocess.Popen([{sys.executable!r}, '-m', 'claude_unlimited', 'start', "
-        f"'--port', str(port)], start_new_session=True)\n"
+        f"subprocess.Popen({self_launch.module_argv('start', '--port', str(int(port)))!r}, start_new_session=True)\n"
     )
     try:
-        subprocess.Popen([sys.executable, "-c", handoff], start_new_session=True,
+        subprocess.Popen([sys.executable, "-c", handoff], start_new_session=True, cwd=self_launch.safe_folder(),
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as exc:
         activity.record("error", "Update installed but the restart failed",
@@ -2482,10 +2570,16 @@ def _oauth_refresh_loop() -> None:
         except Exception:
             pass
         grok_cli.sweep_login_dirs(GROK_ACCOUNTS_DIR)   # a login a killed add-grok-account left behind
+        db.write_waiting()   # with no request coming in, nothing else would write them
 
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     server = make_server(host, port)
+    # Before the first request, and before anybody can change ECO's mode.
+    try:
+        eco_forms.begin(load_pool().settings.eco_tier)
+    except Exception:
+        pass  # an unreadable config: the first request that is shortened does it
     # Offline load (cache, else vendored snapshot) — synchronous but reads
     # one small local file, so startup never waits on the network. No fetch
     # happens here at all: refreshing is driven by `code` session launches
@@ -2523,7 +2617,6 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     threading.Thread(target=_oauth_refresh_loop, daemon=True).start()
     threading.Thread(target=_update_check_loop, daemon=True).start()
     threading.Thread(target=_usage_probe_loop, daemon=True, name="usage-probe").start()
-    print(f"CSRF token for this run (Dashboard needs it, never logged again): {_CSRF_TOKEN}")
     # Written on every start on every OS. Harmless where the installer
     # backend gets a pid another way (launchctl, systemctl), and the only
     # way the Windows Task Scheduler backend knows what to stop, since
@@ -2542,6 +2635,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.
+        db.write_waiting()   # the last chance for rows still in memory
         db.close_this_thread()
         try:
             PID_FILE.unlink(missing_ok=True)
