@@ -58,7 +58,9 @@ kind is not verified on the others — this is the project's most repeated defec
 - `observation.py` / `openai_observation.py` — turn a provider response into one of a small
   set of facts: usage snapshot, quota exhausted, rate limit, auth invalid, unavailable.
 - `proxy.py` / `upstream.py` — build and send the real upstream request, substitute the
-  credential, strip hop-by-hop headers, rewrite `metadata.user_id`. Also owns the request
+  credential, strip hop-by-hop headers, rewrite `metadata.user_id`. For Anthropic itself, leaves
+  out thinking blocks without a signature: another endpoint can write them, and Anthropic refuses
+  the whole request over one. Signed blocks are never touched up front. Also owns the request
   size limit per Profile kind (Anthropic Messages 32 MB, Codex/OpenAI 50 MB — the
   provider's own numbers); over it the daemon answers HTTP 413 `request_too_large` in
   Anthropic's envelope, which Claude Code recovers from by stripping images and compacting.
@@ -86,13 +88,16 @@ kind is not verified on the others — this is the project's most repeated defec
   via `asdict()` but load by explicit enumeration, so the load side is what drifts.
 - `profiles.py` — the only place config.json and the keychain are coordinated. Validates
   everything a caller may set, because `load_pool()` coerces on read.
-- `secret_store/` — credentials, one backend per OS behind one interface.
+- `secret_store/` — credentials, one backend per OS behind one interface. The Linux one
+  uses `encrypted_file.py` instead of the Secret Service once the user has chosen it on that
+  machine, never on its own ([ADR 0012](adr/0012-encrypted-file-secret-store-on-linux.md)).
 - `runtime_state.py` — the Dashboard-visible slice of live state, across restarts. A
   display cache: rotation state itself deliberately does not persist.
 - `usage_history.py` / `pricing.py` — per-request tokens, estimated cost, and the routing
   decision that picked the account.
 - `activity.py` — the append-only event log behind the Activity page.
-- `export_import.py` — encrypted bundles. The only user of `cryptography`.
+- `export_import.py` — encrypted bundles. The only user of `cryptography` besides
+  `secret_store/encrypted_file.py`.
 
 **Surface**
 
@@ -131,9 +136,20 @@ their own pointer, so they never move the account Claude Code is on.
 - It stays there — *sticky* — until it crosses its `switch_threshold` or hits a real quota
   limit.
 - A brief rate limit is a cooldown, never a state change away from eligible.
+- On an account whose requests are translated, a body that is not a JSON object is answered
+  with a 400. It says nothing about the account, so no Profile is cooled down for it.
 - A cooldown honours a real `Retry-After`; with none, it backs off exponentially, because
   retrying a rate-limited endpoint every minute never lets the window clear.
+- A 529 or 503 from Anthropic is an overload of the API, not of one account. It is relayed
+  as sent, and the Claude subscription that got it keeps its place, with no cooldown, unless
+  an account of another kind (Codex, Grok, Gemini, API key) is eligible and can hold the
+  request. Then it cools down as usual, so the client's retry goes there. A session pinned
+  with `--profile` always keeps its account.
 - When a window resets, the Profile rejoins rotation automatically.
+- A turn that finds no Profile able to serve, while one is only cooling down and back within
+  20 seconds, waits for it once instead of getting a 503, or instead of being told to compact
+  because the accounts that are free cannot hold the conversation. Waiting turns resume a
+  random moment apart, up to 2 seconds after the cooldown ends.
 - An account whose credential was rejected shows "needs re-auth" and tries its own refresh
   token to recover, rather than waiting for a manual re-login.
 
@@ -164,8 +180,10 @@ Precedence for one request, first match wins:
    with the lowest load per unit of weight, where the weight is its unused weekly quota per
    hour to the reset (`_branch_weights`: capped against the pool median, scaled by 5h
    headroom, a small floor for accounts without a weekly window), and the choice is
-   remembered as this branch's pin. Only in distribute mode, or for a subagent when a forced
-   Profile exists but is not currently eligible.
+   remembered as this branch's pin. A Claude Profile whose week is at 100% and has not reset
+   is passed over while another eligible Profile can take the branch; it stays `ELIGIBLE`
+   (extra usage can still serve it), so steps 2 and 5 are unaffected. Only in distribute mode,
+   or for a subagent when a forced Profile exists but is not currently eligible.
    (`branch_assigned`)
 5. **Normal rotation** — `router.choose()`, sticky-until-threshold.
 
@@ -297,7 +315,7 @@ if you are the first to run it elsewhere.
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| Credentials | Keychain ✅ | Secret Service | DPAPI |
+| Credentials | Keychain ✅ | Secret Service, or an encrypted file by choice | DPAPI |
 | Auto-start | launchd ✅ | systemd --user | Task Scheduler |
 | Notifications | osascript ✅ | notify-send | PowerShell toast |
 

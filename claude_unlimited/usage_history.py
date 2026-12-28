@@ -367,7 +367,11 @@ def events_in_last_days(days: int) -> list[UsageEvent]:
 # differ in any of these and a breakdown would move numbers into the wrong
 # bucket. The minute is what bounds the time error: every bucket edge the
 # helpers use (hour, local day, month) falls on a minute boundary.
-_AGGREGATE_KEY = """strftime('%Y-%m-%dT%H:%M:00+00:00', ts, 'utc'),
+#
+# No 'utc' modifier: `ts` carries its own offset, so strftime already reads it
+# as UTC. SQLite 3.46.0 to 3.50.x would take a "+00:00" time for local time
+# and shift it a second time.
+_AGGREGATE_KEY = """strftime('%Y-%m-%dT%H:%M:00+00:00', ts),
                     profile_id, project_id, model, requested_model,
                     eco_mode, speech_mode,
                     (cost_usd IS NULL), (COALESCE(eco_bytes_saved, 0) = 0)"""
@@ -395,7 +399,7 @@ def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) ->
             merged_requests=int(r["merged_requests"]),
         )
         for r in db.query(
-            f"""SELECT strftime('%Y-%m-%dT%H:%M:00+00:00', ts, 'utc') AS bucket_ts,
+            f"""SELECT strftime('%Y-%m-%dT%H:%M:00+00:00', ts) AS bucket_ts,
                        profile_id, project_id, model, requested_model, eco_mode, speech_mode,
                        SUM(input_tokens)  AS input_tokens,
                        SUM(output_tokens) AS output_tokens,
@@ -756,14 +760,16 @@ def speech_totals(events: list[UsageEvent]) -> dict:
 def totals(events: list[UsageEvent]) -> dict:
     """The headline figures for a period. `uncosted` is reported rather than
     hidden: a model with no published price contributes tokens but no cost,
-    and a total that silently omits it reads as cheaper than it was."""
+    and a total that silently omits it reads as cheaper than it was. When
+    nothing had a price the cost is None, not zero."""
     tokens_in = sum(e.input_tokens for e in events)
     tokens_out = sum(e.output_tokens for e in events)
     cache_write = sum(e.cache_creation_input_tokens for e in events)
     cache_read = sum(e.cache_read_input_tokens for e in events)
     billable = tokens_in + cache_write + cache_read
+    costs = [e.cost_usd for e in events if e.cost_usd is not None]
     return {
-        "cost_usd": round(sum(e.cost_usd or 0.0 for e in events), 4),
+        "cost_usd": round(sum(costs), 4) if costs or not events else None,
         "uncosted_events": sum(e.merged_requests for e in events if e.cost_usd is None),
         "requests": sum(e.merged_requests for e in events),
         "tokens": tokens_in + tokens_out + cache_write + cache_read,
@@ -779,7 +785,7 @@ def totals(events: list[UsageEvent]) -> dict:
 def split_by(events: list[UsageEvent], dimension: str, top: int = 6) -> list[dict]:
     """Ranked cost/token/request breakdown along one dimension, top-N plus a
     folded "Other" row. One shape for every dimension so the frontend renders
-    them all with a single helper."""
+    them all with a single helper. The cost is None when no request had a price."""
     keys = {"model": lambda e: e.model, "project": lambda e: e.project_id,
             "profile": lambda e: e.profile_id, "requested_model": lambda e: e.requested_model or e.model}
     pick = keys.get(dimension)
@@ -788,8 +794,10 @@ def split_by(events: list[UsageEvent], dimension: str, top: int = 6) -> list[dic
     rows: dict = {}
     for event in events:
         key = pick(event) or ""
-        row = rows.setdefault(key, {"key": key, "cost_usd": 0.0, "tokens": 0, "requests": 0})
+        row = rows.setdefault(key, {"key": key, "cost_usd": 0.0, "tokens": 0,
+                                    "requests": 0, "uncosted_events": 0})
         row["cost_usd"] += event.cost_usd or 0.0
+        row["uncosted_events"] += event.merged_requests if event.cost_usd is None else 0
         row["tokens"] += event.input_tokens + event.output_tokens
         row["requests"] += event.merged_requests
     ordered = sorted(rows.values(), key=lambda r: (-r["cost_usd"], -r["tokens"], r["key"]))
@@ -797,6 +805,7 @@ def split_by(events: list[UsageEvent], dimension: str, top: int = 6) -> list[dic
     if tail:
         head.append({"key": "", "other": True,
                      "cost_usd": sum(r["cost_usd"] for r in tail),
+                     "uncosted_events": sum(r["uncosted_events"] for r in tail),
                      "tokens": sum(r["tokens"] for r in tail),
                      "requests": sum(r["requests"] for r in tail)})
     # Rounded first, and the total taken from the rounded figures: `share` is
@@ -809,6 +818,8 @@ def split_by(events: list[UsageEvent], dimension: str, top: int = 6) -> list[dic
     total = sum(r["cost_usd"] for r in head) or 0.0
     for row in head:
         row["share"] = round(row["cost_usd"] / total * 100, 1) if total else 0.0
+        if row["requests"] == row["uncosted_events"]:
+            row["cost_usd"] = None
     return head
 
 

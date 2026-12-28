@@ -11,10 +11,10 @@ from __future__ import annotations
 import os
 import plistlib
 import subprocess
-import sys
 import time
 from pathlib import Path
 
+from .. import self_launch
 from ..config import STOP_TIMEOUT_SECONDS
 
 LABEL = "com.claude-unlimited.daemon"
@@ -47,7 +47,7 @@ def install(port: int) -> None:
 
     plist = {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, "-m", "claude_unlimited", "start", "--port", str(port)],
+        "ProgramArguments": self_launch.module_argv("start", "--port", str(port)),
         "RunAtLoad": True,
         "KeepAlive": True,
         "ProcessType": "Background",

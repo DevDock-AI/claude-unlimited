@@ -1,4 +1,5 @@
-"""Secret-store interface: set_token/get_token/delete_token/has_token.
+"""Secret-store interface: set_token/get_token/delete_token/has_token, plus
+store_in_use() and use_file_store() for the CLI.
 
 The single point that knows which OS backend to use. Every other module
 imports THIS package, never a specific backend module — see
@@ -21,8 +22,8 @@ if _SYSTEM == "Darwin":
     BACKEND_NAME = "macOS Keychain"
 elif _SYSTEM == "Linux":
     # UNVERIFIED — see linux_secretservice.py's module docstring.
-    from .linux_secretservice import delete_token, get_token, has_token, set_token
-    BACKEND_NAME = "Linux Secret Service (libsecret)"
+    from .linux_secretservice import NAME as BACKEND_NAME
+    from .linux_secretservice import delete_token, get_token, has_token, set_token, store_in_use, use_file_store
 elif _SYSTEM == "Windows":
     # UNVERIFIED — see windows_dpapi.py's module docstring.
     from .windows_dpapi import delete_token, get_token, has_token, set_token
@@ -35,4 +36,14 @@ else:
         "to add one."
     )
 
-__all__ = ["set_token", "get_token", "delete_token", "has_token", "BACKEND_NAME"]
+if _SYSTEM != "Linux":
+    def store_in_use() -> str:
+        """Where a credential saved now goes, as `doctor` prints it."""
+        return f"{BACKEND_NAME} backend loaded"
+
+    def use_file_store() -> str:
+        """Keeps credentials in an encrypted file on this machine from now on
+        and returns its directory. Only Linux has the choice."""
+        raise RuntimeError(f"only Linux has a choice of store; this machine uses {BACKEND_NAME}")
+
+__all__ = ["set_token", "get_token", "delete_token", "has_token", "store_in_use", "use_file_store", "BACKEND_NAME"]
