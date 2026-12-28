@@ -323,7 +323,9 @@ class ResponseTranslator:
     content_block_delta events as they arrive, never buffered to
     completion."""
 
-    message_id: str = "msg_openai_bridge"
+    # Its own for every answer: Claude Code joins assistant messages that carry
+    # the same id into one before it sends the conversation back.
+    message_id: str = field(default_factory=lambda: f"msg_{uuid.uuid4().hex}")
     model: str = ""
     _started: bool = False
     _current_block_index: int = -1
@@ -545,7 +547,7 @@ def assemble_message_from_sse(chunks: Iterator[bytes]) -> dict:
     safety decision.
     """
     message: dict = {
-        "id": "msg_openai_bridge", "type": "message", "role": "assistant",
+        "id": "", "type": "message", "role": "assistant",
         "model": "", "content": [], "stop_reason": "end_turn", "stop_sequence": None,
         "usage": {"input_tokens": 0, "output_tokens": 0},
     }

@@ -367,7 +367,11 @@ def events_in_last_days(days: int) -> list[UsageEvent]:
 # differ in any of these and a breakdown would move numbers into the wrong
 # bucket. The minute is what bounds the time error: every bucket edge the
 # helpers use (hour, local day, month) falls on a minute boundary.
-_AGGREGATE_KEY = """strftime('%Y-%m-%dT%H:%M:00+00:00', ts, 'utc'),
+#
+# No 'utc' modifier: `ts` carries its own offset, so strftime already reads it
+# as UTC. SQLite 3.46.0 to 3.50.x would take a "+00:00" time for local time
+# and shift it a second time.
+_AGGREGATE_KEY = """strftime('%Y-%m-%dT%H:%M:00+00:00', ts),
                     profile_id, project_id, model, requested_model,
                     eco_mode, speech_mode,
                     (cost_usd IS NULL), (COALESCE(eco_bytes_saved, 0) = 0)"""
@@ -395,7 +399,7 @@ def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) ->
             merged_requests=int(r["merged_requests"]),
         )
         for r in db.query(
-            f"""SELECT strftime('%Y-%m-%dT%H:%M:00+00:00', ts, 'utc') AS bucket_ts,
+            f"""SELECT strftime('%Y-%m-%dT%H:%M:00+00:00', ts) AS bucket_ts,
                        profile_id, project_id, model, requested_model, eco_mode, speech_mode,
                        SUM(input_tokens)  AS input_tokens,
                        SUM(output_tokens) AS output_tokens,
