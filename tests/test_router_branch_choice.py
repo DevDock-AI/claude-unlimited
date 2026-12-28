@@ -337,3 +337,76 @@ def test_a_two_account_pool_is_capped():
     shares = branch_shares(pool(weekly("imminent", 50.0, 1), weekly("b", 40.0, 140)), NOW)
     assert abs(shares["imminent"] - 0.75) < 0.01
     assert abs(shares["b"] - 0.25) < 0.01
+
+
+# ---- a Claude account whose week is full -----------------------------------
+
+def _counts_against_the_full_account():
+    """Enough branches elsewhere that the full account's floor weight would
+    win the next one."""
+    return {"roomy": 50}
+
+
+def test_a_claude_account_with_a_full_week_gets_no_new_branch_while_another_has_room():
+    from claude_unlimited.router import branch_shares
+    for kind in ("oauth", None):   # None reads as oauth
+        full = _rt("full", kind=kind, last_usage_percent=1.0, last_usage_percent_7d=100.0,
+                   resets_at_7d=NOW + timedelta(days=3))
+        snapshot = pool(full, weekly("roomy", 60.0, 72))
+        decision = choose_for_new_branch(snapshot, NOW, _counts_against_the_full_account())
+        assert (decision.profile_id, decision.reason) == ("roomy", "branch_assigned")
+        assert branch_shares(snapshot, NOW) == {"roomy": 1.0}   # what the Dashboard shows
+
+
+def test_a_full_week_is_still_used_when_no_other_account_has_room():
+    from claude_unlimited.router import branch_shares
+    snapshot = pool(weekly("full", 100.0, 72),
+                    p("spent", state=ProfileState.EXHAUSTED),
+                    p("manual", automatic=False))
+    assert choose_for_new_branch(snapshot, NOW).profile_id == "full"
+    assert branch_shares(snapshot, NOW) == {"full": 1.0}
+    # The other account already failed this request: failover still lands here.
+    pair = pool(weekly("full", 100.0, 72), weekly("roomy", 60.0, 72))
+    assert choose_for_new_branch(pair, NOW, exclude=frozenset({"roomy"})).profile_id == "full"
+
+
+def test_branches_still_spread_when_every_week_is_full():
+    snapshot = pool(weekly("a", 100.0, 72), weekly("b", 100.0, 72))
+    assert _place(snapshot, 4) == {"a": 2, "b": 2}
+
+
+def test_a_week_past_the_switch_threshold_but_not_full_still_takes_branches():
+    # The switch threshold is 98 here: the last percent of a paid week counts.
+    snapshot = pool(weekly("nearly", 99.9, 72), weekly("roomy", 60.0, 72))
+    assert choose_for_new_branch(snapshot, NOW, _counts_against_the_full_account()).profile_id == "nearly"
+
+
+def test_a_full_week_that_has_reset_counts_as_refilled():
+    snapshot = pool(weekly("refilled", 100.0, -1), weekly("roomy", 60.0, 72))
+    assert choose_for_new_branch(snapshot, NOW, _counts_against_the_full_account()).profile_id == "refilled"
+
+
+def test_a_codex_account_serving_a_full_week_on_credits_still_takes_branches():
+    # The user opted into paying for it, and a spent week without credits is
+    # EXHAUSTED already.
+    codex = _rt("codex", kind="codex", window_label="5h", last_usage_percent=10.0,
+                last_usage_percent_7d=100.0, resets_at_7d=NOW + timedelta(days=3),
+                may_spend_credits=True, credits_has=True)
+    snapshot = pool(codex, weekly("roomy", 60.0, 72))
+    assert choose_for_new_branch(snapshot, NOW, _counts_against_the_full_account()).profile_id == "codex"
+
+
+def test_a_full_week_is_a_better_place_than_an_account_asking_to_be_left():
+    # A branch on the leaving account would move again on its next request.
+    from claude_unlimited.observation import ModelWindow
+    leaving = _rt("leaving", kind="oauth", leave_on_fable_limit=True,
+                  model_usage=(ModelWindow(name="Fable", percent=100.0, resets_at=None),))
+    assert choose_for_new_branch(pool(leaving, weekly("full", 100.0, 72)), NOW).profile_id == "full"
+
+
+def test_normal_rotation_stays_on_an_account_whose_week_is_full():
+    from claude_unlimited.router import choose
+    snapshot = PoolSnapshot(profiles=[weekly("full", 100.0, 72), weekly("roomy", 60.0, 72)],
+                            current_profile_id="full")
+    decision = choose(snapshot, NOW)
+    assert (decision.profile_id, decision.reason) == ("full", "sticky")
