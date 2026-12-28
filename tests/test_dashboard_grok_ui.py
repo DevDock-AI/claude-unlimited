@@ -67,6 +67,12 @@ def test_the_model_table_merges_the_grok_list_by_claude_model_and_keeps_rows_onl
                                          {"claude_model": "claude-haiku-5-5", "model": "grok-y", "effort": "low"}]
 
 
+def test_the_profile_sort_list_follows_the_language(rendered):
+    assert rendered["profile_sort"] == {
+        "es": {"list": ["Prioridad", "Nombre", "Uso"], "closed": "Uso"},
+        "en": {"list": ["Priority", "Name", "Usage"], "closed": "Usage"}}
+
+
 def test_adding_a_row_seeds_its_grok_pair_and_save_and_reset_write_both_settings(rendered):
     assert rendered["map_after_add"][-1] == {"claude_model": "claude-fable-5-5", "model": "grok-y", "effort": "medium"}
     [saved] = rendered["map_save"]
