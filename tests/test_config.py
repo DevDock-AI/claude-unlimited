@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from claude_unlimited.config import Pool, Profile, save_pool, load_pool, DEFAULT_SWITCH_THRESHOLD, CONFIG_FILE
 
 
@@ -66,6 +68,41 @@ def test_save_pool_writes_atomically_no_leftover_tmp_file(tmp_path, monkeypatch)
     assert not (tmp_path / "config.json.tmp").exists()
     data = json.loads(cfg_file.read_text())
     assert data["profiles"][0]["id"] == "a"
+
+
+def test_a_save_keeps_the_settings_of_a_newer_version(tmp_path, monkeypatch):
+    # Going back to an older version must not cost what the newer one saved:
+    # the first token refresh rewrites the file, with no user involved.
+    monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr("claude_unlimited.config.CONFIG_FILE", cfg_file)
+    save_pool(Pool(profiles=[Profile(id="a", name="A"), Profile(id="b", name="B")]))
+    newer = json.loads(cfg_file.read_text())
+    newer["pool_groups"] = [{"name": "work"}]
+    newer["settings"]["quiet_hours"] = "22-06"
+    newer["profiles"][0]["region"] = "eu"
+    newer["profiles"][1]["region"] = "us"
+    cfg_file.write_text(json.dumps(newer))
+
+    pool = load_pool()
+    pool.settings.language = "de"
+    pool.profiles = [pool.get("b"), Profile(id="c", name="C")]
+    save_pool(pool)
+
+    saved = json.loads(cfg_file.read_text())
+    assert saved["pool_groups"] == [{"name": "work"}]
+    assert (saved["settings"]["quiet_hours"], saved["settings"]["language"]) == ("22-06", "de")
+    # Each Profile keeps its own; a deleted one takes its key with it.
+    assert [(p["id"], p.get("region")) for p in saved["profiles"]] == [("b", "us"), ("c", None)]
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"profiles": {}, "settings": []}', '{"profiles": [1, {"name": "x"}, {"id": []}]}'])
+def test_a_save_over_a_damaged_file_writes_what_it_was_given(tmp_path, monkeypatch, text):
+    monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
+    monkeypatch.setattr("claude_unlimited.config.CONFIG_FILE", tmp_path / "config.json")
+    (tmp_path / "config.json").write_text(text)
+    save_pool(Pool(profiles=[Profile(id="a", name="A")]))
+    assert [p.id for p in load_pool().profiles] == ["a"]
 
 
 def test_a_retired_codex_effort_in_a_saved_config_loads_as_its_equivalent(tmp_path, monkeypatch):
