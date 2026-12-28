@@ -201,6 +201,11 @@ async function setLanguage(code, { persist } = { persist: true }) {
     updateModeSelect._cuOptions = UPDATE_MODE_OPTIONS();
     updateModeSelect._cuRenderValue();
   }
+  const profileSortSelect = document.getElementById('profileSortSelect');
+  if (profileSortSelect && profileSortSelect._cuRenderValue) {
+    profileSortSelect._cuOptions = PROFILE_SORT_OPTIONS();
+    profileSortSelect._cuRenderValue();
+  }
   // Same treatment as updateModeSelect above — these are wired at module
   // load, before loadLocales() resolves, so their labels start out as raw
   // i18n keys until this runs.
@@ -831,6 +836,12 @@ function statsMoney(n) {
   return n < 1 && n > 0 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
 }
 
+/// A row's cost, and how many of its requests are missing from it.
+function statsRankValue(r, detail = `${r.share}%`) {
+  const value = r.cost_usd === null ? statsMoney(null) : `${statsMoney(r.cost_usd)} · ${detail}`;
+  return r.uncosted_events ? `${value} · ${t('stats.unpriced')}: ${r.uncosted_events}` : value;
+}
+
 function renderStatsRank(rows, { valueOf, metaOf }) {
   if (!rows || !rows.length) return `<div class="stats-empty">${esc(t('stats.no_data'))}</div>`;
   const max = Math.max(...rows.map((r) => r.cost_usd || 0), 0.0001);
@@ -958,7 +969,8 @@ function formatBytes(n) {
 
 function statsAxisLabel(iso, granularity) {
   if (!iso) return '';
-  const d = new Date(iso);
+  // Only hourly buckets carry a time; JS reads a bare date as UTC midnight (see chartBucketLabel).
+  const d = new Date(granularity === 'hour' ? iso : iso + 'T00:00:00');
   if (isNaN(d.getTime())) return String(iso);
   if (granularity === 'hour') return `${String(d.getHours()).padStart(2, '0')}:00`;
   if (granularity === 'month') return d.toLocaleDateString(undefined, { month: 'short' });
@@ -1132,24 +1144,24 @@ async function loadStats(opts = {}) {
     <div class="stats-cols" style="margin-top:10px">
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_model'))}</div>
-        ${renderStatsRank(data.by_model, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_model, { valueOf: (r) => statsRankValue(r),
                                            metaOf: (r) => `${formatTokenCount(r.tokens)} · ${r.requests}` })}
       </div>
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_project'))}</div>
-        ${renderStatsRank(data.by_project, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_project, { valueOf: (r) => statsRankValue(r),
                                              metaOf: (r) => `${r.requests} ${t('stats.requests_word')}` })}
       </div>
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_account'))}</div>
-        ${renderStatsRank(data.by_profile, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_profile, { valueOf: (r) => statsRankValue(r),
                                              metaOf: (r) => r.kind || '' })}
       </div>
     </div>
 
     <div class="panel" style="margin-top:10px">
       <div class="panel-title">${esc(t('stats.asked_for'))}</div>
-      ${renderStatsRank(data.by_requested_model, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.requests}` })}
+      ${renderStatsRank(data.by_requested_model, { valueOf: (r) => statsRankValue(r, r.requests) })}
     </div>
 
     <div class="stats-cols stats-trio">
@@ -2250,6 +2262,8 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_default_model_input').value = p.default_model || '';
   document.getElementById('pd_credential_input').value = ''; // never pre-filled — the daemon never sends the real secret back
   document.getElementById('pd_budget_input').value = p.monthly_budget_cap != null ? p.monthly_budget_cap.toFixed(2) : '';
+  document.getElementById('pd_context_window_input').value = p.context_window != null ? p.context_window : '';
+  document.getElementById('pd_max_output_tokens_input').value = p.max_output_tokens != null ? p.max_output_tokens : '';
 
   document.getElementById('pd_codex_fields').style.display = isCodex ? '' : 'none';
   if (isCodex) loadCodexMapping();
@@ -2397,6 +2411,10 @@ async function saveProfileDetail() {
     payload.default_model = document.getElementById('pd_default_model_input').value.trim() || null;
     const rawBudget = document.getElementById('pd_budget_input').value.replace(/[^0-9.]/g, '');
     payload.monthly_budget_cap = rawBudget === '' ? null : Number(rawBudget);
+    const rawWindow = document.getElementById('pd_context_window_input').value.trim();
+    payload.context_window = rawWindow === '' ? null : Math.round(Number(rawWindow));
+    const rawOutput = document.getElementById('pd_max_output_tokens_input').value.trim();
+    payload.max_output_tokens = rawOutput === '' ? null : Math.round(Number(rawOutput));
   }
   if (isCodex) {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
@@ -4546,11 +4564,13 @@ document.querySelectorAll('#profileStatusFilters .filter-chip').forEach((chip) =
     loadProfilesTable();
   });
 });
-setupSelectInput(document.getElementById('profileSortSelect'), [
+const PROFILE_SORT_OPTIONS = () => [
   { value: 'priority', label: t('profiles.sort_priority') },
   { value: 'name', label: t('profiles.sort_name') },
   { value: 'usage', label: t('profiles.sort_usage') },
-], (value) => { _profileSort = value; loadProfilesTable(); });
+];
+setupSelectInput(document.getElementById('profileSortSelect'), PROFILE_SORT_OPTIONS(),
+  (value) => { _profileSort = value; loadProfilesTable(); });
 
 // Activity page: export + date range
 document.getElementById('activityExportBtn').addEventListener('click', exportActivityLog);

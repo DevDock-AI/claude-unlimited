@@ -254,9 +254,8 @@ def _ensure_windows_alias() -> None:
     if not src.exists():
         return
     try:
-        text = src.read_text(encoding="ascii", errors="ignore")
-        (windows_apps / "cu.cmd").write_text(
-            text.replace("claude-unlimited.exe", "cu.exe"), encoding="ascii")
+        (windows_apps / "cu.cmd").write_bytes(
+            src.read_bytes().replace(b"claude-unlimited.exe", b"cu.exe"))
     except OSError:
         pass
 

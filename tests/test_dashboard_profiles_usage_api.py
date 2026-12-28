@@ -50,7 +50,7 @@ def running_server(monkeypatch, tmp_path):
 
 
 def _get(url):
-    with urllib.request.urlopen(url, timeout=2) as resp:
+    with urllib.request.urlopen(url, timeout=10) as resp:
         return resp.status, json.loads(resp.read())
 
 

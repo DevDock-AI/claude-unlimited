@@ -50,6 +50,7 @@ from . import codex_cli
 from . import connection_test
 from . import context_window
 from . import daemon_installer
+from . import eco_forms
 from . import export_import
 from . import grok_cli
 from . import grok_models
@@ -372,6 +373,8 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model
         "default_model": p.default_model,
         "force_model": p.force_model,
         "monthly_budget_cap": p.monthly_budget_cap,
+        "context_window": p.context_window,
+        "max_output_tokens": p.max_output_tokens,
         "token_threshold": p.token_threshold,
         "tag_color": p.tag_color,
         "account_uuid": p.account_uuid,
@@ -442,9 +445,11 @@ def _merge_deleted_profiles(rows: list[dict], profiles) -> list[dict]:
             gone.append(row)
     if not gone:
         return kept
+    costs = [r["cost_usd"] for r in gone if r["cost_usd"] is not None]
     merged = {
         "key": "__deleted__",
-        "cost_usd": round(sum(r.get("cost_usd") or 0 for r in gone), 6),
+        "cost_usd": round(sum(costs), 6) if costs else None,
+        "uncosted_events": sum(r["uncosted_events"] for r in gone),
         "tokens": sum(r.get("tokens") or 0 for r in gone),
         "requests": sum(r.get("requests") or 0 for r in gone),
         "share": round(sum(r.get("share") or 0 for r in gone), 1),
@@ -574,6 +579,8 @@ def _proxy_error_payload(result) -> tuple:
         # wording, so it is relayed RAW — invalid_request_error, no
         # [claude-unlimited] prefix.
         error_type = "invalid_request_error"
+    elif result.error == "invalid_request":
+        error_type = "invalid_request_error"
     else:
         # overloaded_error only when an upstream really said 503/529: Claude
         # Code reports any other as "Repeated 529 Overloaded errors", hiding
@@ -692,7 +699,14 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
 
         if path == "/health":
-            self._send_json(200, {"status": "ok", "version": __version__})
+            health = {"status": "ok", "version": __version__}
+            # The process is alive, so status and the 200 stay: service managers and
+            # `restart` go by them. No detail: this endpoint needs no login.
+            try:
+                load_pool()
+            except Exception:
+                health["degraded"] = "config_unreadable"
+            self._send_json(200, health)
             return
 
         if (path.rstrip("/") or "/") in _VIEW_ROUTES:
@@ -1294,6 +1308,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 profile_repo.update_credential(profile_id, credential)
             except profile_repo.ValidationError as exc:
                 self._send_json(400, {"error": "validation", "message": str(exc)})
+                return
+            except profile_repo.ProfileRepositoryError as exc:
+                self._send_json(500, {"error": "repository", "message": str(exc)})
                 return
             except (ValueError, TypeError) as exc:
                 self._send_json(400, {"error": "bad_request", "message": str(exc)})
@@ -2486,6 +2503,11 @@ def _oauth_refresh_loop() -> None:
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     server = make_server(host, port)
+    # Before the first request, and before anybody can change ECO's mode.
+    try:
+        eco_forms.begin(load_pool().settings.eco_tier)
+    except Exception:
+        pass  # an unreadable config: the first request that is shortened does it
     # Offline load (cache, else vendored snapshot) — synchronous but reads
     # one small local file, so startup never waits on the network. No fetch
     # happens here at all: refreshing is driven by `code` session launches
