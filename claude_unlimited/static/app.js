@@ -129,6 +129,9 @@ function setLiveHtml(el, html, onRendered) {
 
   const template = document.createElement('template');
   template.innerHTML = html;
+  // Morphing drops every attribute the new markup lacks, so the keyboard
+  // semantics have to be in it, or a redrawn row loses them.
+  applyA11ySemantics(template.content);
 
   if (isFirstRender || prefersReducedMotion()) {
     // Nothing to visually preserve yet (or reduced-motion preference set) —
@@ -200,6 +203,11 @@ async function setLanguage(code, { persist } = { persist: true }) {
   if (updateModeSelect && updateModeSelect._cuRenderValue) {
     updateModeSelect._cuOptions = UPDATE_MODE_OPTIONS();
     updateModeSelect._cuRenderValue();
+  }
+  const profileSortSelect = document.getElementById('profileSortSelect');
+  if (profileSortSelect && profileSortSelect._cuRenderValue) {
+    profileSortSelect._cuOptions = PROFILE_SORT_OPTIONS();
+    profileSortSelect._cuRenderValue();
   }
   // Same treatment as updateModeSelect above — these are wired at module
   // load, before loadLocales() resolves, so their labels start out as raw
@@ -476,14 +484,19 @@ function wireCursorGlow() {
 const INTERACTIVE_SELECTOR = [
   '.rail-item', '.btn', '.seg-btn', '.toggle', '.mini-chart-opt', '.mini-metric-opt',
   '.copy-btn', '.kebab-btn', '.set-nav-item', '.toast-close',
+  '.rail-lang', '.rail-widget', '.filter-chip', '.threshold-chip', '.seg2-item',
+  '.select-input', '.select-pop-item', '.menu-item', '.type-card', '.stepper-btn',
+  '.advanced-toggle', '.close-btn', '.banner-btn', '.checkbox', '.dropzone', '.file-change',
 ].join(',');
 
 // A toggle is a switch, not a button: a screen reader has to be able to say
-// whether it is on, which role="button" cannot express.
+// whether it is on, which role="button" cannot express. The same goes for the
+// checkboxes, whose click is handled by the row around them.
 const SWITCH_SELECTOR = '.toggle';
+const CHECKBOX_SELECTOR = '.checkbox';
 
 function applyA11ySemantics(root) {
-  const scope = root && root.nodeType === 1 ? root : document;
+  const scope = root && root.querySelectorAll ? root : document;
   const nodes = [];
   if (scope.matches && scope.matches(INTERACTIVE_SELECTOR)) nodes.push(scope);
   if (scope.querySelectorAll) nodes.push(...scope.querySelectorAll(INTERACTIVE_SELECTOR));
@@ -494,10 +507,12 @@ function applyA11ySemantics(root) {
       // the source of truth for aria-checked.
       el.setAttribute('aria-checked', el.classList.contains('off') ? 'false' : 'true');
     }
+    const isCheckbox = el.matches(CHECKBOX_SELECTOR);
+    if (isCheckbox) el.setAttribute('aria-checked', el.classList.contains('on') ? 'true' : 'false');
     // A real <button> already has all of this; adding role/tabindex to one is
     // noise at best and wrong at worst.
     if (el.tagName === 'BUTTON') continue;
-    if (!el.hasAttribute('role')) el.setAttribute('role', isSwitch ? 'switch' : 'button');
+    if (!el.hasAttribute('role')) el.setAttribute('role', isSwitch ? 'switch' : isCheckbox ? 'checkbox' : 'button');
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
   }
 }
@@ -508,7 +523,7 @@ function applyA11ySemantics(root) {
 // `.field-group` holding a `.field-label` div next to its input, which looks
 // right and says nothing to a screen reader. Rather than restructure the
 // markup, point each input at the label text that is already there.
-const LABELLABLE_SELECTOR = 'input:not([type=hidden]), select, textarea';
+const LABELLABLE_SELECTOR = 'input:not([type=hidden]), select, textarea, .checkbox';
 
 function applyInputLabels(root) {
   const scope = root && root.nodeType === 1 ? root : document;
@@ -521,7 +536,8 @@ function applyInputLabels(root) {
     if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby')) continue;
     if (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) continue;
 
-    const label = el.closest('.field-group, .field-row, .input-row')?.querySelector('.field-label, .field-title');
+    const label = el.closest('.field-group, .field-row, .input-row, .check-row')
+      ?.querySelector('.field-label, .field-title, .check-title');
     if (label) {
       if (!label.id) label.id = `lbl-${Math.random().toString(36).slice(2, 9)}`;
       el.setAttribute('aria-labelledby', label.id);
@@ -546,6 +562,26 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   el.click();
 });
+
+// A popup is appended to the end of <body>, far from the control that opened
+// it in the tab order. So the focus moves into it, the arrow keys move through
+// it, and Escape or Tab closes it and goes back to that control.
+function wirePopupKeys(pop, anchor, close) {
+  const items = [...pop.querySelectorAll('[tabindex]')];
+  pop.addEventListener('keydown', (e) => {
+    const at = items.indexOf(document.activeElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (next !== undefined) {
+      e.preventDefault();
+      items[(next + items.length) % items.length].focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.stopPropagation();   // Escape would also close the dialog underneath
+      close();
+      anchor.focus({ preventScroll: true });   // Tab then moves on from there
+    }
+  });
+  (items.find((item) => item.classList.contains('sel')) || items[0])?.focus();
+}
 
 // Re-apply to anything JS renders, and keep aria-checked in step with the
 // `.off` class that the toggles actually use.
@@ -831,6 +867,12 @@ function statsMoney(n) {
   return n < 1 && n > 0 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
 }
 
+/// A row's cost, and how many of its requests are missing from it.
+function statsRankValue(r, detail = `${r.share}%`) {
+  const value = r.cost_usd === null ? statsMoney(null) : `${statsMoney(r.cost_usd)} · ${detail}`;
+  return r.uncosted_events ? `${value} · ${t('stats.unpriced')}: ${r.uncosted_events}` : value;
+}
+
 function renderStatsRank(rows, { valueOf, metaOf }) {
   if (!rows || !rows.length) return `<div class="stats-empty">${esc(t('stats.no_data'))}</div>`;
   const max = Math.max(...rows.map((r) => r.cost_usd || 0), 0.0001);
@@ -958,7 +1000,8 @@ function formatBytes(n) {
 
 function statsAxisLabel(iso, granularity) {
   if (!iso) return '';
-  const d = new Date(iso);
+  // Only hourly buckets carry a time; JS reads a bare date as UTC midnight (see chartBucketLabel).
+  const d = new Date(granularity === 'hour' ? iso : iso + 'T00:00:00');
   if (isNaN(d.getTime())) return String(iso);
   if (granularity === 'hour') return `${String(d.getHours()).padStart(2, '0')}:00`;
   if (granularity === 'month') return d.toLocaleDateString(undefined, { month: 'short' });
@@ -1096,7 +1139,7 @@ async function loadStats(opts = {}) {
   // readout sticks. Only re-render when the payload actually changed.
   const fingerprint = JSON.stringify([
     _statsRange, data.totals, (data.buckets || []).map((b) => [b.date || b.label, b.cost_usd]),
-    (data.series || []).map((s) => [s.kind, s.points]),
+    (data.series || []).map((s) => [s.kind, s.points]), data.unsaved,
   ]);
   if (fingerprint === _statsFingerprint && _statsPlot) return;
   _statsFingerprint = fingerprint;
@@ -1108,7 +1151,12 @@ async function loadStats(opts = {}) {
   const peak = Math.max(...(data.buckets || []).map((b) => b.cost_usd || 0), 0);
   const began = data.history_begins ? new Date(data.history_begins).toLocaleDateString() : null;
 
+  const unsaved = data.unsaved || {};
+  const missing = [['stats.rows_waiting', unsaved.waiting], ['stats.rows_dropped', unsaved.dropped]]
+    .filter(([, n]) => n).map(([key, n]) => t(key).replace('{n}', n)).join(' ');
+
   setLiveHtml(el, `
+    ${missing ? `<div class="stats-note" style="margin:0 0 12px">${esc(missing)}</div>` : ''}
     <div class="stats-hero">
       <div class="panel">
         <div class="panel-title">${esc(t('stats.total'))}</div>
@@ -1132,24 +1180,24 @@ async function loadStats(opts = {}) {
     <div class="stats-cols" style="margin-top:10px">
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_model'))}</div>
-        ${renderStatsRank(data.by_model, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_model, { valueOf: (r) => statsRankValue(r),
                                            metaOf: (r) => `${formatTokenCount(r.tokens)} · ${r.requests}` })}
       </div>
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_project'))}</div>
-        ${renderStatsRank(data.by_project, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_project, { valueOf: (r) => statsRankValue(r),
                                              metaOf: (r) => `${r.requests} ${t('stats.requests_word')}` })}
       </div>
       <div class="panel">
         <div class="panel-title">${esc(t('stats.by_account'))}</div>
-        ${renderStatsRank(data.by_profile, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.share}%`,
+        ${renderStatsRank(data.by_profile, { valueOf: (r) => statsRankValue(r),
                                              metaOf: (r) => r.kind || '' })}
       </div>
     </div>
 
     <div class="panel" style="margin-top:10px">
       <div class="panel-title">${esc(t('stats.asked_for'))}</div>
-      ${renderStatsRank(data.by_requested_model, { valueOf: (r) => `${statsMoney(r.cost_usd)} · ${r.requests}` })}
+      ${renderStatsRank(data.by_requested_model, { valueOf: (r) => statsRankValue(r, r.requests) })}
     </div>
 
     <div class="stats-cols stats-trio">
@@ -2061,9 +2109,10 @@ function openProfileKebabMenu(anchorBtn, profileId) {
 
   const pop = document.createElement('div');
   pop.className = 'menu-pop';
+  pop.setAttribute('role', 'menu');
   pop.innerHTML = items.map((it) => it.divider
     ? '<div class="menu-divider"></div>'
-    : `<div class="menu-item ${it.danger ? 'danger' : ''}" data-menu-action="${it.action}" ${it.title ? `title="${esc(it.title)}"` : ''}>
+    : `<div class="menu-item ${it.danger ? 'danger' : ''}" role="menuitem" tabindex="-1" data-menu-action="${it.action}" ${it.title ? `title="${esc(it.title)}"` : ''}>
          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${it.icon}</svg>
          ${esc(it.label)}
        </div>`
@@ -2074,11 +2123,14 @@ function openProfileKebabMenu(anchorBtn, profileId) {
   pop.style.top = `${window.scrollY + rect.bottom + 6}px`;
   pop.style.left = `${Math.min(window.scrollX + rect.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 12)}px`;
 
+  wirePopupKeys(pop, anchorBtn, closeKebabMenu);
   pop.querySelectorAll('[data-menu-action]').forEach((item) => {
     item.addEventListener('click', async (e) => {
       e.stopPropagation();
       const action = item.dataset.menuAction;
       closeKebabMenu();
+      // Before the action, so that a dialog it opens gives the focus back here.
+      anchorBtn.focus({ preventScroll: true });
       if (action === 'edit') openProfileDetailModal(profileId);
       if (action === 'activity') switchView('activity');
       if (action === 'toggle') {
@@ -2250,6 +2302,8 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_default_model_input').value = p.default_model || '';
   document.getElementById('pd_credential_input').value = ''; // never pre-filled — the daemon never sends the real secret back
   document.getElementById('pd_budget_input').value = p.monthly_budget_cap != null ? p.monthly_budget_cap.toFixed(2) : '';
+  document.getElementById('pd_context_window_input').value = p.context_window != null ? p.context_window : '';
+  document.getElementById('pd_max_output_tokens_input').value = p.max_output_tokens != null ? p.max_output_tokens : '';
 
   document.getElementById('pd_codex_fields').style.display = isCodex ? '' : 'none';
   if (isCodex) loadCodexMapping();
@@ -2397,6 +2451,10 @@ async function saveProfileDetail() {
     payload.default_model = document.getElementById('pd_default_model_input').value.trim() || null;
     const rawBudget = document.getElementById('pd_budget_input').value.replace(/[^0-9.]/g, '');
     payload.monthly_budget_cap = rawBudget === '' ? null : Number(rawBudget);
+    const rawWindow = document.getElementById('pd_context_window_input').value.trim();
+    payload.context_window = rawWindow === '' ? null : Math.round(Number(rawWindow));
+    const rawOutput = document.getElementById('pd_max_output_tokens_input').value.trim();
+    payload.max_output_tokens = rawOutput === '' ? null : Math.round(Number(rawOutput));
   }
   if (isCodex) {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
@@ -2900,6 +2958,8 @@ function renderActivityFilters() {
     chip.addEventListener('click', () => {
       _activityFilter = chip.dataset.filter || null;
       renderActivityFilters();
+      applyA11ySemantics(el);
+      el.querySelector('.filter-chip.on').focus({ preventScroll: true });   // the picked chip is a new node
       loadActivity();
     });
   });
@@ -2976,7 +3036,8 @@ function setupSelectInput(el, options, onChange) {
     el.classList.add('open');
     const pop = document.createElement('div');
     pop.className = 'select-pop';
-    pop.innerHTML = el._cuOptions.map((o) => `<div class="select-pop-item ${o.value === el.dataset.value ? 'sel' : ''}" data-value="${esc(o.value)}">${esc(o.label)}</div>`).join('');
+    pop.setAttribute('role', 'listbox');
+    pop.innerHTML = el._cuOptions.map((o) => `<div class="select-pop-item ${o.value === el.dataset.value ? 'sel' : ''}" role="option" tabindex="-1" aria-selected="${o.value === el.dataset.value}" data-value="${esc(o.value)}">${esc(o.label)}</div>`).join('');
     // Appended to <body> as position:fixed rather than nested inside `el`:
     // a trigger inside an overflow:hidden card (.section, .table) would
     // otherwise have its popup clipped by that ancestor.
@@ -3002,9 +3063,11 @@ function setupSelectInput(el, options, onChange) {
         el.dataset.value = item.dataset.value;
         el._cuRenderValue();
         closeAllSelectPops();
+        el.focus({ preventScroll: true });
         onChange(item.dataset.value);
       });
     });
+    wirePopupKeys(pop, el, closeAllSelectPops);
   });
 }
 
@@ -4546,11 +4609,13 @@ document.querySelectorAll('#profileStatusFilters .filter-chip').forEach((chip) =
     loadProfilesTable();
   });
 });
-setupSelectInput(document.getElementById('profileSortSelect'), [
+const PROFILE_SORT_OPTIONS = () => [
   { value: 'priority', label: t('profiles.sort_priority') },
   { value: 'name', label: t('profiles.sort_name') },
   { value: 'usage', label: t('profiles.sort_usage') },
-], (value) => { _profileSort = value; loadProfilesTable(); });
+];
+setupSelectInput(document.getElementById('profileSortSelect'), PROFILE_SORT_OPTIONS(),
+  (value) => { _profileSort = value; loadProfilesTable(); });
 
 // Activity page: export + date range
 document.getElementById('activityExportBtn').addEventListener('click', exportActivityLog);

@@ -155,6 +155,23 @@ def test_a_rejected_model_falls_back_to_the_next_one(monkeypatch):
     assert _sent_model(conns[1]) == "gpt-6.1-terra"     # first rung below it
 
 
+@pytest.mark.parametrize("kind, base_url, model, tries", [
+    ("codex", "https://models.example/v1", "qwen4", 1),
+    ("grok", "https://models.example/v1", "qwen4", 1),
+    ("codex", "https://models.example/v1", "gpt-6.1-sol", 2),   # a gateway to the provider's own models
+    ("codex", None, "a-retired-model", 2),
+])
+def test_only_a_model_of_the_provider_is_replaced_on_the_users_own_server(monkeypatch, kind, base_url, model, tries):
+    conns = _install_fake_connections(monkeypatch, [_model_error("model not found", 404), _ok()])
+    profile = _subscription_profile(kind=kind, auth_mode="api_key", base_url=base_url, codex_model=model)
+
+    result = run(profile, _cred(), b'{"messages": [{"role": "user", "content": "hi"}]}')
+    list(result.body_chunks)
+
+    assert _sent_model(conns[0]) == model
+    assert (len(conns), result.status) == (tries, 404 if tries == 1 else 200)
+
+
 def test_a_working_substitution_is_reused_on_the_next_request(monkeypatch):
     conns = _install_fake_connections(monkeypatch, [
         _model_error("The model `gpt-6.1-sol` does not exist."), _ok(), _ok(),
@@ -415,13 +432,14 @@ def test_run_treats_a_non_json_credential_as_a_bare_token_not_an_error(monkeypat
     assert FakeHTTPSConnection.last_instance.requests[0]["headers"]["Authorization"] == "Bearer not-json-at-all"
 
 
-def test_run_raises_bridge_error_on_malformed_request_body(monkeypatch):
+@pytest.mark.parametrize("body", [b"not json", b'{"model": "\xff"}', b"[]", b"null"])
+def test_run_refuses_a_body_that_is_not_a_json_object(monkeypatch, body):
     events = [{"type": "response.completed", "response": {"usage": {}}}]
     _install_fake_connection(monkeypatch, FakeHTTPResponse(200, {}, _sse_body(events)))
     profile = _subscription_profile()
     cred = encode(StoredOpenAICredential(access_token="tok-a", refresh_token=None, account_id="acct-1", id_token=None))
-    with pytest.raises(OpenAIBridgeError):
-        run(profile, cred, b"not json")
+    with pytest.raises(bridge_module.InvalidRequestError):
+        run(profile, cred, body)
 
 
 class FakeSecretStore:
@@ -1019,3 +1037,65 @@ def test_a_gemini_key_refused_every_model_counts_as_a_bad_key(monkeypatch):
     assert result.status == 403 and len(conns) == len(gemini_models.LADDER)
     assert isinstance(gemini_backend.classify(403, {}, datetime.now(timezone.utc), error_text=result.error_text),
                       AuthInvalid)
+
+
+def test_a_stream_that_closes_without_a_terminal_event_ends_in_an_error(monkeypatch):
+    """A clean close, not a truncated one: nothing raises, so the client used
+    to get half an answer and no message_stop."""
+    chunks = _run_stream(monkeypatch, FakeHTTPResponse(200, {}, _sse_body([
+        {"type": "response.created", "response": {}},
+        {"type": "response.output_item.added", "item": {"type": "message"}},
+        {"type": "response.output_text.delta", "delta": "half an ans"},
+    ])))
+    assert chunks.count(b"event: error") == 1
+    assert b"message_stop" not in chunks
+
+
+def test_a_connection_lost_after_the_whole_answer_is_not_an_error(monkeypatch):
+    class LostAfterTheAnswer(FakeHTTPResponse):
+        def read(self, n=None):
+            chunk = super().read(n)
+            if not chunk:
+                raise ConnectionResetError("connection reset by peer")
+            return chunk
+
+    chunks = _run_stream(monkeypatch, LostAfterTheAnswer(200, {}, _sse_body([
+        {"type": "response.created", "response": {}}, {"type": "response.completed", "response": {}}])))
+    assert chunks.rstrip().endswith(b'{"type": "message_stop"}')
+
+
+@pytest.mark.parametrize("lost,message", [
+    (http.client.IncompleteRead(b'{"error": "slow down"}', 40), "slow down"),
+    (TimeoutError("timed out"), "HTTP 429"),
+])
+def test_an_error_body_cut_short_keeps_its_status(monkeypatch, lost, message):
+    """IncompleteRead is not an OSError: it escaped the bridge, and the client
+    got a dropped connection where the provider had said 429."""
+    class CutShort(FakeHTTPResponse):
+        def read(self, n=None):
+            raise lost
+
+    _install_fake_connection(monkeypatch, CutShort(429, {"retry-after": "7"}, b""))
+    result = run(_subscription_profile(), _cred(), json.dumps({"messages": []}).encode())
+    assert result.status == 429 and result.headers["retry-after"] == "7"
+    assert message in b"".join(result.body_chunks).decode()
+
+
+@pytest.mark.parametrize("response_class", [FakeHTTPResponse, IncompleteChunkedHTTPResponse])
+@pytest.mark.parametrize("cut", [1, 2])
+def test_a_last_event_without_its_blank_line_still_counts(monkeypatch, response_class, cut):
+    body = _sse_body([
+        {"type": "response.created", "response": {}},
+        {"type": "response.output_item.added", "item": {"type": "message"}},
+        {"type": "response.output_text.delta", "delta": "the answer"},
+        {"type": "response.completed", "response": {"usage": {"output_tokens": 7}}},
+    ])
+    chunks = _run_stream(monkeypatch, response_class(200, {}, body[:-cut]))
+    assert b"event: error" not in chunks
+    assert b'"output_tokens": 7' in chunks and b"event: message_stop" in chunks
+
+
+def test_half_an_event_at_the_end_is_not_an_answer(monkeypatch):
+    body = _sse_body([{"type": "response.created", "response": {}}, {"type": "response.completed", "response": {}}])
+    chunks = _run_stream(monkeypatch, FakeHTTPResponse(200, {}, body[:-20]))
+    assert b"event: error" in chunks and b"message_stop" not in chunks

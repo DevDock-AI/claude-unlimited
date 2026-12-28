@@ -11,8 +11,9 @@ from __future__ import annotations
 import os
 import plistlib
 import subprocess
-import sys
 from pathlib import Path
+
+from .. import self_launch
 
 LABEL = "com.claude-unlimited.daemon"
 LAUNCH_AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
@@ -42,7 +43,7 @@ def install(port: int) -> None:
 
     plist = {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, "-m", "claude_unlimited", "start", "--port", str(port)],
+        "ProgramArguments": self_launch.module_argv("start", "--port", str(port)),
         "RunAtLoad": True,
         "KeepAlive": True,
         "ProcessType": "Background",

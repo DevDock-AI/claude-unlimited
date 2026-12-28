@@ -1,4 +1,5 @@
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -391,6 +392,18 @@ def test_totals_of_nothing_has_no_cache_percentage():
     assert t["requests"] == 0 and t["cost_usd"] == 0 and t["cache_hit_percent"] is None
 
 
+def test_totals_distinguishes_unpriced_requests_from_a_known_zero():
+    unpriced = _ev(model="unpriced", cost_usd=None, merged_requests=3)
+    totals = usage_history.totals([unpriced])
+    assert totals["cost_usd"] is None
+    assert totals["uncosted_events"] == totals["requests"] == 3
+
+    totals = usage_history.totals([unpriced, _ev(model="priced", cost_usd=0.0)])
+    assert totals["cost_usd"] == 0.0
+    assert totals["uncosted_events"] == 3
+    assert totals["requests"] == 4
+
+
 def test_split_by_ranks_by_cost_and_adds_shares():
     events = [_ev(model="a", cost_usd=3.0), _ev(model="b", cost_usd=1.0), _ev(model="b", cost_usd=0.5)]
     rows = usage_history.split_by(events, "model")
@@ -404,6 +417,36 @@ def test_split_by_folds_the_tail_into_other():
     assert len(rows) == 4 and rows[-1]["other"] is True
     assert rows[-1]["requests"] == 6                      # every tail row is still counted
     assert round(sum(r["share"] for r in rows)) == 100
+
+
+def test_split_by_keeps_cost_rank_and_reports_unpriced_other():
+    priced = [_ev(model=f"m{i}", cost_usd=i + 1, input_tokens=10, output_tokens=10)
+              for i in range(6)]
+    unpriced = _ev(model="unpriced", cost_usd=None, input_tokens=1_000_000,
+                   output_tokens=0, merged_requests=3)
+    rows = usage_history.split_by([unpriced, *priced], "model")
+    assert [r["key"] for r in rows[:-1]] == [f"m{i}" for i in reversed(range(6))]
+    assert rows[-1]["other"] is True
+    assert rows[-1]["cost_usd"] is None
+    assert rows[-1]["uncosted_events"] == rows[-1]["requests"] == 3
+    assert rows[-1]["tokens"] == 1_000_000
+
+    zero = _ev(model="zero", cost_usd=0.0)
+    other = usage_history.split_by([unpriced, zero, *priced], "model")[-1]
+    assert other["cost_usd"] == 0.0
+    assert other["uncosted_events"] == 3
+    assert other["requests"] == 4
+
+
+@pytest.mark.parametrize("dimension", ["model", "project", "profile", "requested_model"])
+def test_split_by_counts_unpriced_requests_in_a_mixed_row(dimension):
+    events = [_ev(model="mixed", cost_usd=None, merged_requests=2),
+              _ev(model="mixed", cost_usd=0.5)]
+    [row] = usage_history.split_by(events, dimension)
+    assert row["cost_usd"] == 0.5
+    assert row["share"] == 100.0
+    assert row["uncosted_events"] == 2
+    assert row["requests"] == 3
 
 
 def test_split_by_requested_model_falls_back_to_what_served_it():
@@ -590,6 +633,27 @@ def test_latest_by_profile_matches_the_pure_helper(env):
     assert usage_history.latest_by_profile() == usage_history.last_use_by_profile(usage_history.list_events())
 
 
+def test_month_cost_counts_only_priced_requests_of_this_calendar_month(env):
+    month_start = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone()
+
+    def store(ts, cost):
+        db.execute("INSERT INTO usage_event (ts, profile_id, model, input_tokens, output_tokens, cost_usd)"
+                   " VALUES (?, ?, ?, ?, ?, ?)", (ts.isoformat(), "prof-a", "m", 1, 1, cost))
+
+    def store_all():
+        store(month_start - timedelta(seconds=1), 100.0)
+        store(month_start, 1.0)
+        store(month_start.astimezone(timezone.utc), 2.0)
+        store(month_start, None)
+
+    assert usage_history.month_cost_by_profile() == {}
+    store_all()  # folded in
+    assert usage_history.month_cost_by_profile() == {"prof-a": pytest.approx(3.0)}
+    usage_history.reset()
+    store_all()  # read by a rebuild
+    assert usage_history.month_cost_by_profile() == {"prof-a": pytest.approx(3.0)}
+
+
 def test_latest_by_profile_orders_by_real_time_not_by_the_stored_string(env):
     """A row imported from the old JSONL log can carry a local offset. Sorted
     as text, "+03:00" would win over a newer UTC row; sorted as time, it must
@@ -683,6 +747,29 @@ def test_aggregated_rows_fold_but_report_the_same_numbers(env):
     kinds = {"prof-0": "oauth", "prof-1": "codex", "prof-2": "api"}
     assert (usage_history.series_by_kind(folded, buckets, kinds)
             == usage_history.series_by_kind(raw, buckets, kinds))
+
+
+@pytest.fixture(params=["EST5", "JST-9"])
+def off_utc(request, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("this platform cannot change the time zone of a process")
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", request.param)
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.mark.parametrize("offset", [0, 5])
+def test_aggregated_rows_keep_their_hour_off_utc(env, off_utc, offset):
+    """Given the 'utc' modifier, SQLite 3.46.0 to 3.50.x reads a "+00:00" time
+    as local time, which filed every request hours away from when it ran.
+    Other SQLite versions pass with the modifier too."""
+    ts = datetime.now(timezone(timedelta(hours=offset))).replace(second=30, microsecond=0)
+    db.execute("INSERT INTO usage_event (ts, profile_id, model, input_tokens, output_tokens)"
+               " VALUES (?, ?, ?, ?, ?)", (ts.isoformat(), "prof-a", "claude-sonnet-5", 10, 1))
+    [row] = usage_history.aggregated_since("all")
+    assert datetime.fromisoformat(row.timestamp) == ts.replace(second=0)
 
 
 def test_aggregated_since_holds_the_range_boundary_exactly(env):

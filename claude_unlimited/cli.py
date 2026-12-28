@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import http.client
 import json
 import uuid
 import os
@@ -21,6 +22,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -32,12 +34,14 @@ from typing import Optional
 
 from . import __version__
 from . import anthropic_oauth
+from . import config
 from . import daemon_installer
 from . import hud as hud_installer
 from . import i18n
 from . import updater
 from . import profiles as profile_repo
 from . import responses_backend
+from . import self_launch
 from .config import CLAUDE_ACCOUNTS_DIR, CODEX_ACCOUNTS_DIR, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool
 from .daemon import DEFAULT_PORT, LOOPBACK_HOST, run_foreground
 
@@ -74,12 +78,7 @@ def _run_tool(argv: list, **kw):
 def _probe_health(host: str, port: int, timeout: float = 1.0) -> bool:
     """True only if something at host:port answers like this daemon's
     /health, not merely that the port is open."""
-    try:
-        with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=timeout) as resp:
-            body = json.loads(resp.read())
-            return body.get("status") == "ok" and "version" in body
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError):
-        return False
+    return _running_version(host, port, timeout) is not None
 
 
 def _running_version(host: str, port: int, timeout: float = 1.0) -> Optional[str]:
@@ -92,10 +91,10 @@ def _running_version(host: str, port: int, timeout: float = 1.0) -> Optional[str
     try:
         with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=timeout) as resp:
             body = json.loads(resp.read())
-            if body.get("status") == "ok":
+            if isinstance(body, dict) and body.get("status") == "ok":
                 return body.get("version")
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError):
-        pass
+    except (OSError, http.client.HTTPException, ValueError):
+        pass  # nothing there, or a program that is not ours: not HTTP, not JSON, an error page
     return None
 
 
@@ -117,7 +116,34 @@ def _banner() -> None:
     print("=" * (18 + len(__version__)))
 
 
-def doctor() -> int:
+# Longer than the other probes: a busy daemon must not be reported as a stranger.
+DOCTOR_PROBE_SECONDS = 3.0
+
+
+def _check_live_proxy(port: int) -> bool:
+    """Prints what answers on the port. False only when it is held by a
+    program that is not this daemon: a stopped daemon is started by `code`,
+    and an old one is what an installer finds just before it restarts it."""
+    flag = "" if port == DEFAULT_PORT else f" --port {port}"
+    running = _running_version(LOOPBACK_HOST, port, timeout=DOCTOR_PROBE_SECONDS)
+    if running == __version__:
+        print(f"Live proxy: running — version {running} answers on port {port}")
+        return True
+    if running is not None:
+        print(f"Live proxy: version {running} answers on port {port}, but {__version__} is installed — "
+              f"run `claude-unlimited restart{flag}`")
+        return True
+    try:
+        socket.create_connection((LOOPBACK_HOST, port), timeout=DOCTOR_PROBE_SECONDS).close()
+    except OSError:
+        print(f"Live proxy: not running on port {port} — start it with `claude-unlimited start{flag}`")
+        return True
+    print(f"Live proxy: port {port} is held by a program that does not answer as Claude Unlimited — "
+          "free the port, or run `claude-unlimited start --port <other>`")
+    return False
+
+
+def doctor(port: int = DEFAULT_PORT) -> int:
     _banner()
     ok = True
 
@@ -126,17 +152,23 @@ def doctor() -> int:
     try:
         import claude_unlimited.secret_store as _ss
 
-        print(f"Secret store: OK — {_ss.BACKEND_NAME} backend loaded")
+        print(f"Secret store: OK — {_ss.store_in_use()}")
     except Exception as exc:
         print(f"Secret store: MISSING — {exc}")
         ok = False
 
-    ensure_app_dir()
-    pool = load_pool()
-    print(f"Config dir: OK — {pool.shared_claude_dir}")
-    print(f"Profiles configured: {len(pool.profiles)}")
-    if not pool.profiles:
-        print("  (none yet — run `claude-unlimited add-account`, or add one from the Dashboard)")
+    try:
+        ensure_app_dir()
+        pool = load_pool()
+    except Exception as exc:  # the fault `doctor` is most needed for: name it, and check the rest
+        pool = None
+        print(f"Config: UNREADABLE — {config.CONFIG_FILE}: {type(exc).__name__}: {exc}")
+        ok = False
+    else:
+        print(f"Config dir: OK — {pool.shared_claude_dir}")
+        print(f"Profiles configured: {len(pool.profiles)}")
+        if not pool.profiles:
+            print("  (none yet — run `claude-unlimited add-account`, or add one from the Dashboard)")
 
     # Heal any missing launcher (e.g. `cu` after updating from an older
     # version whose updater couldn't), then report what's actually on PATH.
@@ -153,13 +185,13 @@ def doctor() -> int:
               f"{', '.join(missing)} missing (ensure ~/.local/bin is on your PATH)")
         ok = False
 
-    print("Live proxy: ready — rotation, credential substitution, and usage tracking active.")
+    ok = _check_live_proxy(port) and ok
     # Optional (issue #7): only worth a line when someone could use it.
-    if pool.settings.codex_cli_serving or shutil.which("codex"):
+    if pool and (pool.settings.codex_cli_serving or shutil.which("codex")):
         state = "on" if pool.settings.codex_cli_serving else "off (Settings → Routing → Codex CLI)"
         found = "codex found on PATH" if shutil.which("codex") else "codex NOT found on PATH"
         print(f"Codex CLI serving: {state} — {found}")
-    if pool.settings.grok_cli_serving or shutil.which("grok"):
+    if pool and (pool.settings.grok_cli_serving or shutil.which("grok")):
         state = "on" if pool.settings.grok_cli_serving else "off (Settings → Routing → Grok CLI)"
         found = "grok found on PATH" if shutil.which("grok") else "grok NOT found on PATH"
         print(f"Grok CLI serving: {state} — {found}")
@@ -193,7 +225,8 @@ def doctor() -> int:
         print("Background service: not installed — run `claude-unlimited install` to start on login, "
               "or `claude-unlimited start` to run in the foreground")
 
-    print(f"Dashboard languages available: {', '.join(i18n.list_locales())} (current: {pool.settings.language})")
+    current = f" (current: {pool.settings.language})" if pool else ""
+    print(f"Dashboard languages available: {', '.join(i18n.list_locales())}{current}")
 
     print("\nResult: " + ("READY" if ok else "NEEDS ATTENTION"))
     return 0 if ok else 1
@@ -288,7 +321,7 @@ def _spawn_background_daemon(port: int) -> None:
     # tied to the console — it dies when the terminal closes and catches the
     # terminal's Ctrl-C. Windows needs explicit creation flags instead.
     detach_kwargs = {}
-    argv = [sys.executable, "-m", "claude_unlimited", "start", "--port", str(port)]
+    flags = ()
     if os.name == "nt":
         detach_kwargs["creationflags"] = (
             subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
@@ -300,12 +333,14 @@ def _spawn_background_daemon(port: int) -> None:
         # macOS/Linux dodge this because launchd/systemd set PYTHONUNBUFFERED
         # on the *service* unit; this spawn path (used by `code`'s implicit
         # daemon start) is a separate launcher those units never cover.
-        argv.insert(1, "-u")
+        flags = ("-u",)
     else:
         detach_kwargs["start_new_session"] = True
+    # `code` runs in the user's project, and neither the import path nor the
+    # daemon's own folder may be that one.
     subprocess.Popen(
-        argv,
-        stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL,
+        self_launch.module_argv("start", "--port", str(port), flags=flags),
+        stdout=out_log, stderr=err_log, stdin=subprocess.DEVNULL, cwd=str(log_dir.parent),
         **detach_kwargs,
     )
 
@@ -1903,6 +1938,30 @@ def install(port: int) -> int:
     return 0
 
 
+def secret_store_choice(action: str) -> int:
+    """Name the store credentials are saved in, or choose the encrypted file.
+
+    A command and not a Dashboard setting: it is needed before the first
+    account can be added, often over SSH, and a setting would travel to other
+    machines in an export."""
+    from . import secret_store
+
+    _banner()
+    try:
+        if action == "file":
+            where = secret_store.use_file_store()
+            print(f"From now on this machine saves credentials to an encrypted file in {where}.")
+            print("The key is stored beside them. That protects them from other users and from casual")
+            print("reading, not from a process running as you.")
+            print("An account already in the Secret Service is read from there until its next save.")
+        else:
+            print(f"Secret store: {secret_store.store_in_use()}")
+    except Exception as exc:
+        print(f"Secret store: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def hud(action: str) -> int:
     """Install, inspect or remove the macOS HUD by hand.
 
@@ -2445,7 +2504,8 @@ def main(argv=None) -> int:
     start_p = sub.add_parser("start", help="run the daemon in the foreground")
     start_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("status", help="check whether the daemon is running")
-    sub.add_parser("doctor", help="verify installation and configuration")
+    doctor_p = sub.add_parser("doctor", help="verify installation, configuration and the running daemon")
+    doctor_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub.add_parser("add-account", aliases=["ac"],
                     help="log into a Claude account via an isolated Claude Code session "
                          "(doesn't affect other logged-in accounts) and add it as a Profile")
@@ -2499,6 +2559,9 @@ def main(argv=None) -> int:
     sub.add_parser("service-stop", help="stop the installed background daemon")
     hud_p = sub.add_parser("hud", help="install, check or remove the macOS HUD (it installs itself by default)")
     hud_p.add_argument("action", nargs="?", default="status", choices=("install", "status", "remove"))
+    store_p = sub.add_parser("secret-store", help="show where credentials are saved, or keep them in an encrypted "
+                                                  "file on a Linux machine with no desktop keyring")
+    store_p.add_argument("action", nargs="?", default="status", choices=("status", "file"))
     restart_p = sub.add_parser("restart", help="stop and start the daemon, service-managed or not")
     restart_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     purge_parser = sub.add_parser(
@@ -2514,7 +2577,7 @@ def main(argv=None) -> int:
     if args.cmd == "status":
         return status()
     if args.cmd == "doctor":
-        return doctor()
+        return doctor(args.port)
     if args.cmd in ("add-account", "ac"):
         return add_account()
     if args.cmd == "add-grok-account":
@@ -2543,6 +2606,8 @@ def main(argv=None) -> int:
         return service_stop()
     if args.cmd == "hud":
         return hud(args.action)
+    if args.cmd == "secret-store":
+        return secret_store_choice(args.action)
     if args.cmd == "restart":
         return restart(args.port)
     if args.cmd == "purge":
