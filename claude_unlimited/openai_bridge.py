@@ -59,6 +59,11 @@ class OpenAIBridgeError(Exception):
     gateway.py's codex branch handles it the same way (cooldown, rotate)."""
 
 
+class InvalidRequestError(Exception):
+    """The client's own body cannot be read as a request. It says nothing
+    about the Profile, so gateway.py answers 400: no cooldown, no rotation."""
+
+
 @dataclass
 class OpenAIBridgeResult:
     status: int
@@ -495,7 +500,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
     gateway.py's wrapping still applies on top. Raises OpenAIBridgeError
     only when there was no response to classify (DNS or connection failure);
     a non-2xx status is returned normally for the caller's own Observation
-    classification, exactly as on the Anthropic path."""
+    classification, exactly as on the Anthropic path. A body that is not a
+    JSON object raises InvalidRequestError."""
     try:
         cred = openai_credential.decode(stored_credential)
     except (json.JSONDecodeError, KeyError) as exc:
@@ -510,8 +516,10 @@ def run(profile: Profile, stored_credential: str, body: bytes,
 
     try:
         anthropic_body = json.loads(body) if body else {}
-    except json.JSONDecodeError as exc:
-        raise OpenAIBridgeError(f"Request body was not valid JSON: {exc}") from exc
+    except ValueError as exc:  # JSONDecodeError, or UnicodeDecodeError
+        raise InvalidRequestError(f"The request body is not valid JSON: {exc}") from exc
+    if not isinstance(anthropic_body, dict):
+        raise InvalidRequestError("The request body is not a JSON object.")
 
     target = backend.map_model(
         anthropic_body.get("model"),

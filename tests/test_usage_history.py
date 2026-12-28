@@ -1,4 +1,5 @@
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -725,6 +726,29 @@ def test_aggregated_rows_fold_but_report_the_same_numbers(env):
     kinds = {"prof-0": "oauth", "prof-1": "codex", "prof-2": "api"}
     assert (usage_history.series_by_kind(folded, buckets, kinds)
             == usage_history.series_by_kind(raw, buckets, kinds))
+
+
+@pytest.fixture(params=["EST5", "JST-9"])
+def off_utc(request, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("this platform cannot change the time zone of a process")
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", request.param)
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.mark.parametrize("offset", [0, 5])
+def test_aggregated_rows_keep_their_hour_off_utc(env, off_utc, offset):
+    """Given the 'utc' modifier, SQLite 3.46.0 to 3.50.x reads a "+00:00" time
+    as local time, which filed every request hours away from when it ran.
+    Other SQLite versions pass with the modifier too."""
+    ts = datetime.now(timezone(timedelta(hours=offset))).replace(second=30, microsecond=0)
+    db.execute("INSERT INTO usage_event (ts, profile_id, model, input_tokens, output_tokens)"
+               " VALUES (?, ?, ?, ?, ?)", (ts.isoformat(), "prof-a", "claude-sonnet-5", 10, 1))
+    [row] = usage_history.aggregated_since("all")
+    assert datetime.fromisoformat(row.timestamp) == ts.replace(second=0)
 
 
 def test_aggregated_since_holds_the_range_boundary_exactly(env):

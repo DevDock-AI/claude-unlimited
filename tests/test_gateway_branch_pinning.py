@@ -844,3 +844,25 @@ def test_distribute_active_reflects_live_distribute_sessions_only(pool_env):
     assert gw.distribute_active() is False
     serve(gw, hdrs(session="s2"), distribute=True)  # a `code --distribute` session is
     assert gw.distribute_active() is True
+
+
+def test_a_full_week_stops_new_agents_but_keeps_the_ones_already_there(pool_env):
+    """End to end from Claude's own headers: the account's week reaches 100%
+    while it still answers 200, as it does with extra usage on."""
+    save_pool(Pool(profiles=[prof("a", priority=1), prof("b", priority=2)]))
+    week = {"a": "0.5", "b": "0.5"}
+    resets = str(int(real_time.time()) + 3 * 86400)
+
+    def transport(req):
+        pid = req.headers["Authorization"].removeprefix("Bearer tok-")
+        return fake_response(200, {**HEALTHY, "anthropic-ratelimit-unified-7d-utilization": week[pid],
+                                   "anthropic-ratelimit-unified-7d-reset": resets})
+
+    gw = Gateway(transport=transport)
+    assert serve(gw, hdrs(agent="ag1"), distribute=True).profile_id == "a"
+    week["a"] = "1.0"
+    assert serve(gw, hdrs(agent="ag1"), distribute=True).profile_id == "a"   # this answer says 100%
+
+    placed = [serve(gw, hdrs(agent=f"new{i}"), distribute=True).profile_id for i in range(30)]
+    assert set(placed) == {"b"}
+    assert serve(gw, hdrs(agent="ag1"), distribute=True).profile_id == "a"

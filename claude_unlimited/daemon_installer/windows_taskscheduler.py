@@ -72,12 +72,14 @@ def install(port: int) -> None:
     out_log = LOG_DIR / "daemon.out.log"
     err_log = LOG_DIR / "daemon.err.log"
     wrapper = LOG_DIR.parent / "daemon_launcher.cmd"
-    wrapper.write_text(
-        "@echo off\r\n"
+    command = (
         f'"{launcher}" -u -m claude_unlimited start --port {port} '
-        f'>> "{out_log}" 2>> "{err_log}"\r\n',
-        encoding="ascii",
+        f'>> "{out_log}" 2>> "{err_log}"\r\n'
     )
+    # cmd.exe reads the file in the console's code page, so a path with a letter
+    # outside ASCII (a user named José) needs the switch to UTF-8 first.
+    code_page = "" if command.isascii() else "chcp 65001 >nul\r\n"
+    wrapper.write_bytes(f"@echo off\r\n{code_page}{command}".encode("utf-8"))
 
     result = _run(
         "schtasks", "/create", "/tn", TASK_NAME,

@@ -80,6 +80,19 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   run(`_lastProfiles = ${JSON.stringify([grok, codex])}`);
 
   const out = {};
+  const dayFormat = { day: 'numeric', month: 'short' };
+  out.stats_labels = {
+    day: run("statsAxisLabel('2026-12-26', 'day')"),
+    week: run("statsAxisLabel('2026-12-26', 'week')"),
+    month: run("statsAxisLabel('2026-12-01', 'month')"),
+    hour: run("statsAxisLabel('2026-12-26T14:00:00-05:00', 'hour')"),
+  };
+  out.expected_stats_labels = {
+    day: new Date(2026, 11, 26).toLocaleDateString(undefined, dayFormat),
+    week: new Date(2026, 11, 26).toLocaleDateString(undefined, dayFormat),
+    month: new Date(2026, 11, 1).toLocaleDateString(undefined, { month: 'short' }),
+    hour: '14:00',
+  };
   out.grok_card = text(run(`renderProfileCard(${JSON.stringify(grok)})`));
   out.codex_card = text(run(`renderProfileCard(${JSON.stringify(codex)})`));
   // A key billed per token shows its token limit in the table, never a percentage.
@@ -109,6 +122,18 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   calls.length = 0;
   await run(`saveProfileDetail()`);
   out.grok_detail_save = JSON.parse((calls.find((c) => c.method === 'PATCH') || {}).body || 'null');
+
+  // The sort list is built before the texts arrive and has to follow each language.
+  const sort = els.profileSortSelect;
+  const sortValue = { textContent: '' };
+  sort.querySelector = () => sortValue;
+  sort.dataset.value = 'usage';
+  out.profile_sort = {};
+  for (const code of ['es', 'en']) {
+    responses[`/api/locales/${code}`] = { strings: JSON.parse(fs.readFileSync(path.join(root, 'locales', `${code}.json`), 'utf8')) };
+    await run(`setLanguage('${code}', { persist: false })`);
+    out.profile_sort[code] = { list: sort._cuOptions.map((o) => o.label), closed: sortValue.textContent };
+  }
 
   run(`openProfileDetailModal('c1')`);
   out.codex_detail = {

@@ -2,6 +2,7 @@
 static/app.js is run in node against a stub DOM (tests/js/dashboard_render.js)
 and these tests read what it rendered, saved and toggled."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,9 +20,14 @@ def rendered():
     if not node:
         pytest.skip("node is not installed")
     run = subprocess.run([node, str(ROOT / "tests" / "js" / "dashboard_render.js")],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "TZ": "Etc/GMT+5"})
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
+
+
+def test_cost_chart_labels_keep_bucket_dates_in_a_negative_utc_offset(rendered):
+    assert rendered["stats_labels"] == rendered["expected_stats_labels"]
 
 
 def test_a_grok_card_names_its_tier_and_weekly_window_like_a_codex_one(rendered):
@@ -59,6 +65,12 @@ def test_the_model_table_merges_the_grok_list_by_claude_model_and_keeps_rows_onl
     assert rendered["map_codex_only_row"] == ["claude-opus-5-5", "claude-sonnet-5-5"]   # Grok-only rows stay out of the Codex list
     assert rendered["map_collected"] == [{"claude_model": "claude-opus-5-5", "model": "grok-x", "effort": "high"},
                                          {"claude_model": "claude-haiku-5-5", "model": "grok-y", "effort": "low"}]
+
+
+def test_the_profile_sort_list_follows_the_language(rendered):
+    assert rendered["profile_sort"] == {
+        "es": {"list": ["Prioridad", "Nombre", "Uso"], "closed": "Uso"},
+        "en": {"list": ["Priority", "Name", "Usage"], "closed": "Usage"}}
 
 
 def test_adding_a_row_seeds_its_grok_pair_and_save_and_reset_write_both_settings(rendered):
