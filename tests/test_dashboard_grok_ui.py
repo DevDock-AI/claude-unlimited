@@ -98,3 +98,12 @@ def test_every_grok_string_the_page_asks_for_exists_in_english():
     asked = set(re.findall(r"""['"]((?:settings\.grok|modal\.detail\.grok)[a-z0-9_.]*)['"]""", page))
     assert asked and [k for k in asked if k not in en] == []
     assert [k for k in en if k.startswith(("settings.grok", "modal.detail.grok")) and k not in asked] == []
+
+
+def test_statistics_displays_missing_prices_and_keeps_known_zero(rendered):
+    assert "Total spend — " in rendered["stats_unpriced"]
+    assert "$0.00" not in rendered["stats_unpriced"]
+    mixed = rendered["stats_mixed"]
+    assert "mixed $1.00 · 100% · Unpriced requests: 2" in mixed
+    assert "zero $0.00 · 0%" in mixed
+    assert mixed.count("unpriced — · Unpriced requests: 2") == 4
