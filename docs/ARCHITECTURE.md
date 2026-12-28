@@ -58,7 +58,9 @@ kind is not verified on the others — this is the project's most repeated defec
 - `observation.py` / `openai_observation.py` — turn a provider response into one of a small
   set of facts: usage snapshot, quota exhausted, rate limit, auth invalid, unavailable.
 - `proxy.py` / `upstream.py` — build and send the real upstream request, substitute the
-  credential, strip hop-by-hop headers, rewrite `metadata.user_id`. Also owns the request
+  credential, strip hop-by-hop headers, rewrite `metadata.user_id`. For Anthropic itself, leaves
+  out thinking blocks without a signature: another endpoint can write them, and Anthropic refuses
+  the whole request over one. Signed blocks are never touched up front. Also owns the request
   size limit per Profile kind (Anthropic Messages 32 MB, Codex/OpenAI 50 MB — the
   provider's own numbers); over it the daemon answers HTTP 413 `request_too_large` in
   Anthropic's envelope, which Claude Code recovers from by stripping images and compacting.
