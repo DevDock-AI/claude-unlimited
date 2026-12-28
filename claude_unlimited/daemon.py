@@ -1147,6 +1147,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     "days": usage_history.daily_totals(
                         ranged, days=min(usage_history.RANGE_TO_SPAN_DAYS.get(range_key, 30), 182)),
                     "history_begins": usage_history.history_begins_at(),
+                    # Requests missing from every figure above, because the
+                    # store did not take their rows.
+                    "unsaved": db.unsaved_rows(),
                 }
             self._send_json(200, _single_flight(self.path, compute))
             return
@@ -1203,7 +1206,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             category = qs.get("category", [None])[0]
             since = qs.get("since", [None])[0]
             until = qs.get("until", [None])[0]
-            events = activity.list_events(limit=limit, category=category, since=since, until=until)
+            before = _qs_int(qs, "before", 0, minimum=0, maximum=2**63 - 1) or None
+            events = activity.list_events(limit=limit, category=category, since=since, until=until, before=before)
             self._send_json(200, {"events": [asdict(e) for e in events]})
             return
 
@@ -1212,7 +1216,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             category = qs.get("category", [None])[0]
             since = qs.get("since", [None])[0]
             until = qs.get("until", [None])[0]
-            events = activity.list_events(limit=activity.MAX_EVENTS, category=category, since=since, until=until)
+            events = activity.list_events(limit=None, category=category, since=since, until=until)
             body = json.dumps({"events": [asdict(e) for e in events]}, indent=2).encode("utf-8")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             self._send_raw_json(200, body, download_name=f"claude-unlimited-activity-{stamp}.json")
@@ -1650,9 +1654,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # send(), not send_macos_notification — the latter is a no-op off
             # macOS, so the test button reported success while doing nothing on
             # Linux and Windows.
-            notifications.send(
+            sent = notifications.send(
                 "Claude Unlimited", "This is a test notification — if you can see this, notifications are working.")
-            self._send_json(200, {"sent": True})
+            self._send_json(200, {"sent": sent})
             return
 
         if path == "/api/export":
@@ -2611,6 +2615,7 @@ def _oauth_refresh_loop() -> None:
         except Exception:
             pass
         grok_cli.sweep_login_dirs(GROK_ACCOUNTS_DIR)   # a login a killed add-grok-account left behind
+        db.write_waiting()   # with no request coming in, nothing else would write them
 
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
@@ -2675,6 +2680,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.
+        db.write_waiting()   # the last chance for rows still in memory
         db.close_this_thread()
         try:
             PID_FILE.unlink(missing_ok=True)

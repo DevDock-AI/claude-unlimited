@@ -207,6 +207,81 @@ def test_a_branch_stays_on_its_account_across_turns(pool_env):
         assert serve(gw, hdrs(agent="ag1"), distribute=True).profile_id == first
 
 
+@pytest.mark.parametrize("distribute", [True, False])
+def test_live_branch_pins_survive_a_restart(pool_env, monkeypatch, distribute):
+    save_pool(Pool(profiles=[prof("a"), prof("b", forced_for_subagents=not distribute)]))
+    monkeypatch.setattr(real_time, "time", lambda: 10_000.0)
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: 5_000.0)
+    gw = Gateway(transport=lambda req: fake_response())
+    requests = [hdrs(agent="ag1"), hdrs(agent="ag2", parent="ag1"), hdrs(session="s2", agent="ag1")]
+    if distribute:
+        requests.append(hdrs())
+    accounts = [serve(gw, headers, distribute=distribute).profile_id for headers in requests]
+    assert set(accounts) == ({"a", "b"} if distribute else {"b"})
+    pins = gw.branch_pins()
+
+    # Reopen the saved state on a new monotonic clock and reverse arrival order.
+    monkeypatch.setattr(real_time, "time", lambda: 10_030.0)
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: 100.0)
+    restarted = Gateway(transport=lambda req: fake_response())
+    assert restarted.branch_pins() == pins
+    assert restarted.distribute_active() is distribute
+    assert restarted.agents_on_account_seconds() == dict.fromkeys(accounts, 30.0)
+    assert [serve(restarted, headers, distribute=distribute).profile_id
+            for headers in reversed(requests)] == accounts[::-1]
+
+
+def test_branch_pin_expiry_includes_downtime(pool_env, monkeypatch):
+    save_pool(Pool(profiles=[prof("a")]))
+    monkeypatch.setattr(real_time, "time", lambda: 10_000.0)
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: 5_000.0)
+    gw = Gateway(transport=lambda req: fake_response())
+    serve(gw, hdrs(), distribute=True)
+    assert gw.branch_pins()
+    assert Gateway().branch_pins() == gw.branch_pins()
+
+    monkeypatch.setattr(real_time, "time", lambda: 10_000.0 + gateway_module.BRANCH_PIN_TTL_SECONDS)
+    assert Gateway().branch_pins() == []
+
+
+@pytest.mark.parametrize("disable", [True, False])
+def test_restored_branch_pin_drops_a_disabled_or_removed_profile(pool_env, disable):
+    save_pool(Pool(profiles=[prof("a", priority=1), prof("b", priority=2)]))
+    gw = Gateway(transport=lambda req: fake_response())
+    assert serve(gw, hdrs(), distribute=True).profile_id == "a"
+    profiles = [prof("b", priority=2)]
+    if disable:
+        profiles.append(prof("a", priority=1, enabled=False))
+    save_pool(Pool(profiles=profiles))
+
+    restarted = Gateway(transport=lambda req: fake_response())
+    assert restarted.branch_pins() == gw.branch_pins()
+    assert serve(restarted, hdrs(), distribute=True).profile_id == "b"
+    assert [pin["profile_id"] for pin in restarted.branch_pins()] == ["b"]
+
+
+def test_only_a_plain_id_from_a_header_is_saved(pool_env):
+    save_pool(Pool(profiles=[prof("a")]))
+    gw = Gateway(transport=lambda req: fake_response())
+    for headers in (hdrs(), hdrs("odd id"), hdrs(agent="odd/id"), hdrs(agent="ag1", parent="x" * 200)):
+        serve(gw, headers, distribute=True)
+    assert len(gw.branch_pins()) == 4
+    assert [row["session_id"] for row in gateway_module.runtime_state.load()["branch_pins"]] == ["s1"]
+
+
+def test_malformed_saved_pins_do_not_hide_a_valid_pin(pool_env, monkeypatch):
+    save_pool(Pool(profiles=[prof("a")]))
+    monkeypatch.setattr(real_time, "time", lambda: 10_000.0)
+    gw = Gateway(transport=lambda req: fake_response())
+    serve(gw, hdrs(), distribute=True)
+    state = gateway_module.runtime_state.load()
+    rows = state["branch_pins"]
+    rows.extend([None, {}, dict(rows[0], agent_id=[], last_touch="invalid"),
+                 dict(rows[0], agent_id="ag1", last_touch=float("nan"))])
+    gateway_module.runtime_state.save(state["current_profile_id"], state["profiles"], rows)
+    assert Gateway().branch_pins() == gw.branch_pins()
+
+
 def test_different_branches_of_one_session_spread_across_accounts(pool_env):
     save_pool(Pool(profiles=[prof("a"), prof("b")]))
     gw = healthy_gateway()

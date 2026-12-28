@@ -85,14 +85,16 @@ kind is not verified on the others — this is the project's most repeated defec
 **State**
 
 - `config.py` — the `Profile`/`Pool` model and atomic on-disk persistence. Profiles save
-  via `asdict()` but load by explicit enumeration, so the load side is what drifts.
+  via `asdict()` but load by explicit enumeration, so the load side is what drifts. A save
+  writes keys it does not know back as they were: they are a newer version's settings.
 - `profiles.py` — the only place config.json and the keychain are coordinated. Validates
   everything a caller may set, because `load_pool()` coerces on read.
 - `secret_store/` — credentials, one backend per OS behind one interface. The Linux one
   uses `encrypted_file.py` instead of the Secret Service once the user has chosen it on that
   machine, never on its own ([ADR 0012](adr/0012-encrypted-file-secret-store-on-linux.md)).
 - `runtime_state.py` — the Dashboard-visible slice of live state, across restarts. A
-  display cache: rotation state itself deliberately does not persist.
+  display cache: rotation state itself deliberately does not persist. The live branch pins
+  do, so a running conversation keeps its account.
 - `usage_history.py` / `pricing.py` — per-request tokens, estimated cost, and the routing
   decision that picked the account.
 - `activity.py` — the append-only event log behind the Activity page.

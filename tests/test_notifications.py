@@ -20,7 +20,7 @@ def test_send_macos_notification_calls_osascript_on_darwin(monkeypatch):
     calls = []
     monkeypatch.setattr(notifications.sys, "platform", "darwin")
     monkeypatch.setattr(notifications.subprocess, "run", lambda *a, **kw: calls.append((a, kw)))
-    real_send_macos_notification("Title", "Body")
+    assert real_send_macos_notification("Title", "Body") is True
     assert len(calls) == 1
     args = calls[0][0][0]
     assert args[0] == "osascript"
@@ -43,7 +43,7 @@ def test_send_macos_notification_swallows_subprocess_errors(monkeypatch):
         raise OSError("no osascript")
 
     monkeypatch.setattr(notifications.subprocess, "run", boom)
-    real_send_macos_notification("Title", "Body")  # must not raise
+    assert real_send_macos_notification("Title", "Body") is False
 
 
 def test_powershell_string_literal_escapes_single_quotes():
@@ -55,7 +55,7 @@ def test_send_linux_notification_calls_notify_send_on_linux(monkeypatch):
     monkeypatch.setattr(notifications.sys, "platform", "linux")
     monkeypatch.setattr(notifications.shutil, "which", lambda name: "/usr/bin/notify-send")
     monkeypatch.setattr(notifications.subprocess, "run", lambda *a, **kw: calls.append((a, kw)))
-    real_send_linux_notification("Title", "Body")
+    assert real_send_linux_notification("Title", "Body") is True
     assert len(calls) == 1
     args = calls[0][0][0]
     assert args[0] == "notify-send"
@@ -75,7 +75,7 @@ def test_send_linux_notification_noop_when_notify_send_missing(monkeypatch):
     monkeypatch.setattr(notifications.sys, "platform", "linux")
     monkeypatch.setattr(notifications.shutil, "which", lambda name: None)
     monkeypatch.setattr(notifications.subprocess, "run", lambda *a, **kw: calls.append((a, kw)))
-    real_send_linux_notification("Title", "Body")
+    assert real_send_linux_notification("Title", "Body") is False
     assert calls == []
 
 
@@ -94,7 +94,7 @@ def test_send_windows_notification_calls_powershell_on_windows(monkeypatch):
     calls = []
     monkeypatch.setattr(notifications.sys, "platform", "win32")
     monkeypatch.setattr(notifications.subprocess, "run", lambda *a, **kw: calls.append((a, kw)))
-    real_send_windows_notification("Title", "Body")
+    assert real_send_windows_notification("Title", "Body") is True
     assert len(calls) == 1
     args = calls[0][0][0]
     assert args[0] == "powershell"
@@ -117,7 +117,25 @@ def test_send_windows_notification_swallows_subprocess_errors(monkeypatch):
         raise OSError("no powershell")
 
     monkeypatch.setattr(notifications.subprocess, "run", boom)
-    real_send_windows_notification("Title", "Body")  # must not raise
+    assert real_send_windows_notification("Title", "Body") is False
+
+
+@pytest.mark.parametrize(("platform", "sender"), [
+    ("darwin", real_send_macos_notification),
+    ("linux", real_send_linux_notification),
+    ("win32", real_send_windows_notification),
+])
+def test_notification_reports_nonzero_exit(monkeypatch, platform, sender):
+    def run(args, *, check, **kwargs):
+        result = notifications.subprocess.CompletedProcess(args, 1)
+        if check:
+            result.check_returncode()
+        return result
+
+    monkeypatch.setattr(notifications.sys, "platform", platform)
+    monkeypatch.setattr(notifications.shutil, "which", lambda name: name)
+    monkeypatch.setattr(notifications.subprocess, "run", run)
+    assert sender("Title", "Body") is False
 
 
 def test_notify_if_enabled_respects_master_switch(monkeypatch):
