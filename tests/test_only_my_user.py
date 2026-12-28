@@ -3,12 +3,15 @@ OS user (and root) gets an answer from any route."""
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -227,3 +230,36 @@ def test_an_import_leaves_this_computers_choice_alone(here):
     _set(here)
     export_import.apply_import(parsed, import_profiles=False, import_settings=True, conflict_strategy="keep_existing")
     assert load_pool().settings.only_my_user is here
+
+
+# --- the dashboard -----------------------------------------------------------
+
+PKG = Path(__file__).resolve().parent.parent / "claude_unlimited"
+
+
+def test_the_switch_saves_or_is_disabled_with_the_reason():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    run = subprocess.run([node, str(PKG.parent / "tests" / "js" / "dashboard_render.js")],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["only_my_user"] == {
+        "supported": {"disabled": None, "note": "none", "sent": [{"only_my_user": True}], "on": True},
+        "unsupported": {"disabled": "true", "note": "", "sent": [], "on": False}}
+
+
+def test_the_page_always_shows_what_the_switch_changes_in_every_language():
+    page = (PKG / "static" / "index.html").read_text(encoding="utf-8")
+    section = page.split('id="onlyMyUserSection"')[1].split('<div data-sgroup=')[0]
+    keys = re.findall(r'data-i18n="(settings\.only_my_user\.[a-z_]+)"', section)
+    facts = [f"settings.only_my_user.{k}" for k in ("off", "on", "breaks", "same", "undo")]
+    assert set(facts) < set(keys) and section.count("display:none") == 1   # only the "not available" line hides
+    english = json.loads((PKG / "locales" / "en.json").read_text(encoding="utf-8"))
+    for code in ("en", "de", "es", "ro"):
+        texts = json.loads((PKG / "locales" / f"{code}.json").read_text(encoding="utf-8"))
+        for key in [*keys, "settings.only_my_user.lock_out"]:
+            assert texts[key], (code, key)
+            assert code == "en" or texts[key] != english[key], (code, key)
+        assert "only_my_user" in texts["settings.only_my_user.undo"]
+        assert "root" in texts["settings.only_my_user.on"] and "WSL" in texts["settings.only_my_user.breaks"]
