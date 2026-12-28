@@ -60,4 +60,6 @@ def regenerate() -> str:
 
 
 def matches(presented: str) -> bool:
-    return secrets.compare_digest(presented, get_or_create())
+    # compare_digest raises on a non-ASCII str. No token of ours holds one, so
+    # it is simply wrong.
+    return presented.isascii() and secrets.compare_digest(presented, get_or_create())

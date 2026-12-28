@@ -121,6 +121,17 @@ def test_a_slow_retry_never_lands_on_top_of_a_newer_login(keystore):
     assert written == ["h1", "h2"]
 
 
+def test_the_activity_line_names_the_stores_own_error(keystore):
+    # profiles.py wraps it, and the wrapper's name says nothing about the store.
+    def wrapped():
+        try:
+            _refuse()
+        except RuntimeError as exc:
+            raise profile_repo.ProfileRepositoryError("could not store") from exc
+    unsaved_credentials.store("p", "P", "r0", "h1", wrapped)
+    assert "(RuntimeError)" in keystore["log"][0][1]["meta"]
+
+
 def test_the_failure_is_announced_once(keystore, monkeypatch):
     from claude_unlimited import notifications
     sent = []
