@@ -171,10 +171,15 @@ def build_upstream_request(
         headers["x-api-key"] = credential
 
     body = inbound_body
+    if urlsplit(resolve_base_url(profile)).hostname == "api.anthropic.com" and _is_messages_path(path):
+        body = _drop_unsigned_thinking(body)
     if profile.kind == "oauth" and profile.account_uuid and _is_messages_path(path) and inbound_body:
         body = _rewrite_account_uuid(body, profile.account_uuid)
     if claude_effort and profile.kind in ("oauth", "api") and _is_messages_path(path) and body:
         body = _inject_output_effort(body, claude_effort)
+    cap = getattr(profile, "max_output_tokens", None)
+    if cap and profile.kind == "api" and _is_messages_path(path) and body:
+        body = _cap_max_tokens(body, cap)
 
     if body is not inbound_body:
         headers["Content-Length"] = str(len(body))
@@ -204,6 +209,37 @@ def _inject_output_effort(body: bytes, effort: str) -> bytes:
         return json.dumps(parsed).encode("utf-8")
     except (TypeError, ValueError):
         return body
+
+
+# The smallest thinking budget_tokens the Messages API accepts.
+_MIN_THINKING_BUDGET = 1024
+
+
+def _cap_max_tokens(body: bytes, cap: int) -> bytes:
+    """Lower a Messages request's max_tokens to an api Profile's
+    max_output_tokens. Thinking is counted in max_tokens, so its budget is
+    lowered to half of the new value, which leaves the other half for the
+    answer; when that is under the API's minimum, thinking is left out. A
+    body that already asks for no more, or is not a JSON object, is returned
+    as it came."""
+    try:
+        parsed = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return body
+    if not isinstance(parsed, dict):
+        return body
+    requested = parsed.get("max_tokens")
+    if isinstance(requested, bool) or not isinstance(requested, int) or requested <= cap:
+        return body
+    parsed["max_tokens"] = cap
+    thinking = parsed.get("thinking")
+    budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+    if isinstance(budget, int) and not isinstance(budget, bool) and budget > cap // 2:
+        if cap // 2 >= _MIN_THINKING_BUDGET:
+            thinking["budget_tokens"] = cap // 2
+        else:
+            del parsed["thinking"]
+    return json.dumps(parsed).encode("utf-8")
 
 
 def _rewrite_account_uuid(body: bytes, account_uuid: str) -> bytes:
@@ -279,6 +315,51 @@ def rewrite_model(body: bytes, model: str) -> bytes:
 def filter_response_headers(headers: dict[str, str]) -> dict[str, str]:
     lower = {k.lower(): v for k, v in headers.items()}
     return {k: lower[k] for k in RESPONSE_HEADER_ALLOWLIST if k in lower}
+
+
+def _drop_unsigned_thinking(body: bytes) -> bytes:
+    """Remove thinking blocks without a signature from the history.
+
+    An Anthropic-compatible endpoint can answer with thinking it does not
+    sign. The client replays it, and once the session moves to a Claude
+    account Anthropic refuses the whole request over it, on every turn. It
+    takes no block without a signature, so nothing usable is lost, not even in
+    an active tool turn. A signature that is there is opaque and stays (see
+    retry_without_rejected_thinking).
+
+    A message with nothing else in it goes too. Fails open: a body that will
+    not parse, or has no such block, goes out exactly as it came in."""
+    if b'"thinking"' not in body:
+        return body
+    try:
+        parsed = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return body
+    messages = parsed.get("messages") if isinstance(parsed, dict) else None
+    if not isinstance(messages, list):
+        return body
+
+    changed = False
+    kept_messages = []
+    for i, message in enumerate(messages):
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            kept = [b for b in content if not (isinstance(b, dict) and b.get("type") == "thinking"
+                                               and not b.get("signature"))]
+            if len(kept) != len(content):
+                changed = True
+                if not kept:
+                    # Anthropic also refuses a system message that a user message follows directly.
+                    around = kept_messages[-1:] + messages[i + 1:i + 2]
+                    if [m.get("role") for m in around if isinstance(m, dict)] != ["system", "user"]:
+                        continue
+                    kept = [{"type": "text", "text": "(no answer)"}]
+                message = {**message, "content": kept}
+        kept_messages.append(message)
+    if not changed:
+        return body
+    parsed["messages"] = kept_messages
+    return json.dumps(parsed).encode("utf-8")
 
 
 def retry_without_rejected_thinking(

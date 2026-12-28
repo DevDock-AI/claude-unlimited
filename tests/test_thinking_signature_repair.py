@@ -3,6 +3,9 @@ produced it, so a rotation can leave the history carrying one Anthropic then
 rejects with an exact, field-addressed 400. Recovery is deliberately narrow:
 one request-only retry, completed turns only, never the active tool turn, and
 only against Anthropic's own /v1/messages.
+
+A block with no signature at all needs no such rejection first: Anthropic takes
+none, so it is left out of what goes to Anthropic.
 """
 
 import json
@@ -145,3 +148,96 @@ def test_gateway_repairs_at_most_once_and_otherwise_relays_the_400(env):
     assert result.status == 400
     assert len(sent) == 2  # original + exactly one repair, no loop
     assert b"signature" in b"".join(result.body_chunks)
+
+
+# ---- thinking nobody signed ------------------------------------------------
+
+def _unsigned_tool_loop():
+    """A session an Anthropic-compatible endpoint served: one completed turn
+    and a tool turn in progress, with an empty and a missing signature."""
+    return {"model": "claude-sonnet-5-5", "messages": [
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm", "signature": ""},
+                                          {"type": "text", "text": "first answer"}]},
+        {"role": "user", "content": "run it"},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "ok"},
+                                          {"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "done"}]},
+    ]}
+
+
+def _like_anthropic(sent):
+    """Refuses an empty or missing signature with the errors Anthropic documents."""
+    def transport(req):
+        body = json.loads(req.body)
+        sent.append((req.url, body))
+        if not req.url.startswith("https://api.anthropic.com/"):
+            raise ConnectionRefusedError("the endpoint is down")
+        for i, message in enumerate(body["messages"]):
+            for j, block in enumerate(message["content"] if isinstance(message["content"], list) else []):
+                if block["type"] == "thinking" and not block.get("signature"):
+                    text = (f"messages.{i}.content.{j}: Invalid `signature` in `thinking` block" if "signature" in block
+                            else f"messages.{i}.content.{j}.thinking.signature: Field required")
+                    return _resp(400, json.dumps({"type": "error", "error": {
+                        "type": "invalid_request_error", "message": text}}).encode())
+        return _resp(200)
+    return transport
+
+
+def test_a_session_moves_from_a_compatible_endpoint_to_a_claude_account(env, monkeypatch):
+    monkeypatch.setattr(gateway_module, "NETWORK_RETRY_DELAY_SECONDS", 0)
+    save_pool(Pool(profiles=[
+        Profile(id="local", name="Local", kind="api", priority=1, automatic=True, enabled=True,
+                base_url="https://models.example"),
+        Profile(id="a", name="A", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    sent, history = [], _unsigned_tool_loop()
+    result = Gateway(transport=_like_anthropic(sent)).handle(
+        "POST", "/v1/messages", {}, json.dumps(history).encode())
+    assert result.status == 200 and result.profile_id == "a"
+    (local_url, local_body), (claude_url, claude_body) = sent[0], sent[-1]
+    assert local_url == "https://models.example/v1/messages"
+    assert local_body == history  # the endpoint gets its own thinking back
+    assert claude_url == "https://api.anthropic.com/v1/messages"
+    for message in (history["messages"][1], history["messages"][3]):
+        del message["content"][0]
+    assert claude_body == history  # everything else is unchanged
+
+
+@pytest.mark.parametrize("signature", [{"signature": ""}, {"signature": None}, {}])
+def test_a_message_made_only_of_unsigned_thinking_is_left_out(env, signature):
+    history = _history()
+    history["messages"][1]["content"] = [{"type": "thinking", "thinking": "hm", **signature}]
+    sent = []
+    result = Gateway(transport=_like_anthropic(sent)).handle(
+        "POST", "/v1/messages", {}, json.dumps(history).encode())
+    assert result.status == 200
+    assert [m["content"] for m in sent[0][1]["messages"]] == ["first question", "second question"]
+
+
+def test_a_system_message_is_never_left_directly_before_a_user_message(env):
+    # Anthropic answers 400 to that order, so there the empty message keeps its place.
+    history = _history()
+    history["messages"][1]["content"] = [{"type": "thinking", "thinking": "hm", "signature": ""}]
+    history["messages"].insert(1, {"role": "system", "content": "be brief"})
+    sent = []
+    result = Gateway(transport=_like_anthropic(sent)).handle(
+        "POST", "/v1/messages", {}, json.dumps(history).encode())
+    assert result.status == 200
+    messages = sent[0][1]["messages"]
+    assert [m["role"] for m in messages] == ["user", "system", "assistant", "user"]
+    assert [b["type"] for b in messages[2]["content"]] == ["text"]
+
+
+def test_signed_and_redacted_thinking_goes_out_byte_for_byte(env):
+    history = _history()
+    history["messages"][1]["content"].insert(1, {"type": "redacted_thinking", "data": "opaque"})
+    # Omitted text is still a valid block as long as it is signed.
+    history["messages"][1]["content"][0]["thinking"] = ""
+    raw, sent = json.dumps(history, indent=1).encode(), []
+
+    def transport(req):
+        sent.append(req.body)
+        return _resp(200)
+
+    assert Gateway(transport=transport).handle("POST", "/v1/messages", {}, raw).status == 200
+    assert sent == [raw]

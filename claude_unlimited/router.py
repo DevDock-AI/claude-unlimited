@@ -127,11 +127,12 @@ class RequestFit:
     (it needs the body, the parity map and the window table — none of which
     this module may read; docs/adr/0009).
 
-    `estimated_tokens` is the conversation's estimated input size on an
-    OpenAI backend; `over_capacity` the profile_ids whose backend window it
-    exceeds. Only codex Profiles can ever be in the set: Claude Code sizes an
-    Anthropic account's window itself. None (the common case, a body under
-    the cheap byte floor) means "fits everywhere" and costs nothing.
+    `estimated_tokens` is the conversation's estimated input size on a
+    backend that has to be sized; `over_capacity` the profile_ids whose
+    window it exceeds. Only codex Profiles, and api Profiles that declare a
+    context_window, can be in the set: Claude Code sizes an Anthropic
+    account's window itself. None (the common case, a body under the cheap
+    byte floor) means "fits everywhere" and costs nothing.
 
     Per REQUEST, not per snapshot: the fact varies with every body, so it
     cannot live on ProfileRuntime, and it is never a state transition — the
@@ -272,6 +273,9 @@ def choose_for_new_branch(pool: PoolSnapshot, now: datetime,
 
     A depleted account can't be pulled in by this: candidates are ELIGIBLE
     only, so exhausted, draining and cooling-down accounts are already out.
+    A Claude account whose week is full stays ELIGIBLE, so it is passed over
+    here instead, while another account can take the branch
+    (`_placement_candidates`).
 
     `branch_counts` is passed IN (derived by Gateway from its pin map) rather
     than read here: this module stays pure — no I/O, no clock, no mutable
@@ -295,13 +299,7 @@ def choose_for_new_branch(pool: PoolSnapshot, now: datetime,
     candidates = [p for p in eligible if fits(p, fit)]
     if not candidates:
         return RoutingDecision(profile_id=None, reason="no_profile_fits_request")
-    # Placing a new branch on an account that has asked to be left (its
-    # Fable week is spent) would simply bounce it on the next request. If
-    # every account is in that position, place it anyway and let the provider
-    # answer.
-    staying = [p for p in candidates if not must_leave(p, now)]
-    if staying:
-        candidates = staying
+    candidates = _placement_candidates(candidates, now)
     weights = _branch_weights(candidates, now)
     candidates.sort(key=lambda p: (
         round((counts.get(p.profile_id, 0) + 1) / weights[p.profile_id], 6),
@@ -313,13 +311,28 @@ def choose_for_new_branch(pool: PoolSnapshot, now: datetime,
     return RoutingDecision(profile_id=candidates[0].profile_id, reason="branch_assigned")
 
 
+def _placement_candidates(candidates: list, now: datetime) -> list:
+    """The candidates a new branch should go to: preferences, not limits, so
+    each one is dropped when nothing would be left.
+
+      * Not an account that has asked to be left (its Fable week is spent):
+        the branch would simply bounce on the next request.
+      * Not a Claude account whose week is full: Claude refuses the branch, or
+        serves it as extra usage nobody picked.
+
+    When every account is in that position the branch is placed anyway and the
+    provider answers."""
+    candidates = [p for p in candidates if not must_leave(p, now)] or candidates
+    return [p for p in candidates if not _claude_week_full(p, now)] or candidates
+
+
 def branch_shares(pool: PoolSnapshot, now: datetime) -> dict[str, float]:
     """Each account's long-run share (0..1) of NEW branches in distribute
     mode: its `_branch_weights` entry over the pool's total, among the accounts
     choose_for_new_branch would consider. For the Dashboard, so the accounts
     taking most of the load are visible at a glance; routing never reads it."""
     eligible = [p for p in pool.profiles if p.state == ProfileState.ELIGIBLE and p.automatic]
-    candidates = [p for p in eligible if not must_leave(p, now)] or eligible
+    candidates = _placement_candidates(eligible, now)
     weights = _branch_weights(candidates, now)
     total = sum(weights.values())
     return {pid: w / total for pid, w in weights.items()} if total > 0 else {}
@@ -477,6 +490,13 @@ def week_blocked(p: ProfileRuntime, now: datetime) -> bool:
 def _week_spent(percent_7d: Optional[float], resets_at_7d: Optional[datetime], now: datetime) -> bool:
     """The second (weekly) window is full and its reset has not passed yet."""
     return percent_7d is not None and percent_7d >= 100 and resets_at_7d is not None and now < resets_at_7d
+
+
+def _claude_week_full(p: ProfileRuntime, now: datetime) -> bool:
+    """A Claude subscription whose week reads 100% used and has not reset.
+    Never a state: with extra usage on it can still answer, so choose() and a
+    branch already pinned to it carry on. Only placing a NEW branch asks."""
+    return p.kind in (None, "oauth") and _week_spent(p.last_usage_percent_7d, p.resets_at_7d, now)
 
 
 def _find(pool: PoolSnapshot, profile_id: Optional[str]) -> Optional[ProfileRuntime]:
