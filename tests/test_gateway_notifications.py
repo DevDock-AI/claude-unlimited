@@ -192,6 +192,23 @@ def test_crossing_token_budget_fires_needs_attention_once(pool_env, notify_calls
     assert "266" in budget_calls[0] and "231" in budget_calls[0]
 
 
+@pytest.mark.parametrize("token_threshold", [None, 100])
+def test_reaching_the_monthly_cap_fires_needs_attention_once(pool_env, notify_calls, token_threshold):
+    import claude_unlimited.usage_history as usage_history
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True,
+                                      monthly_budget_cap=1.5, token_threshold=token_threshold)],
+                   settings=_all_notifications_settings()))
+    gw = Gateway(transport=lambda req: fake_response(200))
+    gw.runtime_snapshot()
+    usage_history.record("a", None, "claude-sonnet-5", {"input_tokens": 1_000_000, "output_tokens": 0})
+    for _ in range(3):
+        gw.runtime_snapshot()
+
+    assert [m for _, m in notify_calls if "monthly budget cap" in m] == [
+        "A hit its monthly budget cap ($2.00 of $1.50) — excluded from rotation until next month."]
+    assert len([m for _, m in notify_calls if "token budget" in m]) == (1 if token_threshold else 0)
+
+
 def test_token_budget_notification_suppressed_when_needs_attention_disabled(pool_env, notify_calls):
     settings = _all_notifications_settings()
     settings = Settings(**{**settings.__dict__, "notify_needs_attention": False})
