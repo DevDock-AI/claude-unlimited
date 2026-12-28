@@ -227,3 +227,27 @@ def test_a_file_with_a_byte_order_mark_is_read(pinned, tmp_path, monkeypatch):
     monkeypatch.setattr(cli.Path, "cwd", staticmethod(lambda: project.parent.parent))
     monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path / "home"))
     assert [f for f, _ in cli._settings_files_pinning_routing()] == [project]
+
+
+def test_an_unreadable_session_token_file_sweeps_nothing(pinned, tmp_path):
+    _current(tmp_path, PINNED)
+    launch = tmp_path / "app" / "launch"
+    launch.mkdir()
+    file = launch / "settings-0.json"
+    file.write_text("{}")
+    cli.session_tokens.SESSION_TOKENS_FILE.write_text("{cut")
+    cli._settings_value({"env": {"ANTHROPIC_AUTH_TOKEN": PINNED}})
+    assert file.exists()
+
+
+def test_a_file_with_the_users_own_token_outlives_the_next_launch(pinned, monkeypatch, tmp_path):
+    _current(tmp_path, PINNED)
+    own = cli._with_routing('{"env": {"ANTHROPIC_AUTH_TOKEN": "their-own"}}')
+    assert json.loads(open(own, encoding="utf-8").read())["env"]["ANTHROPIC_AUTH_TOKEN"] == "their-own"
+    _assert_private(own)
+    cli._settings_value({"env": {"ANTHROPIC_AUTH_TOKEN": PINNED}})
+    assert os.path.exists(own)
+    later = time.time() + 31 * 86400
+    monkeypatch.setattr(cli.time, "time", lambda: later)
+    cli._settings_value({"env": {"ANTHROPIC_AUTH_TOKEN": PINNED}})
+    assert not os.path.exists(own)

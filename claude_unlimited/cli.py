@@ -745,7 +745,7 @@ def _status_line_args(port: int, claude_args: list[str]) -> list[str]:
     return ["--settings", _settings_value(settings)] if settings else []
 
 
-def _settings_value(settings: dict) -> str:
+def _settings_value(settings: dict, own_token: bool = False) -> str:
     """The --settings value handed to `claude`.
 
     Settings with an `env` block carry ANTHROPIC_AUTH_TOKEN (the placeholder
@@ -758,7 +758,9 @@ def _settings_value(settings: dict) -> str:
     value to sessions it starts later under other pids (`claude agents`,
     background sessions). So the file is named by a hash of its content,
     rewritten atomically on every launch that produces it, and removed only
-    once its token is no longer one the daemon accepts."""
+    once its token is no longer one the daemon accepts. `own_token` says that
+    the user's settings bring a token of their own, which the daemon cannot
+    judge: such a file goes once no launch has written it for 30 days."""
     if "env" not in settings:
         return json.dumps(settings)
     ensure_app_dir()
@@ -767,7 +769,7 @@ def _settings_value(settings: dict) -> str:
     os.chmod(launch, 0o700)
     _sweep_launch_settings(launch)
     data = json.dumps(settings, sort_keys=True).encode("utf-8")
-    path = launch / _launch_settings_name(data)
+    path = launch / (("own-" if own_token else "") + _launch_settings_name(data))
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=launch)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -798,6 +800,12 @@ def _sweep_launch_settings(launch: Path) -> None:
                 t.unlink(missing_ok=True)
         except OSError:
             pass
+    for own in launch.glob("own-settings-*.json"):
+        try:
+            if time.time() - own.stat().st_mtime > session_tokens.SESSION_TOKEN_TTL.total_seconds():
+                own.unlink(missing_ok=True)
+        except OSError:
+            pass
     files = list(launch.glob("settings-*.json"))
     if not files:
         return
@@ -807,7 +815,9 @@ def _sweep_launch_settings(launch: Path) -> None:
     try:
         current = {placeholder_token.TOKEN_FILE.read_text(encoding="utf-8").strip()}
         now = datetime.now(timezone.utc)
-        current |= {tok for tok, entry in session_tokens._load().items()
+        # Not session_tokens._load(): it takes an unreadable file for an empty one.
+        issued = session_tokens.SESSION_TOKENS_FILE
+        current |= {tok for tok, entry in (json.loads(issued.read_text()) if issued.exists() else {}).items()
                     if isinstance(entry, dict) and not session_tokens._is_expired(entry, now)}
     except (OSError, ValueError, TypeError, AttributeError):
         return
@@ -855,7 +865,7 @@ def _with_routing(value: str) -> str:
     if not isinstance(env, dict) or "ANTHROPIC_BASE_URL" in env:
         return value
     routing = {k: os.environ[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN") if k not in env}
-    return _settings_value({**settings, "env": {**env, **routing}})
+    return _settings_value({**settings, "env": {**env, **routing}}, own_token="ANTHROPIC_AUTH_TOKEN" in env)
 
 
 def _remove_isolated_claude_logins(config_dirs: list) -> None:
