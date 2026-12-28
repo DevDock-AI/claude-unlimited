@@ -415,13 +415,14 @@ def test_run_treats_a_non_json_credential_as_a_bare_token_not_an_error(monkeypat
     assert FakeHTTPSConnection.last_instance.requests[0]["headers"]["Authorization"] == "Bearer not-json-at-all"
 
 
-def test_run_raises_bridge_error_on_malformed_request_body(monkeypatch):
+@pytest.mark.parametrize("body", [b"not json", b'{"model": "\xff"}', b"[]", b"null"])
+def test_run_refuses_a_body_that_is_not_a_json_object(monkeypatch, body):
     events = [{"type": "response.completed", "response": {"usage": {}}}]
     _install_fake_connection(monkeypatch, FakeHTTPResponse(200, {}, _sse_body(events)))
     profile = _subscription_profile()
     cred = encode(StoredOpenAICredential(access_token="tok-a", refresh_token=None, account_id="acct-1", id_token=None))
-    with pytest.raises(OpenAIBridgeError):
-        run(profile, cred, b"not json")
+    with pytest.raises(bridge_module.InvalidRequestError):
+        run(profile, cred, body)
 
 
 class FakeSecretStore:

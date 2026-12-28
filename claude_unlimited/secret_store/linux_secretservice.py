@@ -15,7 +15,10 @@ Unlike macOS, where the Keychain is always present, a Secret Service provider
 is not guaranteed to be running: a headless install with no desktop session
 may have neither a D-Bus session bus nor a provider. Every function here
 fails loudly with an actionable message in that case rather than falling back
-to writing a credential to disk in plain text.
+to a file on its own. The user can choose one instead, once per machine, with
+`claude-unlimited secret-store file`: encrypted_file.py then takes every save,
+and the keyring is only read, for an account saved there before — see
+docs/adr/0012-encrypted-file-secret-store-on-linux.md.
 """
 
 from __future__ import annotations
@@ -23,7 +26,17 @@ from __future__ import annotations
 import shutil
 import subprocess
 
+from . import encrypted_file
+
+NAME = "Linux Secret Service (libsecret)"
 SERVICE = "claude-unlimited.oauth"
+
+_FILE_STORE_HINT = (
+    "On a machine with no usable desktop keyring (a server, an SSH session), run "
+    "`claude-unlimited secret-store file` once to keep credentials in an encrypted file "
+    "instead, then try again. Its key is stored beside it: that protects them from other "
+    "users and from casual reading, not from a process running as you."
+)
 
 
 class SecretStoreError(RuntimeError):
@@ -42,6 +55,16 @@ def _require_secret_tool() -> None:
 
 
 def set_token(profile_id: str, token: str) -> None:
+    if encrypted_file.is_on():
+        encrypted_file.save(profile_id, token)
+        return
+    try:
+        _store(profile_id, token)
+    except SecretStoreError as exc:
+        raise SecretStoreError(f"{str(exc).rstrip('.')}. {_FILE_STORE_HINT}") from None
+
+
+def _store(profile_id: str, token: str) -> None:
     _require_secret_tool()
     result = subprocess.run(
         ["secret-tool", "store", "--label", f"Claude Unlimited: {profile_id}",
@@ -55,6 +78,11 @@ def set_token(profile_id: str, token: str) -> None:
 
 
 def get_token(profile_id: str) -> str:
+    if encrypted_file.is_on():
+        stored = encrypted_file.load(profile_id)
+        if stored is not None:
+            return stored
+        # Saved before the file was chosen, so still in the keyring.
     _require_secret_tool()
     result = subprocess.run(
         ["secret-tool", "lookup", "service", SERVICE, "account", profile_id],
@@ -68,8 +96,9 @@ def get_token(profile_id: str) -> str:
 
 
 def delete_token(profile_id: str) -> None:
+    encrypted_file.delete(profile_id)
     if shutil.which("secret-tool") is None:
-        return  # nothing to delete if the tool (and so the store) isn't even present
+        return  # nothing more to delete if the tool (and so the store) isn't even present
     subprocess.run(
         ["secret-tool", "clear", "service", SERVICE, "account", profile_id],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -81,3 +110,15 @@ def has_token(profile_id: str) -> bool:
         return bool(get_token(profile_id))
     except Exception:
         return False
+
+
+def store_in_use() -> str:
+    if not encrypted_file.is_on():
+        return f"{NAME} backend loaded"
+    encrypted_file.check()
+    return f"encrypted file in {encrypted_file.directory()}, chosen on this machine"
+
+
+def use_file_store() -> str:
+    encrypted_file.turn_on()
+    return str(encrypted_file.directory())

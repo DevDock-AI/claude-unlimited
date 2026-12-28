@@ -447,6 +447,17 @@ def test_message_start_only_fires_once():
     assert second == b""
 
 
+def test_every_answer_has_its_own_message_id():
+    def answer():
+        translator = ResponseTranslator()
+        return [c for t in ("response.created", "response.completed") for c in translator.feed({"type": t})]
+
+    first, second = answer(), answer()
+    ids = [openai_translate.assemble_message_from_sse(iter(a))["id"] for a in (first, second)]
+    assert ids[0] != ids[1]
+    assert ids[0].encode() in first[0]   # a stream:false answer keeps the id of its stream
+
+
 # ---- a failed stream must not read as a successful empty answer ------------
 
 def _sse(events):
