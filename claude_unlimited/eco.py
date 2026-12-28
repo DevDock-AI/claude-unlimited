@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable, Optional
 
 # Below this, compaction cannot save enough to be worth the risk of changing
@@ -72,6 +73,10 @@ class CompactionStats:
 # ---- filters ----------------------------------------------------------------
 # Every filter is a pure `str -> str`. A filter never raises for the caller:
 # apply_filter catches, and never_worse() enforces invariant 3.
+#
+# This is the first form of the filters. New results get the second
+# (eco_filters.py); this one stays as it is, for conversations that were
+# already sent what it made of a result (eco_forms.py).
 
 
 _BLANK_RUN = re.compile(r"\n{3,}")
@@ -629,7 +634,7 @@ def compact_text(text: str, tier: str) -> tuple[str, Optional[str]]:
 # ---- request walking --------------------------------------------------------
 
 
-def _compact_block(block: dict, tier: str, hits: dict[str, int]) -> dict:
+def _compact_block(block: dict, tier: str, hits: dict[str, int], shorten=compact_text) -> dict:
     """One `tool_result` block. Returns a NEW block when it changed."""
     # Invariant 4: an error trace is exactly what the model needs in full.
     if block.get("is_error"):
@@ -638,7 +643,7 @@ def _compact_block(block: dict, tier: str, hits: dict[str, int]) -> dict:
     content = block.get("content")
 
     if isinstance(content, str):
-        out, name = compact_text(content, tier)
+        out, name = shorten(content, tier)
         if name is None:
             return block
         hits[name] = hits.get(name, 0) + (len(content) - len(out))
@@ -651,7 +656,7 @@ def _compact_block(block: dict, tier: str, hits: dict[str, int]) -> dict:
         parts: list = []
         for part in content:
             if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
-                out, name = compact_text(part["text"], tier)
+                out, name = shorten(part["text"], tier)
                 if name is not None:
                     hits[name] = hits.get(name, 0) + (len(part["text"]) - len(out))
                     part = {**part, "text": out}
@@ -666,14 +671,19 @@ def _compact_block(block: dict, tier: str, hits: dict[str, int]) -> dict:
     return block
 
 
-def compact_request(body: dict, tier: str) -> tuple[dict, CompactionStats]:
+def compact_request(body: dict, tier: str, shorten=None) -> tuple[dict, CompactionStats]:
     """Returns a NEW body with tool-result text compacted, plus what it saved.
 
     Never mutates the input: the original must survive intact because a
     failover re-sends it to a different account, and re-compacting from
     already-compacted text is how markers stack up.
+
+    `shorten` (eco_forms.shorten) takes compact_text's place. It is also given
+    the result's tool_use_id and whether the conversation has already gone on
+    past it, and it is asked with ECO off too: what was already sent stays in
+    the form it was sent in.
     """
-    if not isinstance(body, dict) or tier not in TIERS or tier == "off":
+    if not isinstance(body, dict) or tier not in TIERS or (tier == "off" and shorten is None):
         return body, CompactionStats()
 
     messages = body.get("messages")
@@ -685,8 +695,10 @@ def compact_request(body: dict, tier: str) -> tuple[dict, CompactionStats]:
     after = 0
     new_messages: list = []
     changed = False
+    last_reply = max((at for at, message in enumerate(messages)
+                      if isinstance(message, dict) and message.get("role") == "assistant"), default=-1)
 
-    for message in messages:
+    for at, message in enumerate(messages):
         if not isinstance(message, dict) or not isinstance(message.get("content"), list):
             new_messages.append(message)
             continue
@@ -695,7 +707,8 @@ def compact_request(body: dict, tier: str) -> tuple[dict, CompactionStats]:
         for block in message["content"]:
             if isinstance(block, dict) and block.get("type") == "tool_result":
                 original_len = _block_text_len(block)
-                new_block = _compact_block(block, tier, hits)
+                new_block = _compact_block(block, tier, hits, compact_text if shorten is None else partial(
+                    shorten, block.get("tool_use_id"), at < last_reply))
                 if new_block is not block:
                     message_changed = True
                     before += original_len

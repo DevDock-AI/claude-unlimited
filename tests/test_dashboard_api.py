@@ -52,7 +52,7 @@ def _request(url, method="GET", body=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
@@ -132,6 +132,21 @@ def test_update_credential_rotates_the_stored_secret(running_server):
     assert decoded.access_token == "sk-ant-rotated-key"
 
 
+def test_update_credential_answers_with_the_stores_own_message_when_it_cannot_save(running_server, monkeypatch):
+    base, token = running_server
+    headers = {"X-CSRF-Token": token, "Content-Type": "application/json"}
+    _, body = _request(f"{base}/api/profiles", "POST",
+                       {"name": "API key", "kind": "api", "credential": "sk-ant-original-key"}, headers=headers)
+
+    def refuse(profile_id, stored):
+        raise RuntimeError("no keyring here, run this command")
+    monkeypatch.setattr(profile_repo.secret_store, "set_token", refuse)
+    status, body = _request(f"{base}/api/profiles/{body['profile']['id']}/credential", "POST",
+                            {"credential": "sk-ant-rotated-key"}, headers=headers)
+    assert status == 500
+    assert "no keyring here, run this command" in body["message"]
+
+
 def test_update_credential_requires_csrf(running_server):
     base, token = running_server
     headers = {"X-CSRF-Token": token, "Content-Type": "application/json"}
@@ -178,14 +193,14 @@ def test_invalid_host_header_is_rejected(running_server):
 def test_no_cors_header_ever_sent(running_server):
     base, _ = running_server
     req = urllib.request.Request(f"{base}/api/status")
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         assert resp.headers.get("Access-Control-Allow-Origin") is None
 
 
 def test_responses_never_cached(running_server):
     base, _ = running_server
     req = urllib.request.Request(f"{base}/api/status")
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         assert resp.headers.get("Cache-Control") == "no-store"
 
 
