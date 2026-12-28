@@ -2965,8 +2965,10 @@ function renderActivityFilters() {
   });
 }
 
+const ACTIVITY_PAGE = 200;
+
 function activityQueryParams() {
-  const params = new URLSearchParams({ limit: '200' });
+  const params = new URLSearchParams({ limit: ACTIVITY_PAGE });
   if (_activityFilter) params.set('category', _activityFilter);
   const since = document.getElementById('activitySince');
   const until = document.getElementById('activityUntil');
@@ -2978,13 +2980,31 @@ function activityQueryParams() {
   return params;
 }
 
-async function loadActivity(opts = {}) {
+let _activityEvents = [];
+let _activityOlder = false;   // older pages are open: the live poll leaves the list alone
+let _activityLoad = 0;        // counts loads, so that an answer overtaken by a newer one is dropped
+
+async function loadActivity(opts = {}, older = false) {
+  if (opts.signal && _activityOlder) return;
+  _activityOlder = older;
+  const load = ++_activityLoad;
   const el = document.getElementById('activityList');
+  const params = activityQueryParams();
+  if (older) params.set('before', _activityEvents.at(-1).id);
   try {
-    const { events } = await api(`/api/activity?${activityQueryParams()}`, opts);
-    renderActivityFeed(el, events, false);
+    const { events } = await api(`/api/activity?${params}`, opts);
+    if (load !== _activityLoad) return;
+    _activityEvents = older ? _activityEvents.concat(events) : events;
+    renderActivityFeed(el, _activityEvents, false);
+    document.getElementById('activityOlderBtn').style.display = events.length < ACTIVITY_PAGE ? 'none' : 'block';
   } catch (e) {
-    if (e.name === 'AbortError') return;
+    if (e.name === 'AbortError' || load !== _activityLoad) return;
+    if (older) {
+      _activityOlder = _activityEvents.length > ACTIVITY_PAGE;
+      showToast('error', t('empty.activity_load_error_prefix'), e.message);
+      return;
+    }
+    document.getElementById('activityOlderBtn').style.display = 'none';
     setLiveHtml(el, `<div class="empty">${esc(t('empty.activity_load_error_prefix'))} ${esc(e.message)}</div>`);
   }
 }
@@ -4619,6 +4639,7 @@ setupSelectInput(document.getElementById('profileSortSelect'), PROFILE_SORT_OPTI
 
 // Activity page: export + date range
 document.getElementById('activityExportBtn').addEventListener('click', exportActivityLog);
+document.getElementById('activityOlderBtn').addEventListener('click', () => loadActivity({}, true));
 document.getElementById('activitySince').addEventListener('change', loadActivity);
 document.getElementById('activityUntil').addEventListener('change', loadActivity);
 document.getElementById('activityDateClearBtn').addEventListener('click', clearActivityDateRange);

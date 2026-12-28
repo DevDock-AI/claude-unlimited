@@ -1164,7 +1164,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             category = qs.get("category", [None])[0]
             since = qs.get("since", [None])[0]
             until = qs.get("until", [None])[0]
-            events = activity.list_events(limit=limit, category=category, since=since, until=until)
+            before = _qs_int(qs, "before", 0, minimum=0, maximum=2**63 - 1) or None
+            events = activity.list_events(limit=limit, category=category, since=since, until=until, before=before)
             self._send_json(200, {"events": [asdict(e) for e in events]})
             return
 
@@ -1173,7 +1174,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             category = qs.get("category", [None])[0]
             since = qs.get("since", [None])[0]
             until = qs.get("until", [None])[0]
-            events = activity.list_events(limit=activity.MAX_EVENTS, category=category, since=since, until=until)
+            events = activity.list_events(limit=None, category=category, since=since, until=until)
             body = json.dumps({"events": [asdict(e) for e in events]}, indent=2).encode("utf-8")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             self._send_raw_json(200, body, download_name=f"claude-unlimited-activity-{stamp}.json")

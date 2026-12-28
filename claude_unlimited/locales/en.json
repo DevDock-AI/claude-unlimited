@@ -255,6 +255,7 @@
   "profiles.menu_disable": "Disable",
   "profiles.menu_enable": "Enable",
   "activity.export_log": "Export log",
+  "activity.load_older": "Load older",
   "activity.clear_dates": "Clear",
   "settings.notifications.test_label": "Send a test notification",
   "settings.notifications.test_sub": "Confirms macOS notifications work, and triggers the permission prompt if needed",

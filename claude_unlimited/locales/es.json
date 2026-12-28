@@ -255,6 +255,7 @@
   "profiles.menu_disable": "Desactivar",
   "profiles.menu_enable": "Activar",
   "activity.export_log": "Exportar registro",
+  "activity.load_older": "Cargar anteriores",
   "activity.clear_dates": "Borrar",
   "settings.notifications.test_label": "Enviar una notificación de prueba",
   "settings.notifications.test_sub": "Confirma que las notificaciones de macOS funcionan y solicita el permiso si es necesario",
