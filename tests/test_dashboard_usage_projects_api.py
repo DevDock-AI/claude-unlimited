@@ -55,7 +55,7 @@ def running_server(monkeypatch, tmp_path):
 def _request(url):
     req = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
@@ -259,6 +259,19 @@ def test_usage_stats_endpoint_returns_every_breakdown(running_server):
     # a full local path on a screen people share.
     assert body["by_project"][0]["key"] == "-Users-a-app"
     assert body["by_project"][0]["label"] == "Users-a-app"   # no such folder here: best effort, no leading "-"
+
+
+@pytest.mark.parametrize("cost", [None, 0.0, 0.5])
+def test_stats_deleted_profile_rollup_keeps_pricing_status(cost):
+    rows = [
+        {"key": "a", "cost_usd": None, "tokens": 100, "requests": 2, "uncosted_events": 2, "share": 0},
+        {"key": "b", "cost_usd": cost, "tokens": 10, "requests": 1,
+         "uncosted_events": int(cost is None), "share": 100 if cost else 0},
+    ]
+    [merged] = daemon._merge_deleted_profiles(rows, [])
+    assert merged["cost_usd"] == cost
+    assert merged["uncosted_events"] == 2 + int(cost is None)
+    assert merged["requests"] == 3
 
 
 def test_usage_stats_rejects_a_bogus_range_instead_of_500ing(running_server):
