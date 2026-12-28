@@ -94,7 +94,7 @@ CLI="$BIN_DIR/claude-unlimited"
 echo
 echo "Checking the install…"
 echo
-if ! "$CLI" doctor; then
+if ! "$CLI" doctor --port "${CLAUDE_UNLIMITED_PORT:-4317}"; then
   echo
   echo "Install finished, but the check above found something. Fix it, then run:"
   echo "  claude-unlimited doctor"
