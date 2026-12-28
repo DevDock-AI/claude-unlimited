@@ -2,6 +2,7 @@
 static/app.js is run in node against a stub DOM (tests/js/dashboard_render.js)
 and these tests read what it rendered, saved and toggled."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,9 +20,14 @@ def rendered():
     if not node:
         pytest.skip("node is not installed")
     run = subprocess.run([node, str(ROOT / "tests" / "js" / "dashboard_render.js")],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "TZ": "Etc/GMT+5"})
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
+
+
+def test_cost_chart_labels_keep_bucket_dates_in_a_negative_utc_offset(rendered):
+    assert rendered["stats_labels"] == rendered["expected_stats_labels"]
 
 
 def test_a_grok_card_names_its_tier_and_weekly_window_like_a_codex_one(rendered):

@@ -80,6 +80,19 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   run(`_lastProfiles = ${JSON.stringify([grok, codex])}`);
 
   const out = {};
+  const dayFormat = { day: 'numeric', month: 'short' };
+  out.stats_labels = {
+    day: run("statsAxisLabel('2026-12-26', 'day')"),
+    week: run("statsAxisLabel('2026-12-26', 'week')"),
+    month: run("statsAxisLabel('2026-12-01', 'month')"),
+    hour: run("statsAxisLabel('2026-12-26T14:00:00-05:00', 'hour')"),
+  };
+  out.expected_stats_labels = {
+    day: new Date(2026, 11, 26).toLocaleDateString(undefined, dayFormat),
+    week: new Date(2026, 11, 26).toLocaleDateString(undefined, dayFormat),
+    month: new Date(2026, 11, 1).toLocaleDateString(undefined, { month: 'short' }),
+    hour: '14:00',
+  };
   out.grok_card = text(run(`renderProfileCard(${JSON.stringify(grok)})`));
   out.codex_card = text(run(`renderProfileCard(${JSON.stringify(codex)})`));
   // A key billed per token shows its token limit in the table, never a percentage.
