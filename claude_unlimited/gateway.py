@@ -1005,6 +1005,7 @@ class Gateway:
         persisted = runtime_state.load()
         self._persisted_profiles: dict = persisted["profiles"]
         self._current_profile_id = persisted["current_profile_id"]
+        self._restore_branch_pins(persisted["branch_pins"])
 
     def _sync_snapshot(self, pool: Pool) -> PoolSnapshot:
         """Folds the persisted Pool (source of truth for config: priority,
@@ -3403,8 +3404,9 @@ class Gateway:
                 }
                 for pid, rt in self._runtime.items()
             }
+            pins = self._pins_to_keep()
         try:
-            runtime_state.save(current_profile_id, profiles)
+            runtime_state.save(current_profile_id, profiles, pins)
         except Exception:
             pass
 
@@ -3476,6 +3478,34 @@ class Gateway:
         return generator()
 
     # ---- branch pinning (call with self._lock held) ------------------------
+
+    def _pins_to_keep(self) -> list:
+        """The live pins as rows for runtime_state.py, on the wall clock: the
+        monotonic one means nothing to the next process. The ids come from
+        request headers, so only plain ones reach the disk (see
+        usage_history)."""
+        now = _pin_clock()
+        shift = time.time() - now
+        return [{**vars(pin), "session_id": session, "last_touch": pin.last_touch + shift,
+                 "created_at": pin.created_at + shift}
+                for (session, agent), pin in self._branch_pins.items()
+                if now - pin.last_touch < BRANCH_PIN_TTL_SECONDS
+                and all(map(usage_history._plain_session_id, (session, agent, pin.parent_agent_id or agent)))]
+
+    def _restore_branch_pins(self, rows: list) -> None:
+        """Takes back the pins the last run saved. The time the daemon was
+        down counts as idle, and _sync_snapshot drops a pin whose Profile was
+        deleted or disabled meanwhile."""
+        shift = time.time() - _pin_clock()
+        for row in rows[-BRANCH_PIN_CAP:]:
+            try:
+                agent = str(row["agent_id"])
+                self._branch_pins[str(row["session_id"]), agent] = BranchPin(
+                    profile_id=str(row["profile_id"]), last_touch=row["last_touch"] - shift,
+                    created_at=row["created_at"] - shift, agent_id=agent,
+                    parent_agent_id=row["parent_agent_id"], distributed=row["distributed"] is True)
+            except (KeyError, TypeError):
+                continue
 
     def _live_pin(self, key: tuple, attempted: set,
                   snapshot: Optional[PoolSnapshot] = None, now: Optional[datetime] = None,
