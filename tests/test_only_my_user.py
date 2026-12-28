@@ -263,3 +263,10 @@ def test_the_page_always_shows_what_the_switch_changes_in_every_language():
             assert code == "en" or texts[key] != english[key], (code, key)
         assert "only_my_user" in texts["settings.only_my_user.undo"]
         assert "root" in texts["settings.only_my_user.on"] and "WSL" in texts["settings.only_my_user.breaks"]
+
+
+def test_a_connection_refused_late_is_closed(monkeypatch):
+    handler = daemon._DashboardHandler.__new__(daemon._DashboardHandler)
+    handler.close_connection = False   # as the request before left it
+    monkeypatch.setattr(handler, "_refuse_other_user", lambda: True, raising=False)
+    assert handler.parse_request() is False and handler.close_connection is True

@@ -779,6 +779,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def parse_request(self) -> bool:
         # Again here for a connection opened before the setting was turned on.
         if self._refuse_other_user():
+            self.close_connection = True   # it may have been left open by the request before
             return False
         self.server.open_connections[self.connection] = True   # it asked for something: finish_answers waits for it
         return super().parse_request()
