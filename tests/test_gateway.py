@@ -931,6 +931,23 @@ def test_a_leaked_in_flight_slot_self_heals_and_stops_pinning_used_now(pool_env,
     assert gw.is_idle(60)                      # ...and no longer wedges the idle check
 
 
+def test_waiting_for_an_answer_that_is_not_streamed_keeps_the_pool_busy(pool_env, monkeypatch):
+    # An idle pool lets a downloaded update restart the daemon.
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    fake_now = [1000.0]
+    monkeypatch.setattr(gateway_module.time, "monotonic", lambda: fake_now[0])
+    seen = []
+
+    def transport(req):
+        fake_now[0] += 599
+        seen.append((gw.in_flight_ids(), gw.is_idle(60)))
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    assert gw.handle("POST", "/v1/messages", {}, b'{"stream": false}').status == 200
+    assert seen == [({"a"}, False)]
+
+
 def test_force_active_clears_the_previous_profiles_used_now(pool_env):
     # A profile that just served shows "Used now" for its grace window. Taking
     # over with a DIFFERENT profile is an explicit "I'm on this one now", so the
