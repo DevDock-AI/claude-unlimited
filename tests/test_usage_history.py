@@ -561,12 +561,43 @@ def test_eco_totals_sums_bytes_and_tokens():
     assert out["modes"] == {"light": 2}
 
 
-def test_eco_cost_prices_saved_tokens_at_the_input_rate():
+def test_eco_cost_prices_saved_tokens_at_the_input_rate_without_a_cache():
     from claude_unlimited import pricing
     rate = pricing.find_price("claude-sonnet-5").input_per_mtok
     out = usage_history.eco_totals([_eco_ev(50_000, 200_000, mode="light")])
     # Saved tokens are INPUT tokens; prices are per MILLION.
     assert out["cost_usd"] == round(200_000 * rate / 1_000_000, 4)
+
+
+def test_eco_cost_prices_saved_tokens_like_the_prompt_they_were_cut_from(env):
+    """The same tool output, cut on the turn that writes it to the cache and
+    again on nine turns that would have read it back."""
+    from claude_unlimited import pricing
+    price = pricing.find_price("claude-sonnet-5")
+    for write, read in [(100_000, 0)] + [(0, 100_000)] * 9:
+        usage_history.record("prof-a", None, "claude-sonnet-5",
+                             {"input_tokens": 0, "output_tokens": 1, "cache_creation_input_tokens": write,
+                              "cache_read_input_tokens": read},
+                             eco_bytes_saved=4_000_000, eco_tokens_saved=1_000_000, eco_mode="light")
+    out = usage_history.eco_totals(usage_history.list_events())
+    assert out["tokens"] == 10_000_000
+    assert out["cost_usd"] == pytest.approx(price.cache_write_5m_per_mtok + 9 * price.cache_read_per_mtok)
+    # Turns of one minute share a row, which must not blend their prompts.
+    folded = usage_history.aggregated_since("1d")
+    assert len(folded) < 10
+    assert usage_history.eco_totals(folded) == out
+
+
+def test_eco_cost_of_a_folded_row_weighs_each_request_by_its_own_prompt(env):
+    stamp = datetime.now(timezone.utc).replace(second=1).isoformat()
+    for tokens_in, read, saved in ((1_000, 0, 900_000), (0, 500_000, 100_000)):
+        db.execute("INSERT INTO usage_event (ts, profile_id, model, input_tokens, output_tokens,"
+                   " cache_read_input_tokens, eco_bytes_saved, eco_tokens_saved, eco_mode)"
+                   " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (stamp, "prof-a", "claude-sonnet-5", tokens_in, 1, read, saved * 4, saved, "light"))
+    [row] = usage_history.aggregated_since("1d")
+    assert row.eco_split == pytest.approx((900_000, 0, 100_000))
+    assert usage_history.eco_totals([row]) == usage_history.eco_totals(usage_history.list_events())
 
 
 def test_eco_cost_is_none_when_nothing_could_be_priced():

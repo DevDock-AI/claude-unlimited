@@ -641,7 +641,7 @@
   "settings.eco.safety.never_worse": "Never longer, never empty. If a rewrite does not make the output shorter, the original is sent.",
   "settings.eco.safety.marked": "Every cut says how much went — a count such as \"… +27 more\" or \"(39 duplicate lines, ECO)\" — and running ECO again over text it already shortened changes nothing.",
   "settings.eco.safety.fails_open": "If anything inside ECO fails, the original request is sent. ECO can never be the reason a request fails.",
-  "settings.eco.measured": "How savings are counted: the bytes removed are exact, recorded per request. Tokens are estimated from what that same request was actually billed, and cost from that model's input price — Statistics marks both as approximate.",
+  "settings.eco.measured": "How savings are counted: the bytes removed are exact, recorded per request. Tokens are estimated from what that same request was actually billed, and cost from the mix of input and cache prices that request paid — Statistics marks both as approximate.",
   "settings.speech.title": "Primitive speech",
   "settings.speech.sub": "The model answers in fewer words — every fact kept",
   "settings.speech.mode": "Speech level",

@@ -641,7 +641,7 @@
   "settings.eco.safety.never_worse": "Niciodată mai lungă, niciodată goală. Dacă rescrierea nu scurtează ieșirea, se trimite originalul.",
   "settings.eco.safety.marked": "Fiecare tăietură spune cât a fost scos — un număr precum „… +27 more” sau „(39 duplicate lines, ECO)” — iar rularea ECO din nou peste un text deja scurtat nu schimbă nimic.",
   "settings.eco.safety.fails_open": "Dacă ceva eșuează în ECO, se trimite cererea originală. ECO nu poate fi niciodată motivul pentru care o cerere eșuează.",
-  "settings.eco.measured": "Cum se numără economiile: octeții eliminați sunt exacți, înregistrați pe cerere. Tokenurile sunt estimate din ce a fost facturat efectiv pentru aceeași cerere, iar costul din prețul de intrare al modelului — Statistici le marchează pe amândouă ca aproximative.",
+  "settings.eco.measured": "Cum se numără economiile: octeții eliminați sunt exacți, înregistrați pe cerere. Tokenurile sunt estimate din ce a fost facturat efectiv pentru aceeași cerere, iar costul din combinația de prețuri de intrare și de cache plătite de acea cerere — Statistici le marchează pe amândouă ca aproximative.",
   "settings.speech.title": "Vorbire primitivă",
   "settings.speech.sub": "Modelul răspunde cu mai puține cuvinte — fiecare fapt rămâne",
   "settings.speech.mode": "Nivel de vorbire",

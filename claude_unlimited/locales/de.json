@@ -641,7 +641,7 @@
   "settings.eco.safety.never_worse": "Nie länger, nie leer. Wird die Ausgabe durch das Umschreiben nicht kürzer, wird das Original gesendet.",
   "settings.eco.safety.marked": "Jede Kürzung sagt, wie viel entfernt wurde — eine Anzahl wie „… +27 more“ oder „(39 duplicate lines, ECO)“ — und ECO erneut über bereits gekürzten Text laufen zu lassen, ändert nichts.",
   "settings.eco.safety.fails_open": "Schlägt innerhalb von ECO etwas fehl, wird die ursprüngliche Anfrage gesendet. ECO kann nie der Grund sein, dass eine Anfrage scheitert.",
-  "settings.eco.measured": "So wird die Ersparnis gezählt: Die entfernten Bytes sind exakt und werden pro Anfrage erfasst. Tokens werden aus dem geschätzt, was dieselbe Anfrage tatsächlich abgerechnet hat, die Kosten aus dem Eingabepreis des Modells — die Statistik kennzeichnet beides als ungefähr.",
+  "settings.eco.measured": "So wird die Ersparnis gezählt: Die entfernten Bytes sind exakt und werden pro Anfrage erfasst. Tokens werden aus dem geschätzt, was dieselbe Anfrage tatsächlich abgerechnet hat, die Kosten aus der Mischung von Eingabe- und Cache-Preisen dieser Anfrage — die Statistik kennzeichnet beides als ungefähr.",
   "settings.speech.title": "Primitive Sprache",
   "settings.speech.sub": "Das Modell antwortet mit weniger Worten — jeder Fakt bleibt",
   "settings.speech.mode": "Sprachstufe",
