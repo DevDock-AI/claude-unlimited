@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import self_launch
+
 GITHUB_OWNER = "DevDock-AI"
 GITHUB_REPO = "claude-unlimited"
 RELEASES_LATEST_URL = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
@@ -210,7 +212,9 @@ def _install_interpreter(venv_python: Path) -> tuple:
 
 def _run(command: list, runner: Callable) -> subprocess.CompletedProcess:
     try:
-        return runner(command, capture_output=True, text=True,
+        # Our own folder, not the one the daemon was started from: `python -m
+        # pip` imports from the current folder first.
+        return runner(command, capture_output=True, text=True, cwd=self_launch.safe_folder(),
                       timeout=SUBPROCESS_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise UpdateError(f"Command failed to run ({command[0]}): {exc}") from exc
@@ -254,9 +258,8 @@ def _ensure_windows_alias() -> None:
     if not src.exists():
         return
     try:
-        text = src.read_text(encoding="ascii", errors="ignore")
-        (windows_apps / "cu.cmd").write_text(
-            text.replace("claude-unlimited.exe", "cu.exe"), encoding="ascii")
+        (windows_apps / "cu.cmd").write_bytes(
+            src.read_bytes().replace(b"claude-unlimited.exe", b"cu.exe"))
     except OSError:
         pass
 

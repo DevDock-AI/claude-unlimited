@@ -7,13 +7,22 @@ Claude Unlimited is a local daemon holding real provider credentials (Anthropic,
 Claude Unlimited defends against:
 
 - **A malicious website in your browser.** The daemon binds to `127.0.0.1` only and validates the `Host` header on every request (blocking DNS-rebinding), so a page open in another tab can't reach the Dashboard's API. State-changing requests additionally require a per-run CSRF token that only same-origin JavaScript can obtain.
-- **Another process on your machine reading credentials off disk.** Credentials are not kept on disk in plain text — they're stored in the OS's native secret store (macOS Keychain, Linux Secret Service, Windows DPAPI) and never appear in `config.json`, logs, or any API response. The one exception is brief: `codex login`, `grok login` and, off macOS, `claude auth login` write a plaintext token file into the account's isolated login directory, which is deleted as soon as its contents are imported into the secret store.
+- **Another process on your machine reading credentials off disk.** Credentials are not kept on disk in plain text — they're stored in the OS's native secret store (macOS Keychain, Linux Secret Service, Windows DPAPI) and never appear in `config.json`, logs, or any API response. The one exception is brief: `codex login`, `grok login` and, off macOS, `claude auth login` write a plaintext token file into the account's isolated login directory, which is deleted as soon as its contents are imported into the secret store. On Linux you can choose a weaker store, see [the encrypted file store](#the-encrypted-file-store-linux-by-choice) below.
 - **XSS via a crafted Profile name, project name, or model string.** Every piece of user- or upstream-controlled text is HTML-escaped before being rendered in the Dashboard.
 
 Claude Unlimited does **not** defend against:
 
 - **Someone with your OS user account already logged in.** Filesystem-level access to `~/.claude-unlimited` and your OS's secret store is the same trust boundary every local credential manager (browser password store, `gh` CLI, `git credential` helpers) relies on. If your machine is compromised at that level, this project's security model doesn't add protection beyond what those already assume.
 - **A malicious or compromised upstream gateway you've configured as an API/gateway Profile.** You're choosing what to point a Profile's `base_url` at; the daemon substitutes credentials into whatever you configured. An API Profile may also use plain `http://` to any address you enter; that traffic, including the key, is unencrypted.
+
+## The encrypted file store (Linux, by choice)
+
+A Linux machine with no desktop keyring, such as a server, has no Secret Service to save a credential in. There you can run `claude-unlimited secret-store file` once, and that machine keeps its credentials in `~/.claude-unlimited/secrets/` instead: encrypted with Fernet, in a directory created `0700` with every file created `0600`. The key is stored in the same directory.
+
+- **It protects against** other users of the machine reading your files, and casual reading: a search, an indexer or a pasted file never shows a usable credential.
+- **It does not protect against** a process running as you. It can read the key as well as the file, and with both it has every credential.
+
+It is never turned on for you. A keyring that is locked or broken makes a save fail with an error, and nothing is written to a file. `claude-unlimited doctor` names the store in use. The reasons are in [`docs/adr/0012-encrypted-file-secret-store-on-linux.md`](docs/adr/0012-encrypted-file-secret-store-on-linux.md).
 
 ## What never leaves your machine
 

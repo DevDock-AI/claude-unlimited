@@ -1,5 +1,6 @@
-"""The per-request capacity guard's numbers: GPT context windows and the
-input-size estimate they are compared against. See docs/adr/0009.
+"""The per-request capacity guard's numbers: GPT context windows, the
+window an api Profile declares for its own server, and the input-size
+estimate they are compared against. See docs/adr/0009.
 
 Pure — no I/O, no clock, no catalogue. The windows are a HARDCODED table by
 design: a codex Profile's backend window is a fact about the provider
@@ -99,6 +100,7 @@ OUTPUT_RESERVE = 32_000
 BACKEND_SUBSCRIPTION = "chatgpt_subscription"
 BACKEND_OPENAI_API = "openai_api"
 BACKEND_UNKNOWN = "unknown"   # an api_key Profile pointed at a custom base_url
+BACKEND_DECLARED = "declared"  # an api Profile that states its server's own window
 
 
 @dataclass(frozen=True)
@@ -113,10 +115,24 @@ class WindowInfo:
     assumed: bool
 
 
-def budget_for(window: int) -> int:
+def budget_for(window: int, reserve: int = OUTPUT_RESERVE) -> int:
     """Estimated input tokens a request may carry against `window`: the CLI's
     own headroom factor, minus the reserve for the reply and its reasoning."""
-    return max(0, math.floor(window * CODEX_BACKEND_EFFECTIVE) - OUTPUT_RESERVE)
+    return max(0, math.floor(window * CODEX_BACKEND_EFFECTIVE) - reserve)
+
+
+# The smallest input budget a declared window may leave. Claude Code's system
+# prompt and tool definitions usually come to more than this before the
+# conversation starts, so under it the guard would refuse every main turn.
+MIN_DECLARED_BUDGET = 10_000
+
+
+def declared_window(model: Optional[str], window: int, max_output_tokens: Optional[int] = None) -> WindowInfo:
+    """The window an api Profile declares for the server behind its
+    base_url. The reply reserve is the Profile's max_output_tokens when it
+    has one, since no request to it asks for more; else OUTPUT_RESERVE."""
+    reserve = max_output_tokens if max_output_tokens else OUTPUT_RESERVE
+    return WindowInfo(model or "?", BACKEND_DECLARED, window, budget_for(window, reserve), assumed=False)
 
 
 # The smallest budget any codex backend can have (272K): what the cheap
@@ -175,11 +191,15 @@ IMAGE_TOKENS = 1_600
 # per-item overhead.
 FIXED_OVERHEAD = 2_000
 
-# Stage 1, the cheap short-circuit: a body under this many bytes cannot
-# exceed the smallest budget even at BYTES_PER_TOKEN, so nothing is parsed.
-# Exact because estimate_input_tokens() never exceeds
-# ceil(len(body) / BYTES_PER_TOKEN) + FIXED_OVERHEAD (see the per-image cap).
-CERTAINLY_FITS_BYTES = (MIN_BUDGET - FIXED_OVERHEAD) * int(BYTES_PER_TOKEN)
+def certainly_fits_bytes(budget: int) -> int:
+    """Stage 1, the cheap short-circuit: a body under this many bytes cannot
+    exceed `budget` even at BYTES_PER_TOKEN, so nothing is parsed. Exact
+    because estimate_input_tokens() never exceeds
+    ceil(len(body) / BYTES_PER_TOKEN) + FIXED_OVERHEAD (see the per-image cap)."""
+    return max(0, (budget - FIXED_OVERHEAD) * int(BYTES_PER_TOKEN))
+
+
+CERTAINLY_FITS_BYTES = certainly_fits_bytes(MIN_BUDGET)
 
 
 def _image_base64_lengths(parsed: Optional[dict]) -> list[int]:
