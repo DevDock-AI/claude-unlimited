@@ -1159,7 +1159,7 @@ Every command below also works under the short alias **`cu`** — e.g. `cu code`
 
 | Command | What it's for |
 |---|---|
-| `claude-unlimited doctor` | Checks your install, credential storage, and config. Run it first, and whenever something seems off. |
+| `claude-unlimited doctor` | Checks your install, credential storage, config, and what answers on the port (`--port` for another one). Run it first, and whenever something seems off. |
 | `claude-unlimited add-account` | Adds a Claude subscription via browser login. Isolated — never disturbs your existing `claude` login. |
 | `claude-unlimited add-codex-account` | Same, for a ChatGPT/Codex subscription. |
 | `claude-unlimited add-grok-account` | Same, for a Grok subscription. Needs the `grok` CLI; `--device-auth` signs in with a code. Read [the risk](#what-xai-sees-and-the-risk-you-are-taking) first. |
