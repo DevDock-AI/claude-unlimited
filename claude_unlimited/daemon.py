@@ -29,6 +29,7 @@ import platform
 import posixpath
 import secrets
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -65,6 +66,7 @@ from . import model_catalogue
 from . import notifications
 from . import openai_models
 from . import openai_observation
+from . import peer_uid
 from . import placeholder_token
 from . import responses_backend
 from . import pricing
@@ -75,6 +77,7 @@ from . import self_launch
 from . import session_tokens
 from . import updater
 from . import usage_history
+from . import config
 from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, STOP_DRAIN_SECONDS, ensure_app_dir, load_pool, update_settings
 from .gateway import Gateway, GatewayResult
 from .proxy import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE_BODY, REQUEST_TOO_LARGE_STATUS
@@ -697,8 +700,38 @@ def _discard_result(result) -> None:
 _MAX_CHUNK_LINE_BYTES = 8192
 
 
+# What a client of another OS user gets while Settings.only_my_user is on. The
+# same bytes whatever it asked for: nothing of its request has been read.
+_REFUSED_BODY = (
+    b"Refused: Claude Unlimited on this computer only accepts connections from its owner's user account.\n"
+    b"The owner can change this in the dashboard (Settings, Daemon, Only my user account), or by setting "
+    b"\"only_my_user\" to false in ~/.claude-unlimited/config.json.\n")
+_REFUSED_RESPONSE = (
+    b"HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+    b"Content-Length: " + str(len(_REFUSED_BODY)).encode() + b"\r\n\r\n" + _REFUSED_BODY)
+_REFUSED_NOTE_EVERY_SECONDS = 10 * 60
+_refused_lock = threading.Lock()
+_refused_note_at: Optional[float] = None
+_refused_since_note = 0
+
+
+def _note_refused_client(why: str) -> None:
+    """One Activity entry per 10 minutes, so refused clients cannot flood it."""
+    global _refused_note_at, _refused_since_note
+    with _refused_lock:
+        _refused_since_note += 1
+        now = time.monotonic()
+        if _refused_note_at is not None and now - _refused_note_at < _REFUSED_NOTE_EVERY_SECONDS:
+            return
+        count, _refused_note_at, _refused_since_note = _refused_since_note, now, 0
+    activity.record("error", "Refused a connection: not from your user account",
+                    meta=f"{why}; {count} refused since the last such entry")
+
+
 class _DashboardHandler(BaseHTTPRequestHandler):
     server_version = "ClaudeUnlimited/0.1"
+    _user_checked = False
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib signature
         # Never log request paths, headers or bodies: they can contain
@@ -707,7 +740,46 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     # ---- shared request handling ----
 
+    def handle(self) -> None:
+        # On the connection's own thread, so a slow lookup never holds up the
+        # accept loop, and before a byte of the request is read.
+        if not self._refuse_other_user():
+            super().handle()
+
+    def _client_user_check(self) -> tuple:
+        """(allowed, reason): whether this connection is our own OS user's."""
+        try:
+            return peer_uid.client_check(self.connection.getsockname()[:2], self.connection.getpeername()[:2])
+        except Exception as exc:  # noqa: BLE001 - whatever breaks, it was not told apart
+            return False, f"the check failed ({type(exc).__name__})"
+
+    def _refuse_other_user(self) -> bool:
+        """True after refusing a client that Settings.only_my_user shuts out."""
+        if self._user_checked or not config.only_my_user():
+            return False
+        allowed, why = self._client_user_check()
+        if allowed:
+            self._user_checked = True
+            return False
+        try:
+            self.connection.sendall(_REFUSED_RESPONSE)
+            # Closing on unread input resets the connection, and the client
+            # would see that instead of the answer. So take a little of it.
+            self.connection.shutdown(socket.SHUT_WR)
+            until = time.monotonic() + 1
+            while (left := until - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(1 << 16):
+                    break
+        except OSError:
+            pass
+        _note_refused_client(why)
+        return True
+
     def parse_request(self) -> bool:
+        # Again here for a connection opened before the setting was turned on.
+        if self._refuse_other_user():
+            return False
         self.server.open_connections[self.connection] = True   # it asked for something: finish_answers waits for it
         return super().parse_request()
 
@@ -1042,6 +1114,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # run over the same pool so the dashboard can answer "why am I
                 # still on 200K?" without the user having to launch anything.
                 "context_1m_preview": _context_1m_preview(pool),
+                "only_my_user_supported": peer_uid.supported(),
             })
             return
 
@@ -2009,6 +2082,21 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _reject_lock_out(self) -> bool:
+        """True after refusing to turn on Settings.only_my_user for a client
+        that it would shut out itself."""
+        if not peer_uid.supported():
+            code, message = "only_my_user_unsupported", (
+                "Not turned on: on this computer Claude Unlimited cannot tell which user a connection comes from.")
+        elif not self._client_user_check()[0]:
+            code, message = "only_my_user_lock_out", (
+                "Not turned on: this connection does not come from the user account Claude Unlimited runs as, "
+                "so you would lock yourself out.")
+        else:
+            return False
+        self._send_json(409, {"error": code, "message": message})
+        return True
+
     def do_PATCH(self) -> None:  # noqa: N802
         if self._reject_bad_host() or not self._check_csrf():
             return
@@ -2037,6 +2125,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             try:
                 body = self._read_json_body()
+                if isinstance(body, dict) and body.get("only_my_user") is True and self._reject_lock_out():
+                    return
                 s = update_settings(**body)
                 if "model_parity" in body or "grok_model_parity" in body or "gemini_model_parity" in body:
                     from . import openai_bridge

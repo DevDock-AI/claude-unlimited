@@ -339,6 +339,9 @@ def apply_import(
         # a bundle silently change someone's spending.
         incoming = {k: v for k, v in parsed.settings.items() if k in Settings.__dataclass_fields__}
         incoming = validated_settings_changes(incoming)
+        # Who may connect is this computer's own choice. A bundle from elsewhere
+        # must neither lock its owner out nor quietly open the daemon again.
+        incoming.pop("only_my_user", None)
 
         with CONFIG_LOCK:
             pool = load_pool()
