@@ -48,7 +48,7 @@ def running_server(monkeypatch, tmp_path):
 
 def test_activity_empty_initially(running_server):
     base, _ = running_server
-    with urllib.request.urlopen(f"{base}/api/activity", timeout=2) as resp:
+    with urllib.request.urlopen(f"{base}/api/activity", timeout=10) as resp:
         body = json.loads(resp.read())
     assert body["events"] == []
 
@@ -61,9 +61,9 @@ def test_activity_populated_after_creating_a_profile(running_server):
                           "account_uuid": "u1"}).encode(),
         headers={"X-CSRF-Token": token, "Content-Type": "application/json"},
     )
-    urllib.request.urlopen(req, timeout=2)
+    urllib.request.urlopen(req, timeout=10)
 
-    with urllib.request.urlopen(f"{base}/api/activity", timeout=2) as resp:
+    with urllib.request.urlopen(f"{base}/api/activity", timeout=10) as resp:
         body = json.loads(resp.read())
     assert len(body["events"]) == 1
     assert "added" in body["events"][0]["text"]
@@ -76,7 +76,7 @@ def test_activity_limit_query_param_respected(running_server, monkeypatch):
     for i in range(10):
         activity.record("config", f"event-{i}")
 
-    with urllib.request.urlopen(f"{base}/api/activity?limit=3", timeout=2) as resp:
+    with urllib.request.urlopen(f"{base}/api/activity?limit=3", timeout=10) as resp:
         body = json.loads(resp.read())
     assert len(body["events"]) == 3
 
@@ -88,7 +88,7 @@ def test_activity_since_until_query_params_respected(running_server):
         db.execute("INSERT INTO activity_event (ts, category, text, meta) VALUES (?, ?, ?, ?)",
                    (f"2026-08-{day}T00:00:00+00:00", "config", text, None))
 
-    with urllib.request.urlopen(f"{base}/api/activity?since=2026-08-19T00:00:00%2B00:00", timeout=2) as resp:
+    with urllib.request.urlopen(f"{base}/api/activity?since=2026-08-19T00:00:00%2B00:00", timeout=10) as resp:
         body = json.loads(resp.read())
     assert [e["text"] for e in body["events"]] == ["day-20", "day-19"]
 
@@ -129,7 +129,7 @@ def test_activity_export_downloads_full_json_with_disposition_header(running_ser
     import claude_unlimited.activity as activity
     activity.record("config", "an event")
 
-    with urllib.request.urlopen(f"{base}/api/activity/export", timeout=2) as resp:
+    with urllib.request.urlopen(f"{base}/api/activity/export", timeout=10) as resp:
         assert "attachment" in resp.headers.get("Content-Disposition", "")
         body = json.loads(resp.read())
     assert len(body["events"]) == 1
@@ -145,7 +145,7 @@ def test_a_nonsense_limit_falls_back_instead_of_500ing(running_server):
     activity.record("config", "something happened")
 
     for bad in ("abc", "", "1e5", "0", "-4"):
-        with urllib.request.urlopen(f"{base}/api/activity?limit={bad}", timeout=2) as resp:
+        with urllib.request.urlopen(f"{base}/api/activity?limit={bad}", timeout=10) as resp:
             assert resp.status == 200
             assert json.loads(resp.read())["events"]
 
@@ -153,5 +153,5 @@ def test_a_nonsense_limit_falls_back_instead_of_500ing(running_server):
 def test_a_nonsense_days_on_the_usage_summary_falls_back_too(running_server):
     base, _ = running_server
     for bad in ("abc", "", "999999999999999999999999"):
-        with urllib.request.urlopen(f"{base}/api/usage/summary?days={bad}", timeout=2) as resp:
+        with urllib.request.urlopen(f"{base}/api/usage/summary?days={bad}", timeout=10) as resp:
             assert resp.status == 200

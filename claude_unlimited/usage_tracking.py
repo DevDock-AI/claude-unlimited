@@ -20,6 +20,9 @@ An Anthropic SSE stream has this structure (content elided):
 `message_start` carries the model name and a provisional usage snapshot
 (output_tokens is a placeholder, always small); `message_delta` carries the
 authoritative final usage (all four fields, self-contained — not a diff).
+How the cache writes split into 5-minute and 1-hour ones
+(`usage.cache_creation`) may come with `message_start` only, so it is kept
+when the final usage does not repeat it.
 This module reads only `type`, `message.model`, and `usage` — never message
 content — and only from its own separate copy of the bytes.
 
@@ -87,6 +90,9 @@ class UsageCapture:
         elif event_type == "message_delta":
             usage = payload.get("usage")
             if isinstance(usage, dict):
+                split = (self.usage or {}).get("cache_creation")
+                if split is not None and usage.get("cache_creation") is None:
+                    usage = {**usage, "cache_creation": split}
                 self.usage = usage  # authoritative, self-contained (not a diff)
 
     # ---- plain JSON (non-streaming) ----

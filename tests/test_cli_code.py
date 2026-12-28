@@ -371,10 +371,26 @@ def test_tier_label_kept_when_a_saved_row_is_newer_than_the_slot():
     assert cli._relead_newer_tier(live, "claude-sonnet-5-5", "claude-sonnet", "Sonnet 6 | X") == "Sonnet 6 | X"
 
 
-def test_newest_fable_id_ranks_two_digit_minor_above_single_digit():
+def test_every_tier_follows_the_newest_release_in_the_catalogue(monkeypatch):
+    env = _fable_picker(monkeypatch, _fable_catalogue(
+        "claude-fable-5-5", "claude-opus-5-6-20270101", "claude-opus-5-7-preview", "claude-opus-5-5",
+        "claude-sonnet-5-10", "claude-sonnet-5-9", "claude-haiku-6"))
+    assert {k: v for k, v in env.items() if k.endswith(("_MODEL", "_NAME"))} == {
+        "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-fable-5-5",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME": "Fable 5.5 | GPT-6.1 Sol",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME": "Opus 5.6 | GPT-6.1 Terra",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-10",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME": "Sonnet 5.10 | GPT-6.1 Terra",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-6",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME": "Haiku 6 | GPT-6 Luna",
+    }
+
+
+def test_newest_tier_id_ranks_two_digit_minor_above_single_digit():
     from claude_unlimited import cli
     cat = _fable_catalogue("claude-fable-5-1", "claude-fable-5-9", "claude-fable-5-10", "claude-fable-5-5")
-    assert cli._newest_fable_id(cat) == "claude-fable-5-10"
+    assert cli._newest_tier_id("FABLE", cat) == "claude-fable-5-10"
 
 
 def test_restart_with_the_service_installed_first_stops_a_stray_daemon(monkeypatch):
