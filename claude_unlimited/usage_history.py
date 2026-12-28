@@ -151,9 +151,9 @@ def record(profile_id: str, project_id: Optional[str], model: Optional[str], usa
         is_subagent=is_subagent,
         session_id=_plain_session_id(session_id),
     )
-    # Best-effort, exactly as the JSONL write was: a lost usage row must never
-    # surface as an exception in the request path (db.execute swallows).
-    db.execute(
+    # Best-effort, exactly as the JSONL write was: a failed write must never
+    # surface as an exception in the request path. The row waits in memory then.
+    db.write_or_keep(
         """INSERT INTO usage_event (ts, profile_id, project_id, model, input_tokens, output_tokens,
                                     cache_creation_input_tokens, cache_read_input_tokens, cost_usd,
                                     requested_model, eco_bytes_saved, eco_tokens_saved, eco_mode,

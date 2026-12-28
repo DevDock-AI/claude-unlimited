@@ -30,6 +30,8 @@
   "stats.unattributed": "Nicht zugeordnet",
   "stats.no_data": "In diesem Zeitraum nichts erfasst",
   "stats.history_begins": "Verlauf beginnt am",
+  "stats.rows_waiting": "Anfragen, die in diesen Zahlen noch fehlen: {n}. Die Nutzungsdatenbank konnte nicht geschrieben werden; bis das wieder geht, bleiben sie im Arbeitsspeicher.",
+  "stats.rows_dropped": "Anfragen, die in diesen Zahlen dauerhaft fehlen, weil sie nicht gespeichert werden konnten: {n} seit dem Start des Daemons.",
   "nav.settings": "Einstellungen",
   "topbar.add_profile": "Profil hinzufügen",
   "panel.profiles": "Profile",

@@ -1139,7 +1139,7 @@ async function loadStats(opts = {}) {
   // readout sticks. Only re-render when the payload actually changed.
   const fingerprint = JSON.stringify([
     _statsRange, data.totals, (data.buckets || []).map((b) => [b.date || b.label, b.cost_usd]),
-    (data.series || []).map((s) => [s.kind, s.points]),
+    (data.series || []).map((s) => [s.kind, s.points]), data.unsaved,
   ]);
   if (fingerprint === _statsFingerprint && _statsPlot) return;
   _statsFingerprint = fingerprint;
@@ -1151,7 +1151,12 @@ async function loadStats(opts = {}) {
   const peak = Math.max(...(data.buckets || []).map((b) => b.cost_usd || 0), 0);
   const began = data.history_begins ? new Date(data.history_begins).toLocaleDateString() : null;
 
+  const unsaved = data.unsaved || {};
+  const missing = [['stats.rows_waiting', unsaved.waiting], ['stats.rows_dropped', unsaved.dropped]]
+    .filter(([, n]) => n).map(([key, n]) => t(key).replace('{n}', n)).join(' ');
+
   setLiveHtml(el, `
+    ${missing ? `<div class="stats-note" style="margin:0 0 12px">${esc(missing)}</div>` : ''}
     <div class="stats-hero">
       <div class="panel">
         <div class="panel-title">${esc(t('stats.total'))}</div>
