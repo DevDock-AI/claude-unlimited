@@ -298,6 +298,7 @@
   "toast.activity_exported": "Registro de actividad exportado",
   "toast.autostart_failed": "No se pudo cambiar el inicio automático",
   "toast.test_notification_sent": "Notificación de prueba enviada",
+  "toast.test_notification_not_sent": "El comando de notificaciones del sistema falta o ha fallado. En Linux, comprueba que notify-send esté instalado.",
   "toast.test_notification_sub": "Revisa el Centro de Notificaciones de macOS si no la viste",
   "toast.test_notification_failed": "No se pudo enviar la notificación de prueba",
   "toast.regenerate_title": "¿Regenerar el token de marcador de posición?",

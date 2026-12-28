@@ -298,6 +298,7 @@
   "toast.activity_exported": "Aktivitätsprotokoll exportiert",
   "toast.autostart_failed": "Autostart konnte nicht geändert werden",
   "toast.test_notification_sent": "Testbenachrichtigung gesendet",
+  "toast.test_notification_not_sent": "Der Benachrichtigungsbefehl des Systems fehlt oder ist fehlgeschlagen. Prüfe unter Linux, ob notify-send installiert ist.",
   "toast.test_notification_sub": "Prüfe die macOS Mitteilungszentrale, falls du sie nicht gesehen hast",
   "toast.test_notification_failed": "Testbenachrichtigung konnte nicht gesendet werden",
   "toast.regenerate_title": "Platzhalter-Token neu erzeugen?",
