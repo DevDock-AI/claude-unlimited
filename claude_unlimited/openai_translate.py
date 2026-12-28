@@ -39,13 +39,15 @@ def anthropic_request_to_openai(body: dict, target: OpenAIModelTarget, *,
             input_items.extend(reasoning_lookup(assistant_anchors(message)))
         input_items.extend(_message_to_input_items(message))
 
+    tool_choice = body.get("tool_choice")
     openai_body: dict = {
         "model": target.model,
         "input": input_items,
         "stream": True,
         "store": False,
-        "tool_choice": _map_tool_choice(body.get("tool_choice")),
-        "parallel_tool_calls": True,
+        "tool_choice": _map_tool_choice(tool_choice, body.get("tools")),
+        "parallel_tool_calls": not (isinstance(tool_choice, dict)
+                                    and tool_choice.get("disable_parallel_tool_use") is True),
         "reasoning": {"effort": target.reasoning_effort},
         # With store:false the backend keeps nothing between requests; this
         # returns each turn's reasoning encrypted, so it can be replayed.
@@ -58,6 +60,8 @@ def anthropic_request_to_openai(body: dict, target: OpenAIModelTarget, *,
     tools = _map_tools(body.get("tools"))
     if tools:
         openai_body["tools"] = tools
+    elif body.get("tools") and openai_body["tool_choice"] == "required":
+        openai_body["tool_choice"] = "auto"  # every tool it could have meant was dropped
     return openai_body
 
 
@@ -205,17 +209,20 @@ def _tool_result_text(content) -> str:
 # a date and bumps it on revisions: web search arrives as `web_search_20250305`
 # on older models and `web_search_20260209` on newer ones, and both mean the
 # same thing here. A value of None means Anthropic has a server tool that
-# OpenAI has no equivalent for.
+# is not mapped to one of OpenAI's; it is left out of the request.
 SERVER_TOOL_EQUIVALENTS = {
     "web_search": "web_search",
     # OpenAI's Responses API has no fetch-this-URL built-in. Sending it on as a
     # function tool would offer the model something nothing can execute, so the
     # tool is dropped instead: the model simply cannot fetch on a codex Profile.
     "web_fetch": None,
+    "code_execution": None,
+    "tool_search_tool": None,
+    "advisor": None,
 }
 
 
-def _server_tool_type(tool: dict):
+def server_tool_type(tool: dict):
     """(is_server_tool, openai_type) for an Anthropic tool definition.
 
     `openai_type` is None either because this is an ordinary client tool
@@ -227,7 +234,62 @@ def _server_tool_type(tool: dict):
     return False, None
 
 
-def _map_tool_choice(anthropic_tool_choice):
+def forced_tool(tools, name) -> dict:
+    """The definition a `tool_choice` naming one tool points at. A name the
+    request does not define is read as the server tool of that name, if any."""
+    defined = (t for t in tools if isinstance(t, dict)) if isinstance(tools, list) else ()
+    return next((t for t in defined if t.get("name") == name), {"type": name})
+
+
+# Tools whose schema Anthropic publishes and the client runs. A request names
+# them by type alone, because Claude knows them; any other model has to be told
+# the arguments, or it calls them with none.
+# https://platform.claude.com/docs/en/agents-and-tools/tool-use/bash-tool
+# https://platform.claude.com/docs/en/agents-and-tools/tool-use/text-editor-tool
+def _text(description: str) -> dict:
+    return {"type": "string", "description": description}
+
+
+_BASH_SCHEMA = {"type": "object", "properties": {
+    "command": _text("The bash command to run. Required unless restart is true."),
+    "restart": {"type": "boolean", "description": "Set to true to restart the bash session."},
+}}
+
+
+def _editor_schema(kind: str) -> dict:
+    commands = ["view", "create", "str_replace", "insert"]
+    if kind < "text_editor_20250429":  # that version dropped it
+        commands.append("undo_edit")
+    return {"type": "object", "required": ["command", "path"], "properties": {
+        "command": {"type": "string", "enum": commands},
+        "path": _text("Path of the file, or for view also of a directory."),
+        "view_range": {"type": "array", "items": {"type": "integer"},
+                       "description": "view: first and last line to show, counted from 1; -1 as the last "
+                                      "line means the end of the file. Optional."},
+        "file_text": _text("create: the content of the new file."),
+        "old_str": _text("str_replace: the text to replace. It must match exactly."),
+        "new_str": _text("str_replace: the text to put in its place."),
+        "insert_line": {"type": "integer",
+                        "description": "insert: the line number to insert after, 0 for the start of the file."},
+        "insert_text": _text("insert: the text to insert."),
+    }}
+
+
+def described(tool: dict) -> dict:
+    """The tool with the description and schema Anthropic publishes for its
+    type filled in; any other tool, or one that brings a schema, as it is."""
+    kind = tool.get("type") or ""
+    if "input_schema" in tool:
+        return tool
+    if kind.startswith("bash_"):
+        return {**tool, "description": "Run commands in a bash session that stays open between calls.",
+                "input_schema": _BASH_SCHEMA}
+    if kind.startswith("text_editor_"):
+        return {**tool, "description": "View, create and edit text files.", "input_schema": _editor_schema(kind)}
+    return tool
+
+
+def _map_tool_choice(anthropic_tool_choice, tools):
     """Anthropic tool_choice -> Responses API tool_choice.
 
     Returns a plain string for the three blanket modes, or an object naming
@@ -246,11 +308,11 @@ def _map_tool_choice(anthropic_tool_choice):
         return "none"
     name = anthropic_tool_choice.get("name")
     if kind == "tool" and name:
-        hosted = SERVER_TOOL_EQUIVALENTS.get(name)
+        is_server_tool, hosted = server_tool_type(forced_tool(tools, name))
         if hosted:
             # A hosted tool is chosen by its type; it is not a function.
             return {"type": hosted}
-        if name in SERVER_TOOL_EQUIVALENTS:
+        if is_server_tool:
             # Forcing a server tool we dropped would name a tool that is not in
             # the request at all. Let the model choose from what it does have.
             return "auto"
@@ -281,13 +343,14 @@ def _map_tools(anthropic_tools) -> list[dict]:
     for t in anthropic_tools:
         if not isinstance(t, dict):
             continue
-        is_server_tool, builtin = _server_tool_type(t)
+        is_server_tool, builtin = server_tool_type(t)
         if is_server_tool:
             if builtin:
                 tools.append(_builtin_tool(t, builtin))
             continue
         if not t.get("name"):
             continue
+        t = described(t)
         tools.append({
             "type": "function",
             "name": t["name"],

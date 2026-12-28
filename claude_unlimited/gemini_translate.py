@@ -10,7 +10,7 @@ from typing import Callable, Iterator, Optional
 
 from . import codex_state
 from .openai_models import OpenAIModelTarget
-from .openai_translate import TranslatedUsage
+from .openai_translate import TranslatedUsage, described, forced_tool, server_tool_type
 
 # Documented Gemini 3+ bypass sentinel for functionCall parts whose original
 # thoughtSignature is unavailable (e.g., continuing a tool loop after rotating
@@ -358,6 +358,9 @@ def anthropic_request_to_gemini(
     for tool in tools:
         if not isinstance(tool, dict) or not tool.get("name"):
             continue
+        if server_tool_type(tool)[0]:
+            continue  # Anthropic runs it; as a function nothing would
+        tool = described(tool)
         decl: dict = {"name": tool["name"]}
         if tool.get("description"):
             decl["description"] = tool["description"]
@@ -379,7 +382,11 @@ def anthropic_request_to_gemini(
         elif tc_type == "none":
             fc_config = {"mode": "NONE"}
         elif tc_type == "tool" and tool_choice.get("name"):
-            fc_config = {"mode": "ANY", "allowedFunctionNames": [tool_choice["name"]]}
+            name = tool_choice["name"]
+            if server_tool_type(forced_tool(tools, name))[0]:
+                fc_config = {"mode": "AUTO"}  # left out above, so it cannot be forced
+            else:
+                fc_config = {"mode": "ANY", "allowedFunctionNames": [name]}
         if fc_config is not None and (declarations or tc_type == "none"):
             payload["toolConfig"] = {"functionCallingConfig": fc_config}
 
