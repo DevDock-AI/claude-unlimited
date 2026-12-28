@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .. import self_launch
+
 TASK_NAME = "ClaudeUnlimitedDaemon"
 PID_FILE = Path.home() / ".claude-unlimited" / "daemon.pid"
 LOG_DIR = Path.home() / ".claude-unlimited" / "logs"
@@ -72,8 +74,11 @@ def install(port: int) -> None:
     out_log = LOG_DIR / "daemon.out.log"
     err_log = LOG_DIR / "daemon.err.log"
     wrapper = LOG_DIR.parent / "daemon_launcher.cmd"
+    # self_launch: the folder the task starts in must not be on the import path.
+    arguments = subprocess.list2cmdline(
+        self_launch.module_argv("start", "--port", str(port), python=launcher, flags=("-u",))[1:])
     command = (
-        f'"{launcher}" -u -m claude_unlimited start --port {port} '
+        f'"{launcher}" {arguments} '
         f'>> "{out_log}" 2>> "{err_log}"\r\n'
     )
     # cmd.exe reads the file in the console's code page, so a path with a letter
@@ -170,6 +175,7 @@ def _detached_restart() -> None:
     exit, then starts the task — surviving the death of whoever called start()."""
     pid = _read_pid()
     script = (
+        self_launch.DROP_CURRENT_FOLDER +
         "import subprocess, time\n"
         # Same reason as _run's flag: this helper is detached and console-less,
         # so each console program it runs would otherwise pop a window.

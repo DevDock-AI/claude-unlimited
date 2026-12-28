@@ -57,7 +57,7 @@ def test_install_creates_task_and_starts_it():
     wrapper = backend.Path(tr_value.strip('"'))
     assert wrapper.name == "daemon_launcher.cmd"
     content = wrapper.read_text(encoding="utf-8")
-    assert "claude_unlimited start --port 4317" in content
+    assert "start --port 4317" in content
     assert " -u " in content  # unbuffered — see the buffering half of the same bug
     assert ">>" in content and "daemon.out.log" in content and "daemon.err.log" in content
     mock_restart.assert_called_once()
