@@ -29,6 +29,7 @@ import platform
 import posixpath
 import secrets
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
@@ -73,7 +74,7 @@ from . import self_launch
 from . import session_tokens
 from . import updater
 from . import usage_history
-from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool, update_settings
+from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, STOP_DRAIN_SECONDS, ensure_app_dir, load_pool, update_settings
 from .gateway import Gateway, GatewayResult
 from .proxy import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE_BODY, REQUEST_TOO_LARGE_STATUS
 from .router import PoolSnapshot, branch_shares, spending_on_credits
@@ -681,6 +682,10 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     # ---- shared request handling ----
+
+    def parse_request(self) -> bool:
+        self.server.open_connections[self.connection] = True   # it asked for something: finish_answers waits for it
+        return super().parse_request()
 
     def _send_json(self, status: int, payload, *, extra_headers: Optional[dict] = None) -> None:
         body = json.dumps(payload).encode()
@@ -1469,6 +1474,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"removed": count})
             return
 
+        if path.startswith("/api/service/"):
+            # Both can stop this daemon and return only once it has ended, so
+            # finish_answers must not wait for this request.
+            self.server.open_connections[self.connection] = False
+
         if path == "/api/service/install":
             try:
                 body = self._read_json_body()
@@ -2039,6 +2049,53 @@ class _DaemonHTTPServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def __init__(self, *args, **kwargs):
+        self.stopping = self.cut_answers = False   # set by signals, see run_foreground
+        # Connection -> whether a request arrived on it. Filled where the
+        # connection is accepted: its thread may only start after a stop looks.
+        self.open_connections: dict = {}
+        super().__init__(*args, **kwargs)
+
+    def server_bind(self):
+        # HTTPServer's own version looks up the machine's name for 127.0.0.1.
+        # Nothing here uses it, and a Mac can take 35 seconds to give up on it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def process_request(self, request, client_address):
+        self.open_connections[request] = False
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        super().shutdown_request(request)
+        self.open_connections.pop(request, None)
+
+    def service_actions(self):
+        # serve_forever() calls this between two connections. An exception
+        # raised by the signal handler itself can cut the one just accepted.
+        if self.stopping:
+            raise KeyboardInterrupt
+
+    def finish_answers(self, seconds: float) -> None:
+        """Waits up to `seconds` for the open answers. Called once the server
+        accepts nothing new; the handler threads are daemon threads, so what
+        is still open when the process ends is cut."""
+        start = time.monotonic()
+        told = False
+        while (waited := time.monotonic() - start) < seconds and not self.cut_answers:
+            asked = list(self.open_connections.values())
+            # Browsers open connections ahead of need and ask nothing on them,
+            # so one without a request gets a second and no more.
+            if not any(asked) and (not asked or waited >= 1):
+                return
+            if waited >= 1 and not told:
+                told = True
+                try:
+                    print(f"Stopping: waiting up to {seconds} s for {sum(asked)} open answer(s).", flush=True)
+                except OSError:   # the terminal it was started from is gone
+                    pass
+            time.sleep(0.1)
+
 
 class _WindowsExclusiveHTTPServer(_DaemonHTTPServer):
     """Windows-only: bind with SO_EXCLUSIVEADDRUSE so no other process can bind
@@ -2089,6 +2146,15 @@ def make_server(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> Threadin
 
 
 PID_FILE = APP_DIR / "daemon.pid"
+
+
+def _stopping_file(port: int) -> Path:
+    """Holds the pid of the daemon that closed this port last. The next one on
+    the port removes it, so that until then `cu code` waits for the service to
+    start that one and does not take the port from it."""
+    return PID_FILE.with_name(f"daemon-{port}.stopping")
+
+
 # The port this daemon is actually serving on, set by make_server(). Used by
 # the auto-update restart paths so a daemon on a non-default port relaunches
 # correctly instead of onto DEFAULT_PORT.
@@ -2302,7 +2368,8 @@ def _restart_for_update(port: int) -> bool:
     Two shapes of daemon exist. A service-managed one is the service manager's
     to bounce. One started detached — which is what install.sh does, and
     `claude-unlimited start` — is nobody's, so a replacement is launched that
-    waits for this process to release the port before binding it.
+    waits for this process to release the port and to end, which it does once
+    its open answers have finished.
 
     Returns True if a restart was actually arranged."""
     _gateway._persist()  # so the replacement comes back showing what this one showed
@@ -2316,17 +2383,24 @@ def _restart_for_update(port: int) -> bool:
                              meta=f"restart the daemon to finish ({exc})")
             return False
 
-    # Detached: hand off to a replacement that starts once the port is free.
+    # Detached: hand off to a replacement that starts once the port is free
+    # and this process, the helper's parent, is gone. Windows never changes
+    # getppid(), but there SIGTERM ends the process at once.
     handoff = (
         self_launch.DROP_CURRENT_FOLDER +
+        "import os\n"
         "import socket, subprocess, time\n"
         f"port = {int(port)}\n"
         "for _ in range(120):\n"
         "    s = socket.socket()\n"
         "    try:\n"
-        "        s.bind(('127.0.0.1', port)); s.close(); break\n"
+        "        s.bind(('127.0.0.1', port))\n"
+        f"        if os.name == 'nt' or os.getppid() != {os.getpid()}: break\n"
         "    except OSError:\n"
-        "        s.close(); time.sleep(0.5)\n"
+        "        pass\n"
+        "    finally:\n"
+        "        s.close()\n"
+        "    time.sleep(0.5)\n"
         f"subprocess.Popen({self_launch.module_argv('start', '--port', str(int(port)))!r}, start_new_session=True)\n"
     )
     try:
@@ -2679,12 +2753,25 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     threading.Thread(target=_oauth_refresh_loop, daemon=True).start()
     threading.Thread(target=_update_check_loop, daemon=True).start()
     threading.Thread(target=_usage_probe_loop, daemon=True, name="usage-probe").start()
+
+    # SIGTERM is how systemd, launchd and `restart` stop the daemon, and its
+    # default action ends the process on the spot, cutting every open answer.
+    def on_stop(signum, frame):
+        if server.stopping and signum == signal.SIGINT:   # Ctrl-C again: stop without waiting
+            server.cut_answers = True
+        server.stopping = True
+
+    signal.signal(signal.SIGTERM, on_stop)
+    if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:   # ignored when a script started it with nohup … &
+        signal.signal(signal.SIGINT, on_stop)
+
     # Written on every start on every OS. Harmless where the installer
     # backend gets a pid another way (launchctl, systemctl), and the only
     # way the Windows Task Scheduler backend knows what to stop, since
     # schtasks doesn't expose a scheduled task's child-process pid.
     try:
         ensure_app_dir()
+        _stopping_file(server.server_port).unlink(missing_ok=True)
         PID_FILE.write_text(str(os.getpid()))
     except OSError:
         pass
@@ -2693,14 +2780,21 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        try:
+            _stopping_file(server.server_port).write_text(str(os.getpid()))
+        except OSError:
+            pass
+        server.server_close()   # before the wait, so nothing new is accepted
+        server.finish_answers(STOP_DRAIN_SECONDS)
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.
         db.write_waiting()   # the last chance for rows still in memory
         db.close_this_thread()
         try:
-            PID_FILE.unlink(missing_ok=True)
+            # A daemon started while the last answers finished wrote its own.
+            if PID_FILE.read_text().strip() == str(os.getpid()):
+                PID_FILE.unlink()
         except OSError:
             pass
 

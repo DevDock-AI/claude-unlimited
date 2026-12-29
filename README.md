@@ -1216,6 +1216,11 @@ Auto-start on login — the same thing **Settings → Daemon** controls.
 | `claude-unlimited hud install` / `status` / `remove` | macOS only. The HUD installs and updates itself, so this is rarely needed: `install` brings it back (or re-downloads it), `status` shows whether it is installed and starts at login, `remove` takes it away **and keeps it away** until you run `install`. |
 | `claude-unlimited restart` | Stop and start the daemon, service-managed or not. Needed after an update replaces the code, since a running process keeps serving the version it started with. |
 
+A stop or restart on macOS and Linux gives the answers that are still being sent up to
+30 seconds to finish. The daemon accepts no new requests in that time. Press Ctrl-C twice
+to end a daemon in a terminal at once. On Windows, stopping or restarting the background
+service still ends it immediately.
+
 </details>
 
 <details>

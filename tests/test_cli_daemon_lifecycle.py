@@ -555,3 +555,25 @@ def test_purge_points_a_pip_install_at_pip_uninstall(monkeypatch, tmp_path, caps
 
     assert cli.purge(assume_yes=True) == 0
     assert ("pip uninstall claude-unlimited" in capsys.readouterr().out) is not installed_by_script
+
+
+@pytest.mark.parametrize("system, recorded, listening, stopped_here", [
+    ("darwin", 41, [41], False),   # launchd brings it back, and start() would then end that new one
+    ("darwin", 41, [], False),     # the same, without lsof
+    ("darwin", 41, [77], True),    # a detached daemon keeps the port from the service
+    ("darwin", 77, [77], True),
+    ("linux", 41, [41], True),     # systemd starts nothing by itself after a clean end
+    ("win32", 41, [], True),       # start() returns before the old daemon has gone
+])
+def test_restart_leaves_the_stop_to_launchd_when_the_daemon_is_its_own(
+        monkeypatch, system, recorded, listening, stopped_here):
+    calls = []
+    monkeypatch.setattr(cli.sys, "platform", system)
+    monkeypatch.setattr(cli.daemon_installer, "status", lambda: {"installed": True, "pid": 41})
+    monkeypatch.setattr(cli, "_recorded_pid", lambda: recorded)
+    monkeypatch.setattr(cli, "_pids_listening_on", lambda port: listening)
+    monkeypatch.setattr(cli, "_stop_running_daemon", lambda port: calls.append("stop"))
+    monkeypatch.setattr(cli.daemon_installer, "start", lambda: calls.append("service start"))
+    monkeypatch.setattr(cli, "_probe_health", lambda *a, **k: True)
+    assert cli.restart(4317) == 0
+    assert calls == ["stop"] * stopped_here + ["service start"]

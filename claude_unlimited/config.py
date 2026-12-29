@@ -52,6 +52,12 @@ CONFIG_LOCK = threading.Lock()
 
 DEFAULT_SWITCH_THRESHOLD = 98.0
 
+# How long a daemon that was told to stop lets the answers it is still
+# sending finish. launchd and systemd kill a service that takes longer than
+# their own limit, so the installers set that limit to the second value.
+STOP_DRAIN_SECONDS = 30
+STOP_TIMEOUT_SECONDS = STOP_DRAIN_SECONDS + 15
+
 
 @dataclass
 class Profile:
