@@ -13,6 +13,13 @@ def no_network_retry_pause(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_name_lookup_by_a_stand_in_server(monkeypatch):
+    """HTTPServer looks its own address up when it binds. On a machine whose
+    name service does not answer, that is half a minute for the first one."""
+    monkeypatch.setattr("socket.getfqdn", lambda name="": name)
+
+
+@pytest.fixture(autouse=True)
 def no_real_desktop_notifications(monkeypatch):
     """The test suite must never pop a real desktop notification.
 
