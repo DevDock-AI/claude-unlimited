@@ -637,7 +637,7 @@ def test_eco_reaches_every_profile_kind():
     # account happened to serve the request.
     import inspect
     from claude_unlimited import gateway
-    src = inspect.getsource(gateway.Gateway.handle)
+    src = inspect.getsource(gateway.Gateway._route)
     assert src.index("_eco_compact(body") < src.index('if responses_backend.for_profile(profile) is not None')
     assert "headers, eco_body, now" in src
     assert "eco_stats" in inspect.signature(gateway.Gateway._handle_codex).parameters

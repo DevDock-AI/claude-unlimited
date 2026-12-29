@@ -57,6 +57,14 @@ def test_the_grok_detail_modal_shows_overrides_and_saves_them_in_the_shared_fiel
     assert rendered["codex_detail"]["grok_fields"] == "none"  # codex profiles never see them
 
 
+def test_a_codex_detail_modal_shows_its_request_limits_and_saves_them(rendered):
+    d, saved = rendered["codex_detail"], rendered["codex_detail_save"]
+    assert (d["concurrency_fields"], d["slots"]) == ("", ["3", "1"])
+    assert (saved["max_concurrency"], saved["background_max_concurrency"]) == (4, None)
+    assert rendered["grok_detail"]["concurrency_fields"] == "none"
+    assert "max_concurrency" not in rendered["grok_detail_save"]   # a save of it would be refused
+
+
 def test_the_model_table_merges_the_grok_list_by_claude_model_and_keeps_rows_only_in_one(rendered):
     # codex list: opus, sonnet; grok list: opus, haiku -> opus shares a row, sonnet has no Grok pair, haiku is Grok-only
     assert rendered["map_rows"] == ["gmodel_0=grok-x", "geffort_0=high", "gmodel_1=", "geffort_1=",

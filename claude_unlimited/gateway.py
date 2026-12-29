@@ -25,6 +25,7 @@ import json
 import random
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
@@ -791,6 +792,67 @@ class GatewayResult:
     error_detail: Optional[str] = None
 
 
+class _ServedBody:
+    """A response body that calls `finish` exactly once: when it is read to
+    the end, when reading it fails, or when close() is called. A generator's
+    `finally` runs only once iteration has started, so a body given up
+    before its first chunk (a client gone before the headers were written)
+    kept the Profile marked in flight and held its concurrency slot. One
+    that is garbage-collected unclosed calls `dropped` instead, which must
+    take no lock. `touch` runs on every chunk."""
+
+    def __init__(self, chunks, finish, dropped, touch=None):
+        self._chunks = chunks
+        self._it = None
+        self._finish = finish
+        self._dropped = dropped
+        self._touch = touch
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._finish is None:
+            raise StopIteration
+        try:
+            if self._it is None:
+                self._it = iter(self._chunks)
+            chunk = next(self._it)
+        except BaseException:
+            self.close()
+            raise
+        if self._touch is not None:
+            self._touch()
+        return chunk
+
+    def close(self) -> None:
+        finish, self._finish = self._finish, None
+        if finish is None:
+            return
+        try:
+            close = getattr(self._it if self._it is not None else self._chunks, "close", None)
+            if close is not None:
+                close()
+        finally:
+            finish()
+
+    def __del__(self):
+        # The collector runs this on whatever thread it interrupts, maybe one
+        # that holds the lock `finish` takes.
+        if self._finish is not None:
+            self._finish = None
+            self._dropped()
+
+
+@dataclass
+class _Attempt:
+    """What a request's latest rotation attempt took of its Profile, so that
+    Gateway.handle can give it back when an exception ends the request."""
+    profile_id: Optional[str] = None
+    slot: Optional[int] = None
+    connection: object = None
+
+
 class Gateway:
     """Holds the live Rotation state for the running daemon process. One
     instance per daemon.
@@ -887,6 +949,17 @@ class Gateway:
         # once — e.g. two concurrent `claude-unlimited code --profile`
         # terminals pinned to different Profiles.
         self._in_flight: set[str] = set()
+        # Requests holding one of a Profile's max_concurrency slots:
+        # profile id -> {token: [monotonic time of its last progress,
+        # is_subagent]}. Unlike _in_flight this counts every request, because
+        # the limit is a count. Waiters sleep on _slot_freed, which shares _lock.
+        self._slots: dict[str, dict[int, list]] = {}
+        self._next_slot = 0
+        self._slot_freed = threading.Condition(self._lock)
+        # (profile id, token) of responses garbage-collected without being
+        # closed, given back by the next _acquire_slot pass: a finaliser can
+        # run on a thread that already holds _lock, so it must not take it.
+        self._dropped_slots: deque = deque()
         # Per-branch account pins: {(lineage_session_id, agent_id): BranchPin}.
         # A "branch" is one conversation thread — a session's main agent, or
         # one of its subagents (project_attribution.branch_key). Pinning keeps
@@ -1284,7 +1357,8 @@ class Gateway:
 
     def handle(self, method: str, path: str, headers: dict, body: bytes,
                forced_profile_id: Optional[str] = None,
-               distribute: bool = False) -> GatewayResult:
+               distribute: bool = False,
+               client_gone: Optional[threading.Event] = None) -> GatewayResult:
         """forced_profile_id (see session_tokens.py) pins this ONE request
         to exactly that Profile — set by a `claude-unlimited code --profile`
         terminal session, and scoped to it alone: unlike force_active()
@@ -1295,6 +1369,28 @@ class Gateway:
         instead of silently trying a different Profile — silently
         substituting a different account is exactly what pinning is for
         avoiding."""
+        attempt = _Attempt()
+        try:
+            return self._route(attempt, method, path, headers, body, forced_profile_id, distribute, client_gone)
+        except BaseException:
+            # A bug, and it should surface as one — but not while keeping the
+            # Profile's in-flight slot, its concurrency slot and the upstream
+            # connection, which nothing else would give back. Harmless when
+            # the attempt had already ended and given them back itself.
+            if attempt.profile_id is not None:
+                try:
+                    if attempt.connection is not None:
+                        attempt.connection.close()
+                finally:
+                    with self._lock:
+                        self._mark_profile_idle(attempt.profile_id, attempt.slot)
+            raise
+
+    def _route(self, attempt: _Attempt, method: str, path: str, headers: dict, body: bytes,
+               forced_profile_id: Optional[str], distribute: bool,
+               client_gone: Optional[threading.Event]) -> GatewayResult:
+        """handle()'s rotation loop. Notes in `attempt` what each attempt
+        takes, for handle() to give back if an exception leaves this."""
         now = datetime.now(timezone.utc)
         attempted: set[str] = set()
         thinking_repair_attempted = False
@@ -1338,6 +1434,9 @@ class Gateway:
         # case this is a no-op returning the original object.
         eco_body: Optional[bytes] = None
         eco_stats = eco.CompactionStats()
+        # When this request stops waiting for a concurrency slot, across every
+        # Profile it waits for; set by the first wait.
+        slot_deadline: Optional[float] = None
 
         attempts_left = max(MAX_ROTATION_ATTEMPTS, len(pool_now.profiles))
         while attempts_left > 0:
@@ -1550,11 +1649,43 @@ class Gateway:
                 return GatewayResult(status=REQUEST_TOO_LARGE_STATUS, headers={}, body_chunks=None,
                                       profile_id=None, error="request_too_large")
 
+            # One of the Profile's max_concurrency slots, held until the same
+            # exits that clear "in flight" below. Only a real turn takes one,
+            # and before this Profile's own rewrites: one that is routed again
+            # must not carry them to another account.
+            slot = None
+            if is_turn and getattr(profile, "max_concurrency", None):
+                if slot_deadline is None:
+                    slot_deadline = time.monotonic() + self.SLOT_WAIT_SECONDS
+                slot, refused = self._acquire_slot(profile, is_subagent, slot_deadline,
+                                                   pinned=forced_profile_id is not None,
+                                                   client_gone=client_gone)
+                # The wait can last minutes, and cooldowns are counted from `now`.
+                now = datetime.now(timezone.utc)
+                if refused == "client_gone":
+                    # Nobody is left to read an answer: send nothing upstream.
+                    return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
+                                         error="client_disconnected")
+                if refused == "changed":
+                    # Nothing was sent to this Profile, so it is not a failed
+                    # attempt: route the request again, as a new one would be.
+                    attempted.discard(profile.id)
+                    continue
+                if refused == "busy":
+                    return self._slots_busy_result(profile, is_subagent, headers)
+                attempt.profile_id, attempt.slot, attempt.connection = profile.id, slot, None
+
             if responses_backend.for_profile(profile) is not None:
                 result = self._handle_codex(profile, credential, method, path, headers, eco_body, now,
                                              forced_profile_id, previous_profile_id, pool,
                                              branch_routed=branch_routed, eco_stats=eco_stats,
-                                             reason=decision.reason)
+                                             reason=decision.reason, slot=slot)
+                if slot is not None:
+                    # Held while the answer is read, or given back here when
+                    # there is none.
+                    chunks = self._wrap_with_in_flight_clear(result.body_chunks if result is not None else None,
+                                                             profile.id, slot)
+                    result = replace(result, body_chunks=chunks) if result is not None else None
                 if result is not None:
                     return result
                 continue  # this attempt failed in a rotate-away way — try the next eligible Profile
@@ -1588,6 +1719,9 @@ class Gateway:
                 # one would just repeat the same ValueError until the loop
                 # gives up with a misleading "no eligible profile" error.
                 # Fail the request itself, immediately.
+                if slot is not None:
+                    with self._lock:
+                        self._mark_profile_idle(profile.id, slot)
                 return GatewayResult(status=400, headers={}, body_chunks=None, profile_id=None,
                                       error="bad_request")
 
@@ -1599,6 +1733,7 @@ class Gateway:
             # indicator, which can legitimately be true for MORE than one
             # Profile at once (concurrent `claude-unlimited code --profile`
             # sessions each pinned to a different one).
+            attempt.profile_id, attempt.slot, attempt.connection = profile.id, slot, None
             with self._lock:
                 self._in_flight.add(profile.id)
                 self._in_flight_since.setdefault(profile.id, time.monotonic())
@@ -1637,7 +1772,7 @@ class Gateway:
                 # silently reviving a Profile another thread had just learned
                 # was out of quota.
                 with self._lock:
-                    self._mark_profile_idle(profile.id)
+                    self._mark_profile_idle(profile.id, slot)
                     self._observe_network_failure(profile.id, now)
                 if forced_profile_id is not None:
                     # No other Profile to fall back to when pinned — fail
@@ -1650,15 +1785,10 @@ class Gateway:
                 activity.record("error", f"{profile.name} — could not reach upstream",
                                  meta="network error, rotating to next eligible profile")
                 continue
-            except BaseException:
-                # Anything else is a bug, and should surface as one — but not
-                # while silently leaking this Profile's in-flight slot, which
-                # nothing else would ever clear.
-                with self._lock:
-                    self._mark_profile_idle(profile.id)
-                raise
 
+            attempt.connection = resp.connection
             observation = classify(resp.status, filter_response_headers(resp.headers), now)
+            self._touch_slot(profile.id, slot)
 
             signature_target = urlparse(upstream_req.url) if resp.status == 400 else None
             if (resp.status == 400 and not thinking_repair_attempted
@@ -1676,7 +1806,7 @@ class Gateway:
                     # policy before any response bytes reach the caller.
                     resp.connection.close()
                     with self._lock:
-                        self._mark_profile_idle(profile.id)
+                        self._mark_profile_idle(profile.id, slot)
                         self._observe_network_failure(profile.id, now)
                     if forced_profile_id is not None:
                         activity.record("error", f"{profile.name} — could not reach upstream",
@@ -1698,6 +1828,7 @@ class Gateway:
                     else:
                         resp.connection.close()
                         resp = repaired_resp
+                        attempt.connection = resp.connection
                         # Carry only repaired history, not the first profile's
                         # injected account UUID/effort. Subsequent profiles
                         # rebuild their own request metadata and auth headers.
@@ -1726,7 +1857,7 @@ class Gateway:
                     # pinned) exactly as the network-error branch above does.
                     resp.connection.close()
                     with self._lock:
-                        self._mark_profile_idle(profile.id)
+                        self._mark_profile_idle(profile.id, slot)
                         self._observe_network_failure(profile.id, now)
                     if forced_profile_id is not None:
                         activity.record("error", f"{profile.name} — could not reach upstream",
@@ -1744,6 +1875,7 @@ class Gateway:
                     if retried is not None:
                         resp.connection.close()  # the first attempt's response is being discarded
                         resp, observation = retried
+                        attempt.connection = resp.connection
 
             old_rt = self._runtime.get(profile.id)
             old_state = old_rt.state if old_rt is not None else None
@@ -1791,7 +1923,7 @@ class Gateway:
                                 meta="billing cooldown for one hour")
                 if forced_profile_id is None:
                     with self._lock:
-                        self._mark_profile_idle(profile.id)
+                        self._mark_profile_idle(profile.id, slot)
                     resp.connection.close()
                     continue
 
@@ -1808,7 +1940,7 @@ class Gateway:
                     # byte has reached the caller yet. Safe to retry on the
                     # next profile.
                     with self._lock:
-                        self._mark_profile_idle(profile.id)
+                        self._mark_profile_idle(profile.id, slot)
                     resp.connection.close()
                     activity.record("rotation", f"{profile.name} hit its quota", meta="rotating to next eligible profile")
                     continue
@@ -1856,7 +1988,7 @@ class Gateway:
                                                          sent_bytes=len(eco_body or body),
                                                          decision_reason=decision.reason,
                                                          is_subagent=is_subagent, session_id=session_id)
-            body_chunks = self._wrap_with_in_flight_clear(body_chunks, profile.id)
+            body_chunks = self._wrap_with_in_flight_clear(body_chunks, profile.id, slot, resp.connection)
             return GatewayResult(status=resp.status, headers=resp.headers, body_chunks=body_chunks,
                                   profile_id=profile.id)
 
@@ -2033,7 +2165,7 @@ class Gateway:
                        previous_profile_id: Optional[str], pool: Pool,
                        branch_routed: bool = False,
                        eco_stats: Optional["eco.CompactionStats"] = None,
-                       reason: str = "") -> Optional["GatewayResult"]:
+                       reason: str = "", slot: Optional[int] = None) -> Optional["GatewayResult"]:
         """The codex-kind analogue of handle()'s main oauth/api body — kept
         as a separate method rather than inlined in the same branch,
         because openai_bridge.run() owns its own HTTP call and response
@@ -2066,7 +2198,8 @@ class Gateway:
                                             claude_session_id=branch[0] if branch else None,
                                             agent_id=(branch[1] if branch and branch[1] != project_attribution.MAIN_BRANCH
                                                       else None),
-                                            parent_agent_id=project_attribution.parent_agent_id_from_headers(headers)))
+                                            parent_agent_id=project_attribution.parent_agent_id_from_headers(headers),
+                                            on_progress=lambda: self._touch_slot(profile.id, slot)))
         except openai_bridge.OpenAIBridgeError as exc:
             with self._lock:  # same atomicity reasoning as the Anthropic path
                 self._mark_profile_idle(profile.id)
@@ -3925,24 +4058,53 @@ class Gateway:
                 for key, pin in self._branch_pins.items() if pin.last_touch > cutoff
             ]
 
-    def _mark_profile_idle(self, profile_id: str) -> None:
+    def _mark_profile_idle(self, profile_id: str, slot: Optional[int] = None) -> None:
         """Moves a Profile out of `_in_flight` and starts its "Used now"
         grace period — call with `self._lock` held. Centralized so every
         exit path (forced-return, rotate-and-continue, or a fully-drained
         response) records the same last-active timestamp; a call site that
         only did `self._in_flight.discard(...)` would make that Profile's
         "Used now" pill vanish instantly instead of fading out like the
-        others."""
+        others. The same exits give back the request's concurrency `slot`,
+        when it holds one."""
         self._in_flight.discard(profile_id)
         self._in_flight_since.pop(profile_id, None)
         self._last_active[profile_id] = time.monotonic()
+        if slot is not None and self._slots.get(profile_id, {}).pop(slot, None) is not None:
+            self._slot_freed.notify_all()
 
-    def _wrap_with_in_flight_clear(self, chunks, profile_id: str):
+    def _wrap_with_in_flight_clear(self, chunks, profile_id: str, slot: Optional[int] = None,
+                                   connection=None):
         """Clears profile_id from self._in_flight once its response is
         fully drained — or, via the same `finally`-under-GeneratorExit
         mechanism _wrap_with_usage_capture relies on (see its own
         docstring), as soon as the client disconnects mid-stream instead of
-        staying marked "in use" forever."""
+        staying marked "in use" forever.
+
+        A response holding a concurrency `slot` must give it back even when
+        it is never read at all, which a generator cannot promise, so it is
+        a _ServedBody instead; it also closes the upstream `connection`, so
+        the server stops working on an answer nobody will read before the
+        slot goes to the next request."""
+        if slot is not None:
+            def finish():
+                try:
+                    if connection is not None:
+                        connection.close()
+                finally:
+                    with self._lock:
+                        self._mark_profile_idle(profile_id, slot)
+
+            def dropped():
+                self._dropped_slots.append((profile_id, slot))
+                if connection is not None:
+                    connection.close()
+
+            if chunks is None:
+                finish()
+                return chunks
+            return _ServedBody(chunks, finish, dropped, touch=lambda: self._touch_slot(profile_id, slot))
+
         if chunks is None:
             with self._lock:
                 self._mark_profile_idle(profile_id)
@@ -3956,6 +4118,92 @@ class Gateway:
                     self._mark_profile_idle(profile_id)
 
         return generator()
+
+    # How long a request waits for one of its Profile's max_concurrency
+    # slots before it is answered 503. A streaming request gets the daemon's
+    # keep-alive pings meanwhile.
+    SLOT_WAIT_SECONDS = 120.0
+
+    # A slot with no progress (taken, first answer, a chunk) for this long
+    # is taken for leaked and dropped, so one lost release cannot wedge the
+    # Profile. Every upstream read times out (upstream.DEFAULT_TIMEOUT_SECONDS,
+    # openai_bridge.DEFAULT_TIMEOUT_SECONDS for codex), and a live request
+    # does only a few of them between two moments of progress. Only when two
+    # or more of those each take nearly their whole timeout can a live
+    # request be quiet for longer than this.
+    _SLOT_IDLE_SECONDS = 600.0
+    # How often a waiter wakes to see whether its client has left, or its
+    # Profile was edited or cooled down.
+    _SLOT_POLL_SECONDS = 1.0
+
+    def _acquire_slot(self, profile: Profile, is_subagent: bool, deadline: float, pinned: bool = False,
+                      client_gone: Optional[threading.Event] = None) -> tuple[Optional[int], Optional[str]]:
+        """(slot token, None) for one request to `profile`, or (None, why):
+        "busy" when no slot came free by `deadline` (monotonic),
+        "client_gone" when `client_gone` was set, or "changed" when, during
+        the wait, the Profile was edited, disabled or removed, or stopped
+        being eligible, so the caller has to route again. A `pinned` request
+        ignores the last of those, as its routing does. A subagent also
+        needs fewer than background_max_concurrency subagents in flight
+        there, so subagents alone never fill every slot."""
+        limit = profile.max_concurrency
+        subagent_limit = getattr(profile, "background_max_concurrency", None) if is_subagent else None
+        waited = False
+        read_at = time.monotonic()  # the caller has just read the Profile
+        while True:
+            # The saved Profile is read outside the lock, which every request
+            # routes under, and once per poll however often a waiter is woken.
+            if time.monotonic() - read_at >= self._SLOT_POLL_SECONDS:
+                if load_pool().get(profile.id) != profile:
+                    return None, "changed"
+                read_at = time.monotonic()
+            with self._slot_freed:
+                while self._dropped_slots:
+                    self._mark_profile_idle(*self._dropped_slots.popleft())
+                if client_gone is not None and client_gone.is_set():
+                    return None, "client_gone"
+                rt = self._runtime.get(profile.id)
+                if waited and not pinned and rt is not None and rt.state != ProfileState.ELIGIBLE:
+                    return None, "changed"
+                now = time.monotonic()
+                held = self._slots.setdefault(profile.id, {})
+                for token in [t for t, (last, _) in held.items() if now - last > self._SLOT_IDLE_SECONDS]:
+                    del held[token]
+                subagents = sum(1 for _, sub in held.values() if sub)
+                if len(held) < limit and (subagent_limit is None or subagents < subagent_limit):
+                    self._next_slot += 1
+                    held[self._next_slot] = [now, is_subagent]
+                    return self._next_slot, None
+                if now >= deadline:
+                    return None, "busy"
+                self._slot_freed.wait(min(deadline - now, self._SLOT_POLL_SECONDS))
+            waited = True
+
+    def _touch_slot(self, profile_id: str, slot: Optional[int]) -> None:
+        """Note progress on a held slot, so a long live stream is never
+        taken for a leaked one. One list item assignment: no lock needed."""
+        if slot is None:
+            return
+        record = self._slots.get(profile_id, {}).get(slot)
+        if record is not None:
+            record[0] = time.monotonic()
+
+    def _slots_busy_result(self, profile: Profile, is_subagent: bool, headers: dict) -> GatewayResult:
+        """No slot came free in time: a 503 (an SSE error event, once the
+        daemon's keep-alive pings have started), never another account,
+        because the Profile is not unavailable, only busy."""
+        subagent_limit = getattr(profile, "background_max_concurrency", None)
+        with self._lock:
+            subagents = sum(1 for _, sub in self._slots.get(profile.id, {}).values() if sub)
+        if is_subagent and subagent_limit and subagents >= subagent_limit:
+            what = f"all slots for subagents are busy ({subagent_limit} of {subagent_limit})"
+        else:
+            what = f"all request slots are busy ({profile.max_concurrency} of {profile.max_concurrency})"
+        detail = f"[claude-unlimited] {profile.name}: {what}. Retry shortly."
+        activity.record("rotation", f"{profile.name} — {what}",
+                        meta=f"waited {self.SLOT_WAIT_SECONDS:.0f} s, answered 503; client={_client_label(headers)}")
+        return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
+                             error="profile_busy", error_detail=detail)
 
     def seconds_since_last_activity(self) -> Optional[float]:
         """How long since any Profile last served a request, or None if this
