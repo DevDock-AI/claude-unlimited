@@ -29,6 +29,7 @@ import platform
 import posixpath
 import secrets
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
@@ -73,7 +74,7 @@ from . import self_launch
 from . import session_tokens
 from . import updater
 from . import usage_history
-from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, ensure_app_dir, load_pool, update_settings
+from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, STOP_DRAIN_SECONDS, ensure_app_dir, load_pool, update_settings
 from .gateway import Gateway, GatewayResult
 from .proxy import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE_BODY, REQUEST_TOO_LARGE_STATUS
 from .router import PoolSnapshot, branch_shares, spending_on_credits
@@ -402,6 +403,8 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model
         "monthly_budget_cap": p.monthly_budget_cap,
         "context_window": p.context_window,
         "max_output_tokens": p.max_output_tokens,
+        "max_concurrency": p.max_concurrency,
+        "background_max_concurrency": p.background_max_concurrency,
         "token_threshold": p.token_threshold,
         "tag_color": p.tag_color,
         "account_uuid": p.account_uuid,
@@ -655,14 +658,19 @@ def _upstream_error_payload(result) -> dict:
 
 
 def _discard_result(result) -> None:
-    """Close a gateway result nobody will read. Its body generator's cleanup
-    is what releases the Profile's in-flight slot and upstream connection."""
+    """Close a gateway result nobody will read. Its body's cleanup is what
+    releases the Profile's in-flight slot and upstream connection. Safe on a
+    body already read to the end."""
     close = getattr(getattr(result, "body_chunks", None), "close", None)
     if close is not None:
         try:
             close()
         except Exception:  # noqa: BLE001 - cleanup must not raise
             pass
+
+
+# The longest line read between the chunks of a chunked request body.
+_MAX_CHUNK_LINE_BYTES = 8192
 
 
 class _DashboardHandler(BaseHTTPRequestHandler):
@@ -674,6 +682,10 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     # ---- shared request handling ----
+
+    def parse_request(self) -> bool:
+        self.server.open_connections[self.connection] = True   # it asked for something: finish_answers waits for it
+        return super().parse_request()
 
     def _send_json(self, status: int, payload, *, extra_headers: Optional[dict] = None) -> None:
         body = json.dumps(payload).encode()
@@ -715,13 +727,51 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return True
 
     def _read_json_body(self, max_bytes: int = 1_000_000):
-        length = int(self.headers.get("Content-Length", 0))
+        raw, length = self._read_body(max_bytes)
         if length <= 0:
             return {}
         if length > max_bytes:
             raise ValueError("request body too large")
-        raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
+
+    def _read_body(self, max_bytes: int) -> tuple[bytes, int]:
+        """The request body and its size, sent with a Content-Length or in
+        chunks. A body bigger than `max_bytes` is not kept, but it is still
+        read off the socket: a client told no while it is mid-upload sees a
+        reset connection, not the answer. Raises ValueError when the body's
+        end cannot be known."""
+        if "Transfer-Encoding" not in self.headers:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > max_bytes:
+                self._discard_body(length)
+                return b"", length
+            return (self.rfile.read(length) if length > 0 else b""), length
+
+        encoding = ",".join(self.headers.get_all("Transfer-Encoding")).strip().lower()
+        if encoding != "chunked" or "Content-Length" in self.headers:
+            raise ValueError("Send the request body either with Content-Length or with Transfer-Encoding: chunked.")
+        malformed = ValueError("The chunked request body is malformed or incomplete.")
+        body, length = bytearray(), 0
+        while True:
+            size = re.fullmatch(rb"([0-9A-Fa-f]+)[ \t]*(;.*)?\r\n", self.rfile.readline(_MAX_CHUNK_LINE_BYTES))
+            if size is None:
+                raise malformed
+            chunk = int(size[1], 16)
+            if chunk == 0:
+                break
+            length += chunk
+            if length > max_bytes:
+                body.clear()
+                self._discard_body(chunk)
+            else:
+                body += self.rfile.read(chunk)
+            if self.rfile.read(2) != b"\r\n":
+                raise malformed
+        # Trailer fields, which nothing here uses, up to the blank line.
+        while (line := self.rfile.readline(_MAX_CHUNK_LINE_BYTES)) != b"\r\n":
+            if not line.endswith(b"\n"):
+                raise malformed
+        return bytes(body), length
 
     def _discard_body(self, length: int) -> None:
         """Read and drop `length` bytes of the request body without keeping
@@ -1424,6 +1474,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"removed": count})
             return
 
+        if path.startswith("/api/service/"):
+            # Both can stop this daemon and return only once it has ended, so
+            # finish_answers must not wait for this request.
+            self.server.open_connections[self.connection] = False
+
         if path == "/api/service/install":
             try:
                 body = self._read_json_body()
@@ -1612,9 +1667,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # send(), not send_macos_notification — the latter is a no-op off
             # macOS, so the test button reported success while doing nothing on
             # Linux and Windows.
-            notifications.send(
+            sent = notifications.send(
                 "Claude Unlimited", "This is a test notification — if you can see this, notifications are working.")
-            self._send_json(200, {"sent": True})
+            self._send_json(200, {"sent": sent})
             return
 
         if path == "/api/export":
@@ -1710,33 +1765,34 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
         (grant,) = auth_result
 
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if _is_account_route(path):
-            self._discard_body(length)
+        refused = _is_account_route(path)
+        try:
+            body, length = self._read_body(0 if refused else MAX_REQUEST_BYTES)   # 0: read and dropped
+        except ValueError as exc:
+            self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                                             "message": f"[claude-unlimited] {exc}"}})
+            return
+        if refused:
             activity.record("error", "Request refused: an account route is not relayed", meta=repr(path[:200]))
             self._send_json(403, {"type": "error", "error": {"type": "permission_error", "message": (
                 "[claude-unlimited] This route manages the account itself and is not relayed; the local token is "
                 "for model calls.")}})
             return
         if length > MAX_REQUEST_BYTES:
-            # Bigger than anything any provider takes, so don't hold it in
-            # memory. The body is still read off the socket (and dropped): a
-            # client told no while it is mid-upload sees a reset connection,
-            # not the 413 it needs to recover from.
-            self._discard_body(length)
+            # Bigger than anything any provider takes.
             activity.record("error", "Request too large — rejected", meta=f"{length:,} bytes")
             status, payload = _proxy_error_payload(GatewayResult(
                 status=REQUEST_TOO_LARGE_STATUS, headers={}, body_chunks=None, profile_id=None,
                 error="request_too_large"))
             self._send_json(status, payload)
             return
-        body = self.rfile.read(length) if length > 0 else b""
         inbound_headers = {k: v for k, v in self.headers.items()}
 
-        def serve():
+        def serve(client_gone=None):
             return _gateway.handle(method, path, inbound_headers, body,
                                    forced_profile_id=grant.forced_profile_id,
-                                   distribute=grant.distribute)
+                                   distribute=grant.distribute,
+                                   client_gone=client_gone)
 
         if _wants_event_stream(method, path, body):
             self._serve_with_keepalive(serve)
@@ -1760,17 +1816,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     f"Invalid local credential — start {tool} with `claude-unlimited {tool}`.",
                     error_type="invalid_api_key"))
                 return None
-        length = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            body, length = self._read_body(MAX_REQUEST_BYTES)
+        except ValueError as exc:
+            self._send_raw_json(400, codex_cli.error_body(str(exc)))
+            return None
         if length > MAX_REQUEST_BYTES:
-            # Same guard as the proxy path: never buffer it, drain it so the
-            # CLI sees the answer, and answer 413 (both retry any 5xx).
-            self._discard_body(length)
+            # Same guard as the proxy path, answered 413 (both retry any 5xx).
             activity.record("error", f"{tool} CLI: request too large — rejected", meta=f"{length:,} bytes")
             self._send_raw_json(REQUEST_TOO_LARGE_STATUS, codex_cli.error_body(
                 f"The request body is {length:,} bytes; the limit is {MAX_REQUEST_BYTES:,}.",
                 error_type="request_too_large"))
             return None
-        return grant, (self.rfile.read(length) if length > 0 else b"")
+        return grant, body
 
     def _handle_codex_cli_request(self, method: str, path: str) -> None:
         """The official `codex` CLI, served from the pool (codex_cli.py).
@@ -1814,18 +1872,23 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload, extra_headers=result.headers)
             return
 
-        self.send_response(result.status)
-        for k, v in result.headers.items():
-            if k.lower() in ("connection", "transfer-encoding", "content-length"):
-                continue
-            self.send_header(k, v)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
         try:
-            for chunk in result.body_chunks:
-                self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # client disconnected mid-stream
+            self.send_response(result.status)
+            for k, v in result.headers.items():
+                if k.lower() in ("connection", "transfer-encoding", "content-length"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for chunk in result.body_chunks:
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # client disconnected mid-stream
+        finally:
+            # Also when the headers could not be written: a body that was
+            # never read still holds what its close() gives back.
+            _discard_result(result)
 
     def _serve_with_keepalive(self, serve) -> None:
         """A streaming request whose upstream is slow to answer.
@@ -1846,10 +1909,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         exactly like one received mid-stream."""
         box: dict = {}
         done = threading.Event()
+        # Set when the client has left, so a request still waiting for a
+        # concurrency slot gives up instead of being sent upstream.
+        gone = threading.Event()
 
         def run():
             try:
-                box["result"] = serve()
+                box["result"] = serve(client_gone=gone)
             except BaseException as exc:  # noqa: BLE001 - re-raised or reported below
                 box["error"] = exc
             finally:
@@ -1872,10 +1938,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             while not done.wait(_KEEPALIVE_INTERVAL_SECONDS):
                 self.wfile.write(_SSE_PING)
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:  # Windows reports a client that left as ConnectionAbortedError
             # The client left. Let the upstream call finish, then release it:
             # an unread body must still be closed, or its in-flight slot and
             # connection are never freed.
+            gone.set()
             done.wait()
             _discard_result(box.get("result"))
             return
@@ -1895,6 +1962,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             for chunk in result.body_chunks:
                 self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
             _discard_result(result)
 
     def _write_sse(self, event: bytes, payload: dict) -> None:
@@ -1980,6 +2049,53 @@ class _DaemonHTTPServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def __init__(self, *args, **kwargs):
+        self.stopping = self.cut_answers = False   # set by signals, see run_foreground
+        # Connection -> whether a request arrived on it. Filled where the
+        # connection is accepted: its thread may only start after a stop looks.
+        self.open_connections: dict = {}
+        super().__init__(*args, **kwargs)
+
+    def server_bind(self):
+        # HTTPServer's own version looks up the machine's name for 127.0.0.1.
+        # Nothing here uses it, and a Mac can take 35 seconds to give up on it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def process_request(self, request, client_address):
+        self.open_connections[request] = False
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        super().shutdown_request(request)
+        self.open_connections.pop(request, None)
+
+    def service_actions(self):
+        # serve_forever() calls this between two connections. An exception
+        # raised by the signal handler itself can cut the one just accepted.
+        if self.stopping:
+            raise KeyboardInterrupt
+
+    def finish_answers(self, seconds: float) -> None:
+        """Waits up to `seconds` for the open answers. Called once the server
+        accepts nothing new; the handler threads are daemon threads, so what
+        is still open when the process ends is cut."""
+        start = time.monotonic()
+        told = False
+        while (waited := time.monotonic() - start) < seconds and not self.cut_answers:
+            asked = list(self.open_connections.values())
+            # Browsers open connections ahead of need and ask nothing on them,
+            # so one without a request gets a second and no more.
+            if not any(asked) and (not asked or waited >= 1):
+                return
+            if waited >= 1 and not told:
+                told = True
+                try:
+                    print(f"Stopping: waiting up to {seconds} s for {sum(asked)} open answer(s).", flush=True)
+                except OSError:   # the terminal it was started from is gone
+                    pass
+            time.sleep(0.1)
+
 
 class _WindowsExclusiveHTTPServer(_DaemonHTTPServer):
     """Windows-only: bind with SO_EXCLUSIVEADDRUSE so no other process can bind
@@ -2030,6 +2146,15 @@ def make_server(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> Threadin
 
 
 PID_FILE = APP_DIR / "daemon.pid"
+
+
+def _stopping_file(port: int) -> Path:
+    """Holds the pid of the daemon that closed this port last. The next one on
+    the port removes it, so that until then `cu code` waits for the service to
+    start that one and does not take the port from it."""
+    return PID_FILE.with_name(f"daemon-{port}.stopping")
+
+
 # The port this daemon is actually serving on, set by make_server(). Used by
 # the auto-update restart paths so a daemon on a non-default port relaunches
 # correctly instead of onto DEFAULT_PORT.
@@ -2243,7 +2368,8 @@ def _restart_for_update(port: int) -> bool:
     Two shapes of daemon exist. A service-managed one is the service manager's
     to bounce. One started detached — which is what install.sh does, and
     `claude-unlimited start` — is nobody's, so a replacement is launched that
-    waits for this process to release the port before binding it.
+    waits for this process to release the port and to end, which it does once
+    its open answers have finished.
 
     Returns True if a restart was actually arranged."""
     _gateway._persist()  # so the replacement comes back showing what this one showed
@@ -2257,17 +2383,24 @@ def _restart_for_update(port: int) -> bool:
                              meta=f"restart the daemon to finish ({exc})")
             return False
 
-    # Detached: hand off to a replacement that starts once the port is free.
+    # Detached: hand off to a replacement that starts once the port is free
+    # and this process, the helper's parent, is gone. Windows never changes
+    # getppid(), but there SIGTERM ends the process at once.
     handoff = (
         self_launch.DROP_CURRENT_FOLDER +
+        "import os\n"
         "import socket, subprocess, time\n"
         f"port = {int(port)}\n"
         "for _ in range(120):\n"
         "    s = socket.socket()\n"
         "    try:\n"
-        "        s.bind(('127.0.0.1', port)); s.close(); break\n"
+        "        s.bind(('127.0.0.1', port))\n"
+        f"        if os.name == 'nt' or os.getppid() != {os.getpid()}: break\n"
         "    except OSError:\n"
-        "        s.close(); time.sleep(0.5)\n"
+        "        pass\n"
+        "    finally:\n"
+        "        s.close()\n"
+        "    time.sleep(0.5)\n"
         f"subprocess.Popen({self_launch.module_argv('start', '--port', str(int(port)))!r}, start_new_session=True)\n"
     )
     try:
@@ -2335,7 +2468,9 @@ def _install_deferred_update_if_idle() -> None:
     outcome = updater.run_update_cycle(__version__, "auto_install")
     _record_update_outcome(outcome, settings)
     with _update_lock:
-        _update_state["install_deferred_until_idle"] = outcome.action == "downloaded"
+        # One try. Whatever failed waits for the next regular check: this runs
+        # every few minutes, and each try downloads the release again.
+        _update_state["install_deferred_until_idle"] = False
     if outcome.action != "installed":
         return
     _restart_for_update(_RUNNING_PORT)
@@ -2618,12 +2753,25 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     threading.Thread(target=_oauth_refresh_loop, daemon=True).start()
     threading.Thread(target=_update_check_loop, daemon=True).start()
     threading.Thread(target=_usage_probe_loop, daemon=True, name="usage-probe").start()
+
+    # SIGTERM is how systemd, launchd and `restart` stop the daemon, and its
+    # default action ends the process on the spot, cutting every open answer.
+    def on_stop(signum, frame):
+        if server.stopping and signum == signal.SIGINT:   # Ctrl-C again: stop without waiting
+            server.cut_answers = True
+        server.stopping = True
+
+    signal.signal(signal.SIGTERM, on_stop)
+    if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:   # ignored when a script started it with nohup … &
+        signal.signal(signal.SIGINT, on_stop)
+
     # Written on every start on every OS. Harmless where the installer
     # backend gets a pid another way (launchctl, systemctl), and the only
     # way the Windows Task Scheduler backend knows what to stop, since
     # schtasks doesn't expose a scheduled task's child-process pid.
     try:
         ensure_app_dir()
+        _stopping_file(server.server_port).unlink(missing_ok=True)
         PID_FILE.write_text(str(os.getpid()))
     except OSError:
         pass
@@ -2632,14 +2780,21 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        try:
+            _stopping_file(server.server_port).write_text(str(os.getpid()))
+        except OSError:
+            pass
+        server.server_close()   # before the wait, so nothing new is accepted
+        server.finish_answers(STOP_DRAIN_SECONDS)
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.
         db.write_waiting()   # the last chance for rows still in memory
         db.close_this_thread()
         try:
-            PID_FILE.unlink(missing_ok=True)
+            # A daemon started while the last answers finished wrote its own.
+            if PID_FILE.read_text().strip() == str(os.getpid()):
+                PID_FILE.unlink()
         except OSError:
             pass
 

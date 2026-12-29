@@ -167,7 +167,7 @@ def test_codex_gets_it_through_the_same_body_it_translates():
 
 def test_speech_is_applied_before_the_kind_branch():
     import inspect
-    src = inspect.getsource(Gateway.handle)
+    src = inspect.getsource(Gateway._route)
     assert src.index("_speech_apply(") < src.index('if responses_backend.for_profile(profile) is not None')
 
 

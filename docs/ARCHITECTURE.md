@@ -103,7 +103,11 @@ kind is not verified on the others — this is the project's most repeated defec
 
 **Surface**
 
-- `daemon.py` — the HTTP server and every route.
+- `daemon.py` — the HTTP server and every route. On SIGTERM or Ctrl-C it closes the port,
+  gives open answers `STOP_DRAIN_SECONDS` (`config.py`) to finish, then ends. It leaves
+  `daemon-PORT.stopping` for the next one to remove, so that `cu code` waits for that one
+  instead of taking the port from it. The launchd
+  job and the systemd unit allow `STOP_TIMEOUT_SECONDS` before they kill it.
 - `static/` — the Dashboard. Plain HTML/CSS/JS, no build step.
 - `locales/*.json` — one flat key→string map per language. A missing key falls back to
   English; a key in only one file is a bug a test catches.
@@ -150,6 +154,12 @@ their own pointer, so they never move the account Claude Code is on.
   random moment apart, up to 2 seconds after the cooldown ends.
 - An account whose credential was rejected shows "needs re-auth" and tries its own refresh
   token to recover, rather than waiting for a manual re-login.
+- An `api` or `codex` Profile with `max_concurrency` takes at most that many turns at once; with
+  `background_max_concurrency`, subagents hold at most that many of them. A turn with no free
+  slot waits (`Gateway.SLOT_WAIT_SECONDS`), then gets `profile_busy` (a 503, or an SSE error
+  event once the keep-alive pings have started). A busy Profile is never a reason to rotate,
+  but a waiting turn is routed again when its Profile is edited, disabled or stops being
+  eligible.
 
 ## Branches: sessions and subagents
 

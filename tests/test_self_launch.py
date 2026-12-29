@@ -106,7 +106,8 @@ def test_the_replacement_after_an_update_leaves_the_project_folder(monkeypatch, 
     imports = "import socket, subprocess, time\n"
     assert script.count(imports) == 1
     done, planted = cloned([started["argv"][0], "-c", script.replace(
-        imports, imports + "subprocess.Popen = lambda argv, **kw: print(argv)\n").replace("port = 4999", "port = 0")])
+        imports, imports + "subprocess.Popen = lambda argv, **kw: print(argv)\n").replace("port = 4999", "port = 0")
+        .replace(f"os.getppid() != {os.getpid()}", "True")])   # as if this process, which it waits for, had ended
     assert (done.returncode, planted) == (0, ""), done.stderr
     assert "claude_unlimited" in done.stdout
 

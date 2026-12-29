@@ -14,15 +14,19 @@ and a crash-loop must not permanently disable the unit.
 from __future__ import annotations
 
 import shlex
+import signal
 import subprocess
 from pathlib import Path
 
 from .. import self_launch
+from ..config import STOP_TIMEOUT_SECONDS
 
 UNIT_NAME = "claude-unlimited.service"
 UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
 UNIT_PATH = UNIT_DIR / UNIT_NAME
 LOG_DIR = Path.home() / ".claude-unlimited" / "logs"
+# There when install was the one that switched lingering on. uninstall.sh reads it too.
+LINGER_MARKER = Path.home() / ".claude-unlimited" / "linger-enabled"
 
 
 class DaemonInstallerError(RuntimeError):
@@ -92,6 +96,10 @@ def _unit_contents(port: int) -> str:
         f"ExecStart={exec_start}\n"
         "Restart=on-failure\n"
         "RestartSec=2\n"
+        # A stop lets open answers finish first. KillMode=mixed sends SIGTERM
+        # to the daemon alone, not to the helpers it is running for them.
+        f"TimeoutStopSec={STOP_TIMEOUT_SECONDS}\n"
+        "KillMode=mixed\n"
         f"{log_lines}"
         "\n"
         "[Install]\n"
@@ -112,9 +120,14 @@ def _enable_linger() -> None:
         import getpass
 
         user = getpass.getuser()
+        shown = subprocess.run(["loginctl", "show-user", user, "--property=Linger"],
+                               capture_output=True, text=True)
+        if (shown.stdout or "").strip() == "Linger=yes":
+            return
         result = subprocess.run(["loginctl", "enable-linger", user],
                                 capture_output=True, text=True)
         if result.returncode == 0:
+            LINGER_MARKER.write_text("", encoding="utf-8")
             return
     except (OSError, subprocess.SubprocessError):
         pass
@@ -137,6 +150,7 @@ def install(port: int) -> None:
 
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    previous_unit = UNIT_PATH.read_bytes() if UNIT_PATH.exists() else None
     UNIT_PATH.write_text(_unit_contents(port), encoding="utf-8")
 
     try:
@@ -159,20 +173,31 @@ def install(port: int) -> None:
                 f"systemctl --user restart failed: {(restart_result.stderr or restart_result.stdout).strip()}")
     except DaemonInstallerError:
         # Leave the machine as we found it: a half-registered unit that then
-        # makes status()/doctor() misreport is worse than no unit.
-        UNIT_PATH.unlink(missing_ok=True)
+        # makes status()/doctor() misreport is worse than no unit, but a
+        # service that was installed before gets its old unit back.
+        if previous_unit is None:
+            UNIT_PATH.unlink(missing_ok=True)
+        else:
+            UNIT_PATH.write_bytes(previous_unit)
         _run_systemctl("daemon-reload")
+        if previous_unit is not None:
+            _run_systemctl("restart", UNIT_NAME)
         raise
 
     _enable_linger()
 
 
 def _disable_linger() -> None:
+    """Only when install switched it on: lingering belongs to the account, and
+    without it the user's other services stop at logout too."""
+    if not LINGER_MARKER.exists():
+        return
     try:
         import getpass
 
         subprocess.run(["loginctl", "disable-linger", getpass.getuser()],
                        capture_output=True, text=True)
+        LINGER_MARKER.unlink()
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -221,8 +246,10 @@ def status() -> dict:
 def start() -> None:
     if not is_installed():
         raise DaemonInstallerError("Not installed — run `claude-unlimited install` first.")
-    result = _run_systemctl("restart", UNIT_NAME)  # restart, not start: idempotent either way, matches launchd's kickstart -k
-    if result.returncode != 0:
+    result = _run_systemctl("restart", UNIT_NAME)  # restart, not start: idempotent either way
+    # When the daemon restarts itself, a unit written without KillMode=mixed
+    # sends SIGTERM to this systemctl too. The restart is under way by then.
+    if result.returncode not in (0, -signal.SIGTERM):
         raise DaemonInstallerError(f"systemctl --user restart failed: {(result.stderr or result.stdout).strip()}")
 
 

@@ -79,6 +79,11 @@ class UsageEvent:
     # counts requests counts THIS, so a chart drawn from aggregated rows
     # reports the same numbers as one drawn from the events themselves.
     merged_requests: int = 1
+    # Set only on a pre-aggregated row: eco_tokens_saved split into (input,
+    # cache write, cache read) by each request's own prompt, then summed. Two
+    # requests in one minute can have very different prompts, so the split
+    # cannot be worked out from the row's summed token counts.
+    eco_split: Optional[tuple[float, float, float]] = None
 
 
 # A request's own bytes-per-token ratio, clamped to a sane band. Outside it the
@@ -403,6 +408,11 @@ _AGGREGATE_KEY = """strftime('%Y-%m-%dT%H:%M:00+00:00', ts),
                     (cost_usd IS NULL), (COALESCE(eco_bytes_saved, 0) = 0)"""
 
 
+# NULL rather than 0, so a request without prompt tokens adds nothing to a
+# SUM instead of dividing by zero.
+_PROMPT_TOKENS = "NULLIF(input_tokens + cache_creation_input_tokens + cache_read_input_tokens, 0)"
+
+
 def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) -> list[UsageEvent]:
     """`cutoff_iso` narrows using the index on `ts` (text compare, hence the
     margin its callers add); `exact_cutoff_iso` then decides membership on
@@ -422,6 +432,7 @@ def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) ->
             cost_usd=r["cost_usd"],
             eco_bytes_saved=r["eco_bytes_saved"], eco_tokens_saved=r["eco_tokens_saved"],
             eco_mode=r["eco_mode"], speech_mode=r["speech_mode"],
+            eco_split=(r["eco_input"] or 0.0, r["eco_write"] or 0.0, r["eco_read"] or 0.0),
             merged_requests=int(r["merged_requests"]),
         )
         for r in db.query(
@@ -434,6 +445,9 @@ def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) ->
                        SUM(cost_usd)          AS cost_usd,
                        SUM(eco_bytes_saved)   AS eco_bytes_saved,
                        SUM(eco_tokens_saved)  AS eco_tokens_saved,
+                       SUM(1.0 * eco_tokens_saved * input_tokens / {_PROMPT_TOKENS}) AS eco_input,
+                       SUM(1.0 * eco_tokens_saved * cache_creation_input_tokens / {_PROMPT_TOKENS}) AS eco_write,
+                       SUM(1.0 * eco_tokens_saved * cache_read_input_tokens / {_PROMPT_TOKENS}) AS eco_read,
                        COUNT(*)               AS merged_requests
                   FROM usage_event WHERE ts >= ?{exact}
                  GROUP BY {_AGGREGATE_KEY}
@@ -708,6 +722,19 @@ def monthly_totals(events: list[UsageEvent], months: int = 12) -> list[dict]:
     return [{"date": d.isoformat(), "tokens": buckets[d]} for d in ordered]
 
 
+def _eco_split(e: UsageEvent) -> tuple[float, float, float]:
+    """A row's saved tokens as (input, cache write, cache read), in the same
+    proportions as the prompt that was sent."""
+    if e.eco_split is not None:
+        return e.eco_split
+    prompt = e.input_tokens + e.cache_creation_input_tokens + e.cache_read_input_tokens
+    if not prompt:
+        return 0.0, 0.0, 0.0
+    return (e.eco_tokens_saved * e.input_tokens / prompt,
+            e.eco_tokens_saved * e.cache_creation_input_tokens / prompt,
+            e.eco_tokens_saved * e.cache_read_input_tokens / prompt)
+
+
 def eco_totals(events: list[UsageEvent]) -> dict:
     """What ECO saved over `events`.
 
@@ -719,9 +746,13 @@ def eco_totals(events: list[UsageEvent]) -> dict:
       * otherwise the real figures
 
     `bytes` is ground truth. `tokens` is the sum of per-request calibrated
-    estimates. `cost_usd` is an estimate OF an estimate — saved input tokens
-    priced at each model's input rate — so it is None unless at least one
-    row could be priced, and the UI must mark it approximate.
+    estimates. `cost_usd` is an estimate OF an estimate, so it is None unless
+    at least one row could be priced, and the UI must mark it approximate.
+
+    The saved tokens are priced like the prompt they were cut from, not all
+    at the input rate. Claude Code sends the whole conversation again on every
+    turn, so ECO cuts the same tool output again on every turn, and all but
+    the first time those tokens would have been cache reads.
     """
     saved_bytes = 0
     saved_tokens = 0
@@ -740,9 +771,10 @@ def eco_totals(events: list[UsageEvent]) -> dict:
             saved_tokens += e.eco_tokens_saved
             price = pricing.find_price(e.model, at=datetime.fromisoformat(e.timestamp))
             if price is not None:
-                # Saved tokens are INPUT tokens (ECO only shortens what is
-                # sent), and prices are per MILLION tokens.
-                cost += e.eco_tokens_saved * price.input_per_mtok / 1_000_000
+                # Prices are per MILLION tokens.
+                fresh, written, read = _eco_split(e)
+                cost += (fresh * price.input_per_mtok + written * price.cache_write_5m_per_mtok
+                         + read * price.cache_read_per_mtok) / 1_000_000
                 priced_any = True
     return {
         "requests": requests,
