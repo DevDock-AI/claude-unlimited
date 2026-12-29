@@ -191,6 +191,76 @@ def test_a_server_tool_with_no_openai_equivalent_is_dropped():
     assert out["tools"][0]["name"] == "Bash"
 
 
+@pytest.mark.parametrize("kind, name", [
+    ("code_execution_20250825", "code_execution"),
+    ("tool_search_tool_regex_20251119", "tool_search_tool_regex"),
+    ("advisor_20260301", "advisor"),
+])
+def test_forcing_a_dropped_server_tool_falls_back_to_auto(kind, name):
+    body = {"messages": [], "tools": [{"type": kind, "name": name}, {"name": "Bash", "input_schema": {}}],
+            "tool_choice": {"type": "tool", "name": name}}
+    out = anthropic_request_to_openai(body, TARGET)
+    assert [t["name"] for t in out["tools"]] == ["Bash"]
+    assert out["tool_choice"] == "auto"
+
+
+def test_requiring_a_tool_when_all_were_dropped_falls_back_to_auto():
+    out = anthropic_request_to_openai({
+        "messages": [], "tools": [{"type": "web_fetch_20260209", "name": "web_fetch"}],
+        "tool_choice": {"type": "any"}}, TARGET)
+    assert "tools" not in out
+    assert out["tool_choice"] == "auto"
+
+
+def test_a_clients_own_tool_with_a_server_tools_name_can_be_forced():
+    out = anthropic_request_to_openai({
+        "messages": [], "tools": [{"name": "code_execution", "input_schema": {"type": "object"}}],
+        "tool_choice": {"type": "tool", "name": "code_execution"}}, TARGET)
+    assert out["tool_choice"] == {"type": "function", "name": "code_execution"}
+
+
+def test_the_bash_tool_is_given_its_published_schema():
+    out = anthropic_request_to_openai({"messages": [], "tools": [{"type": "bash_20250124", "name": "bash"}]}, TARGET)
+    tool, = out["tools"]
+    assert tool["name"] == "bash" and tool["description"]
+    assert set(tool["parameters"]["properties"]) == {"command", "restart"}
+
+
+@pytest.mark.parametrize("kind, name, commands", [
+    ("text_editor_20250124", "str_replace_editor", ["view", "create", "str_replace", "insert", "undo_edit"]),
+    ("text_editor_20250429", "str_replace_based_edit_tool", ["view", "create", "str_replace", "insert"]),
+    ("text_editor_20250728", "str_replace_based_edit_tool", ["view", "create", "str_replace", "insert"]),
+])
+def test_the_text_editor_is_given_its_published_schema(kind, name, commands):
+    out = anthropic_request_to_openai({
+        "messages": [], "tools": [{"type": kind, "name": name, "max_characters": 10000}]}, TARGET)
+    tool, = out["tools"]
+    assert tool["name"] == name and tool["description"]
+    fields = tool["parameters"]["properties"]
+    assert set(fields) == {"command", "path", "view_range", "file_text", "old_str", "new_str",
+                           "insert_line", "insert_text"}
+    assert fields["command"]["enum"] == commands
+    assert tool["parameters"]["required"] == ["command", "path"]
+
+
+def test_a_schema_the_client_sends_is_kept():
+    schema = {"type": "object", "properties": {"cmd": {"type": "string"}}}
+    out = anthropic_request_to_openai({"messages": [], "tools": [
+        {"type": "bash_20250124", "name": "bash", "description": "mine", "input_schema": schema}]}, TARGET)
+    assert (out["tools"][0]["description"], out["tools"][0]["parameters"]) == ("mine", schema)
+
+
+@pytest.mark.parametrize("choice, parallel", [
+    (None, True),
+    ({"type": "auto"}, True),
+    ({"type": "auto", "disable_parallel_tool_use": True}, False),
+    ({"type": "any", "disable_parallel_tool_use": True}, False),
+])
+def test_one_tool_call_at_a_time_is_passed_on(choice, parallel):
+    out = anthropic_request_to_openai({"messages": [], "tool_choice": choice}, TARGET)
+    assert out["parallel_tool_calls"] is parallel
+
+
 def test_ordinary_client_tools_are_untouched_by_the_server_tool_path():
     out = anthropic_request_to_openai({"messages": [], "tools": [
         {"name": "Bash", "description": "run", "input_schema": {"type": "object", "properties": {}}},
@@ -308,11 +378,128 @@ def test_tool_call_without_an_id_still_gets_one():
     assert block["id"].startswith("toolu_")
 
 
-def test_response_failed_sets_error_stop_reason():
+def _events(chunks) -> list[dict]:
+    return [json.loads(line[len("data: "):]) for line in b"".join(chunks).decode().splitlines()
+            if line.startswith("data: ")]
+
+
+def _answer(*events) -> list[dict]:
+    """What the client gets when the provider's stream is `events` and ends."""
     translator = ResponseTranslator()
-    list(translator.feed({"type": "response.created", "response": {}}))
-    out = b"".join(translator.feed({"type": "response.failed", "response": {"usage": {}}}))
-    assert b'"stop_reason": "error"' in out
+    out = list(translator.feed({"type": "response.created", "response": {}}))
+    for event in events:
+        if not translator.finished:
+            out += translator.feed(event)
+    if not translator.finished:
+        out += translator.finish()
+    return _events(out)
+
+
+HALF_ANSWER = ({"type": "response.output_item.added", "item": {"type": "message"}},
+               {"type": "response.output_text.delta", "delta": "half an ans"})
+
+
+@pytest.mark.parametrize("last,kind,message", [
+    ({"type": "response.failed", "response": {"error": {"code": "server_error", "message": "Try again."}}},
+     "api_error", "Try again."),
+    ({"type": "response.failed", "response": {"error": {"code": "rate_limit_exceeded", "message": "Slow."}}},
+     "rate_limit_error", "Slow."),
+    ({"type": "response.failed", "response": {"error": {"code": "context_length_exceeded", "message": "Too big."}}},
+     "invalid_request_error", "Too big."),
+    ({"type": "response.failed", "response": {}}, "api_error", "The provider reported an error (no reason)."),
+    ({"type": "error", "code": "server_is_overloaded", "message": "Busy."}, "overloaded_error", "Busy."),
+    ({"type": "error", "error": {"type": "usage_limit_reached", "message": "Used up."}},
+     "rate_limit_error", "Used up."),
+    ({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "other"}}},
+     "api_error", "The provider stopped the answer early (other)."),
+    ({"type": "response.in_progress"},   # and then the stream just ends
+     "api_error", "The provider's stream ended before the answer was complete."),
+])
+def test_an_answer_that_failed_ends_in_an_error_event(last, kind, message):
+    """It used to end as a finished message with a stop_reason Anthropic does
+    not have, or with nothing at all, and the client kept the half answer."""
+    events = _answer(*HALF_ANSWER, last)
+    assert [e["type"] for e in events[-2:]] == ["content_block_stop", "error"]
+    assert events[-1]["error"] == {"type": kind, "message": message}
+    assert openai_translate.assemble_message_from_sse(
+        [f"data: {json.dumps(e)}\n\n".encode() for e in events]) == {"type": "error", "error": events[-1]["error"]}
+
+
+@pytest.mark.parametrize("reason,stop_reason", [
+    ("max_output_tokens", "max_tokens"), ("content_filter", "refusal")])
+def test_an_answer_cut_at_a_limit_says_which(reason, stop_reason):
+    events = _answer(*HALF_ANSWER, {"type": "response.incomplete", "response": {
+        "incomplete_details": {"reason": reason}, "usage": {"input_tokens": 5, "output_tokens": 7}}})
+    assert events[-1]["type"] == "message_stop"
+    assert events[-2]["delta"]["stop_reason"] == stop_reason
+    assert events[-2]["usage"]["output_tokens"] == 7
+
+
+def test_a_refusal_is_passed_on_as_the_answer():
+    events = _answer({"type": "response.output_item.added", "item": {"type": "message"}},
+                     {"type": "response.refusal.delta", "delta": "I can't help with that."},
+                     {"type": "response.output_item.done", "item": {"type": "message"}},
+                     {"type": "response.completed", "response": {}})
+    assert [e["delta"]["text"] for e in events if e["type"] == "content_block_delta"] == ["I can't help with that."]
+    assert events[-2]["delta"]["stop_reason"] == "end_turn"
+
+
+def _call(index: int, name: str) -> dict:
+    return {"type": "response.output_item.added", "output_index": index,
+            "item": {"type": "function_call", "id": f"fc_{index}", "call_id": f"call_{index}", "name": name}}
+
+
+def _arguments(index: int, delta: str) -> dict:
+    return {"type": "response.function_call_arguments.delta", "output_index": index, "delta": delta}
+
+
+def _done(index: int, **item) -> dict:
+    return {"type": "response.output_item.done", "output_index": index, "item": {"type": "function_call", **item}}
+
+
+def _message(events: list[dict]) -> dict:
+    return openai_translate.assemble_message_from_sse(f"data: {json.dumps(e)}\n\n".encode() for e in events)
+
+
+def test_parallel_tool_calls_that_arrive_mixed_are_kept_apart():
+    """Both calls' arguments went to the call opened last: the first ran with
+    {}, the second with two JSON objects run together."""
+    events = _answer(
+        _call(0, "Read"), _call(1, "Bash"),
+        _arguments(0, '{"path":'), _arguments(1, '{"command":'), _arguments(0, ' "a.py"}'),
+        _done(0), _arguments(1, ' "ls"}'), _done(1),
+        {"type": "response.completed", "response": {}})
+    assert [(b["name"], b["input"]) for b in _message(events)["content"]] == [
+        ("Read", {"path": "a.py"}), ("Bash", {"command": "ls"})]
+    # One block open at a time, which is all an Anthropic stream allows.
+    blocks = [(e["type"], e["index"]) for e in events if e["type"] in ("content_block_start", "content_block_stop")]
+    assert blocks == [("content_block_start", 0), ("content_block_stop", 0),
+                      ("content_block_start", 1), ("content_block_stop", 1)]
+
+
+def test_the_first_open_tool_call_is_streamed_as_it_arrives():
+    translator = ResponseTranslator()
+    for event in ({"type": "response.created", "response": {}}, _call(0, "Read"), _call(1, "Bash")):
+        list(translator.feed(event))
+    assert _events(translator.feed(_arguments(0, '{"path":')))[0]["delta"]["partial_json"] == '{"path":'
+    assert _events(translator.feed(_arguments(1, "{}"))) == []
+
+
+@pytest.mark.parametrize("before", [[_call(0, "Read")], []])
+def test_tool_arguments_that_come_only_on_the_finished_item_are_used(before):
+    events = _answer(*before, _done(0, call_id="call_0", name="Read", arguments='{"path": "a.py"}'),
+                     {"type": "response.completed", "response": {}})
+    assert _message(events)["content"] == [
+        {"type": "tool_use", "id": "call_0", "name": "Read", "input": {"path": "a.py"}}]
+
+
+def test_a_failed_answer_leaves_no_reasoning_to_replay():
+    translator = ResponseTranslator()
+    for event in ({"type": "response.created", "response": {}},
+                  {"type": "response.output_item.done", "item": {"type": "reasoning", "encrypted_content": "x"}},
+                  {"type": "response.failed", "response": {}}):
+        list(translator.feed(event))
+    assert translator.reasoning_items == []
 
 
 def test_unrecognized_event_type_is_silently_ignored():
@@ -328,6 +515,17 @@ def test_message_start_only_fires_once():
     second = b"".join(translator.feed({"type": "response.created", "response": {}}))
     assert b"message_start" in first
     assert second == b""
+
+
+def test_every_answer_has_its_own_message_id():
+    def answer():
+        translator = ResponseTranslator()
+        return [c for t in ("response.created", "response.completed") for c in translator.feed({"type": t})]
+
+    first, second = answer(), answer()
+    ids = [openai_translate.assemble_message_from_sse(iter(a))["id"] for a in (first, second)]
+    assert ids[0] != ids[1]
+    assert ids[0].encode() in first[0]   # a stream:false answer keeps the id of its stream
 
 
 # ---- a failed stream must not read as a successful empty answer ------------
