@@ -56,11 +56,30 @@ def test_install_creates_task_and_starts_it():
     tr_value = create_call[create_call.index("/tr") + 1]
     wrapper = backend.Path(tr_value.strip('"'))
     assert wrapper.name == "daemon_launcher.cmd"
-    content = wrapper.read_text(encoding="ascii")
-    assert "claude_unlimited start --port 4317" in content
+    content = wrapper.read_text(encoding="utf-8")
+    assert "start --port 4317" in content
     assert " -u " in content  # unbuffered — see the buffering half of the same bug
     assert ">>" in content and "daemon.out.log" in content and "daemon.err.log" in content
     mock_restart.assert_called_once()
+
+
+def test_install_preserves_unicode_paths_in_the_wrapper(tmp_path, monkeypatch):
+    log_dir = tmp_path / "logs-éł漢" / "logs"
+    python = tmp_path / "python-éł漢" / "python.exe"
+    monkeypatch.setattr(backend, "LOG_DIR", log_dir)
+    monkeypatch.setattr(backend.sys, "executable", str(python))
+
+    with patch.object(backend, "_run", return_value=_ok()) as run, \
+         patch.object(backend, "start"):
+        backend.install(4317)
+
+    wrapper = log_dir.parent / "daemon_launcher.cmd"
+    assert f'"{wrapper}"' in run.call_args.args
+    header, code_page, command = wrapper.read_bytes().decode("utf-8").splitlines(keepends=True)
+    assert header == "@echo off\r\n"
+    assert code_page == "chcp 65001 >nul\r\n"
+    assert command.startswith(f'"{python}" ')
+    assert command.endswith(f'>> "{log_dir / "daemon.out.log"}" 2>> "{log_dir / "daemon.err.log"}"\r\n')
 
 
 def test_start_delegates_to_a_detached_restart():

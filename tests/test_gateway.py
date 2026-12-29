@@ -9,7 +9,7 @@ import pytest
 import claude_unlimited.gateway as gateway_module
 from claude_unlimited.config import Pool, Profile, save_pool
 from claude_unlimited.gateway import Gateway
-from claude_unlimited.observation import AuthInvalid, UsageSnapshot
+from claude_unlimited.observation import AuthInvalid, ModelWindow, ProviderUnavailable, UsageSnapshot
 from claude_unlimited.proxy import MESSAGES_MAX_REQUEST_BYTES
 from claude_unlimited.router import ProfileState
 from claude_unlimited.upstream import UpstreamResponse
@@ -96,6 +96,106 @@ def test_a_network_error_on_the_last_profile_cools_it_only_seconds(pool_env):
         seconds=gateway_module.LAST_PROFILE_NETWORK_COOLDOWN_SECONDS + 1)
 
 
+@pytest.fixture
+def slept(monkeypatch):
+    """Every pause the gateway takes, without taking it: the clock stands
+    still, so a cooldown that was waited for has not ended."""
+    pauses = []
+    monkeypatch.setattr(gateway_module.time, "sleep", pauses.append)
+    return pauses
+
+
+def _cooling_gateway(profile_id="a", seconds=5.0, transport=lambda req: fake_response(200)):
+    gw = Gateway(transport=transport)
+    gw.runtime_snapshot()
+    with gw._lock:
+        gw._observe(profile_id, ProviderUnavailable(retry_after_seconds=seconds), datetime.now(timezone.utc))
+    return gw
+
+
+def test_a_turn_waits_for_an_account_back_within_seconds_instead_of_a_503(pool_env, monkeypatch):
+    monkeypatch.setattr(gateway_module, "COOLDOWN_WAIT_SPREAD_SECONDS", 0.05)
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    gw = _cooling_gateway(seconds=0.3)
+    started = real_time.monotonic()
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert result.status == 200 and result.profile_id == "a"
+    assert real_time.monotonic() - started >= 0.25
+
+
+def test_a_cooldown_longer_than_the_wait_is_answered_at_once(pool_env, slept):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    gw = _cooling_gateway(seconds=gateway_module.COOLDOWN_WAIT_SECONDS + 5)
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert result.status == 503 and slept == []
+
+
+@pytest.mark.parametrize("method, path", [("POST", "/v1/messages/count_tokens"), ("GET", "/v1/models")])
+def test_only_a_turn_waits_for_a_cooldown(pool_env, slept, method, path):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    result = _cooling_gateway().handle(method, path, {}, b"{}")
+    assert result.status == 503 and slept == []
+
+
+def test_the_wait_is_taken_once_per_request(pool_env, slept):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    result = _cooling_gateway().handle("POST", "/v1/messages", {}, b"{}")
+    assert result.status == 503 and len(slept) == 1
+
+
+def test_turns_waiting_for_the_same_account_resume_apart(pool_env, monkeypatch):
+    resumed_at = []
+    monkeypatch.setattr(gateway_module.time, "sleep",
+                        lambda pause: resumed_at.append(datetime.now(timezone.utc) + timedelta(seconds=pause)))
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    gw = _cooling_gateway(seconds=15.0)
+    cooldown_ends = gw._runtime["a"].cooldown_until
+    for _ in range(20):
+        gw.handle("POST", "/v1/messages", {}, b"{}")
+    after = [(moment - cooldown_ends).total_seconds() for moment in resumed_at]
+    assert len(after) == 20 and min(after) > 0
+    assert max(after) - min(after) > 0.25 * gateway_module.COOLDOWN_WAIT_SPREAD_SECONDS
+
+
+def test_the_wait_does_not_use_up_a_rotation_attempt(pool_env, monkeypatch):
+    monkeypatch.setattr(gateway_module, "COOLDOWN_WAIT_SPREAD_SECONDS", 0.05)
+    ids = ["a", "b", "c", "d"]
+    monkeypatch.setattr(gateway_module, "secret_store", FakeSecretStore({i: f"tok-{i}" for i in ids}))
+    save_pool(Pool(profiles=[Profile(id=i, name=i.upper(), kind="oauth", priority=n, automatic=True, enabled=True)
+                             for n, i in enumerate(ids, 1)]))
+
+    def transport(req):
+        if "tok-d" not in str(req.headers.get("Authorization")):
+            raise ConnectionRefusedError("refused")
+        return fake_response(200)
+
+    result = _cooling_gateway("d", 0.3, transport).handle("POST", "/v1/messages", {}, b"{}")
+    assert result.status == 200 and result.profile_id == "d"   # a, b and c fail, then d is back
+
+
+def test_a_fable_spent_account_set_to_leave_is_not_waited_for(pool_env, slept):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True,
+                                     leave_on_fable_limit=True)]))
+    gw = _cooling_gateway()
+    gw._runtime["a"].model_usage = (ModelWindow(
+        name="Fable", percent=100.0, resets_at=datetime.now(timezone.utc) + timedelta(days=2), active=True),)
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert result.status == 503 and slept == []
+
+
+@pytest.mark.parametrize("distribute, for_subagents, waits", [
+    (False, False, 1), (True, False, 0), (True, True, 1)], ids=["current", "distributed", "forced-for-subagents"])
+def test_a_manual_only_account_is_waited_for_only_where_rotation_may_pick_it(pool_env, slept, distribute,
+                                                                              for_subagents, waits):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=False, enabled=True,
+                                     forced_for_subagents=for_subagents)]))
+    gw = _cooling_gateway()
+    gw._current_profile_id = "a"
+    gw.handle("POST", "/v1/messages", {"x-claude-code-session-id": "s1", "x-claude-code-agent-id": "agent-1"},
+              b"{}", distribute=distribute)
+    assert len(slept) == waits
+
+
 def test_a_network_error_with_another_profile_left_keeps_the_normal_cooldown(pool_env):
     from datetime import datetime, timedelta, timezone
     save_pool(Pool(profiles=[
@@ -117,12 +217,53 @@ def test_a_network_error_with_another_profile_left_keeps_the_normal_cooldown(poo
 
 
 def test_no_profile_after_an_upstream_529_is_reported_as_overloaded(pool_env):
-    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    # An API key account: a Claude subscription keeps its place (below).
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", automatic=True, enabled=True)]))
     gw = Gateway(transport=lambda req: fake_response(529))
     first = gw.handle("POST", "/v1/messages", {}, b"{}")
     assert first.status == 529                       # the raw upstream answer is relayed unchanged
     second = gw.handle("POST", "/v1/messages", {}, b"{}")
     assert second.status == 503 and second.error == "upstream_overloaded"
+
+
+OVERLOADED = b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+
+
+@pytest.mark.parametrize("status", [529, 503])
+def test_an_overload_in_a_claude_only_pool_is_relayed_and_the_account_kept(pool_env, status):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw = Gateway(transport=lambda req: fake_response(status, body=OVERLOADED))
+    first = gw.handle("POST", "/v1/messages", {}, b"{}")
+    second = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert (first.status, second.status) == (status, status)   # Anthropic's own answer, which the client retries
+    assert b"".join(second.body_chunks) == OVERLOADED
+    assert first.profile_id == second.profile_id == "a"         # not rotated to b
+    rt = gw.runtime_snapshot()["a"]
+    assert rt.state == ProfileState.ELIGIBLE and rt.cooldown_until is None
+
+
+def test_an_overload_is_one_activity_line_until_the_interval_passes(pool_env, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(gateway_module, "_pin_clock", lambda: clock[0])
+    recorded = []
+    monkeypatch.setattr("claude_unlimited.gateway.activity.record",
+                        lambda category, text, meta=None: recorded.append((category, text)))
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw = Gateway(transport=lambda req: fake_response(529, body=OVERLOADED))
+    for _ in range(10):
+        gw.handle("POST", "/v1/messages", {}, b"{}")
+    gw.handle("POST", "/v1/messages", {}, b"{}", forced_profile_id="b")   # another account, same overload
+    assert recorded == [("error", "A — Anthropic is overloaded (HTTP 529)")]
+
+    clock[0] += Gateway._OVERLOAD_NOTE_INTERVAL_SECONDS
+    gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert len(recorded) == 2
 
 
 def test_rotates_transparently_on_quota_exhausted_without_client_seeing_it(pool_env):
@@ -790,6 +931,23 @@ def test_a_leaked_in_flight_slot_self_heals_and_stops_pinning_used_now(pool_env,
     assert gw.is_idle(60)                      # ...and no longer wedges the idle check
 
 
+def test_waiting_for_an_answer_that_is_not_streamed_keeps_the_pool_busy(pool_env, monkeypatch):
+    # An idle pool lets a downloaded update restart the daemon.
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    fake_now = [1000.0]
+    monkeypatch.setattr(gateway_module.time, "monotonic", lambda: fake_now[0])
+    seen = []
+
+    def transport(req):
+        fake_now[0] += 599
+        seen.append((gw.in_flight_ids(), gw.is_idle(60)))
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    assert gw.handle("POST", "/v1/messages", {}, b'{"stream": false}').status == 200
+    assert seen == [({"a"}, False)]
+
+
 def test_force_active_clears_the_previous_profiles_used_now(pool_env):
     # A profile that just served shows "Used now" for its grace window. Taking
     # over with a DIFFERENT profile is an explicit "I'm on this one now", so the
@@ -1103,6 +1261,80 @@ def test_raising_token_threshold_instantly_recovers_an_exhausted_api_profile(poo
     save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True,
                                       token_threshold=1000)]))
     assert gw.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
+
+
+def _spend(profile_id, model="claude-sonnet-5"):
+    """Records one request that cost $2."""
+    import claude_unlimited.usage_history as usage_history
+    usage_history.record(profile_id, None, model, {"input_tokens": 1_000_000, "output_tokens": 0})
+
+
+def _capped_pool(cap, kind="api", **fields):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind=kind, priority=1, automatic=True, enabled=True,
+                monthly_budget_cap=cap, **fields),
+        Profile(id="b", name="B", kind=kind, priority=2, automatic=True, enabled=True),
+    ]))
+
+
+def test_api_profile_at_its_monthly_budget_cap_is_excluded_from_rotation(pool_env):
+    _capped_pool(4.0)
+    gw = Gateway(transport=lambda req: fake_response(200))
+    _spend("a")
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "a"  # $2 of $4
+
+    _spend("a")
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "b"
+    assert gw.runtime_snapshot()["a"].state == ProfileState.EXHAUSTED
+    # A restarted daemon works the cap out again from the stored requests.
+    assert Gateway(transport=lambda req: fake_response(200)).handle(
+        "POST", "/v1/messages", {}, b"{}").profile_id == "b"
+
+
+@pytest.mark.parametrize("cap", [5.0, None])
+def test_raising_or_removing_the_monthly_cap_instantly_recovers_the_profile(pool_env, cap):
+    _capped_pool(1.0)
+    _spend("a")
+    gw = Gateway(transport=lambda req: fake_response(200))
+    assert gw.runtime_snapshot()["a"].state == ProfileState.EXHAUSTED
+
+    _capped_pool(cap)
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+
+def test_a_new_month_brings_a_capped_profile_back(pool_env, monkeypatch):
+    import claude_unlimited.usage_history as usage_history
+    _capped_pool(1.0)
+    _spend("a")
+    gw = Gateway(transport=lambda req: fake_response(200))
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "b"
+
+    monkeypatch.setattr(usage_history, "_month_start_utc", lambda: "2999-01-01 00:00:00")
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+
+def test_a_reopened_usage_window_does_not_lift_the_monthly_cap(pool_env):
+    # An Anthropic-compatible gateway can pass usage windows on for an API key.
+    _capped_pool(1.0)
+    gw = Gateway(transport=lambda req: fake_response(200, {
+        "anthropic-ratelimit-unified-5h-utilization": "0.1",
+        "anthropic-ratelimit-unified-5h-reset": str(int(time.time()) - 60)}))
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "a"
+    assert gw.runtime_snapshot()["a"].resets_at is not None
+
+    _spend("a")
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "b"
+
+
+def test_monthly_cap_has_no_effect_on_oauth_profiles_or_unpriced_models(pool_env):
+    gw = Gateway(transport=lambda req: fake_response(200))
+    _capped_pool(1.0, kind="oauth")
+    _spend("a")
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+    _capped_pool(1.0)
+    _spend("b", model="a-model-with-no-known-price")
+    assert gw.runtime_snapshot()["b"].state == ProfileState.ELIGIBLE
 
 
 def test_usage_numbers_and_current_profile_survive_a_restart(pool_env):

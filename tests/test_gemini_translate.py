@@ -109,6 +109,28 @@ def test_request_sanitizes_tool_schemas_and_maps_tool_choice():
     }
 
 
+def test_request_gives_anthropics_client_tools_their_schema():
+    out = gemini_translate.anthropic_request_to_gemini({"tools": [
+        {"type": "bash_20250124", "name": "bash"},
+        {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"},
+    ]}, OpenAIModelTarget("model", "none"))
+    bash, editor = out["tools"][0]["functionDeclarations"]
+    assert bash["description"] and "command" in bash["parameters"]["properties"]
+    assert editor["description"] and "insert_text" in editor["parameters"]["properties"]
+
+
+def test_request_leaves_server_tools_out_and_does_not_force_them():
+    web_search = {"type": "web_search_20250305", "name": "web_search"}
+    body = {"tools": [web_search, {"name": "read_file"}], "tool_choice": {"type": "tool", "name": "web_search"}}
+    out = gemini_translate.anthropic_request_to_gemini(body, OpenAIModelTarget("model", "none"))
+    assert out["tools"] == [{"functionDeclarations": [{"name": "read_file"}]}]
+    assert out["toolConfig"] == {"functionCallingConfig": {"mode": "AUTO"}}
+
+    out = gemini_translate.anthropic_request_to_gemini({**body, "tools": [web_search]},
+                                                       OpenAIModelTarget("model", "none"))
+    assert "tools" not in out and "toolConfig" not in out
+
+
 def test_request_replays_thought_signature_and_maps_tool_result():
     body = {
         "messages": [
