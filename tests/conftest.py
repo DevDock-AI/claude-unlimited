@@ -1,3 +1,5 @@
+import socketserver
+
 import pytest
 
 import claude_unlimited.config as config
@@ -17,6 +19,13 @@ def no_name_lookup_by_a_stand_in_server(monkeypatch):
     """HTTPServer looks its own address up when it binds. On a machine whose
     name service does not answer, that is half a minute for the first one."""
     monkeypatch.setattr("socket.getfqdn", lambda name="": name)
+
+
+@pytest.fixture(autouse=True)
+def servers_that_stop_at_once(monkeypatch):
+    """A server looks every half second whether it was told to stop, and every
+    test that starts one waits for that when it ends."""
+    monkeypatch.setattr(socketserver.BaseServer.serve_forever, "__defaults__", (0.01,))
 
 
 @pytest.fixture(autouse=True)
