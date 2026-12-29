@@ -307,6 +307,14 @@ def find_price(model: Optional[str], catalogue=_USE_CURRENT_CATALOGUE,
     return None if best is None else _in_force(best, at or datetime.now(timezone.utc))
 
 
+def _one_hour_writes(usage: dict, cache_write_tokens: int) -> int:
+    """How many of the cache-write tokens went to the 1-hour cache, from the
+    split Anthropic reports in `usage.cache_creation`. 0 when there is none."""
+    split = usage.get("cache_creation")
+    one_hour = split.get("ephemeral_1h_input_tokens") if isinstance(split, dict) else None
+    return min(one_hour, cache_write_tokens) if isinstance(one_hour, int) and one_hour > 0 else 0
+
+
 def estimate_cost_usd(model: Optional[str], usage: Optional[dict],
                       at: Optional[datetime] = None) -> Optional[float]:
     """Returns None when the model isn't recognized, rather than silently
@@ -314,8 +322,8 @@ def estimate_cost_usd(model: Optional[str], usage: Optional[dict],
     dict: input_tokens, output_tokens, cache_creation_input_tokens,
     cache_read_input_tokens.
 
-    Cache-write tokens are costed at the 5-minute rate because the usage
-    payload doesn't report which TTL (5m vs 1h) was used."""
+    Cache-write tokens are costed at the 5-minute rate, except those that
+    `cache_creation` reports as written to the 1-hour cache."""
     if not usage:
         return None
     at = at or datetime.now(timezone.utc)
@@ -327,6 +335,7 @@ def estimate_cost_usd(model: Optional[str], usage: Optional[dict],
     output_tokens = usage.get("output_tokens") or 0
     cache_write_tokens = usage.get("cache_creation_input_tokens") or 0
     cache_read_tokens = usage.get("cache_read_input_tokens") or 0
+    one_hour_tokens = _one_hour_writes(usage, cache_write_tokens)
 
     multiplier = 1.0
     normalized = (model or "").lower()
@@ -342,7 +351,8 @@ def estimate_cost_usd(model: Optional[str], usage: Optional[dict],
     cost = multiplier * (
         input_tokens / 1_000_000 * price.input_per_mtok
         + output_tokens / 1_000_000 * price.output_per_mtok
-        + cache_write_tokens / 1_000_000 * price.cache_write_5m_per_mtok
+        + (cache_write_tokens - one_hour_tokens) / 1_000_000 * price.cache_write_5m_per_mtok
+        + one_hour_tokens / 1_000_000 * price.cache_write_1h_per_mtok
         + cache_read_tokens / 1_000_000 * price.cache_read_per_mtok
     )
     return round(cost, 6)

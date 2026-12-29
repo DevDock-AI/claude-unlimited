@@ -17,6 +17,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from .. import self_launch
+
 UNIT_NAME = "claude-unlimited.service"
 UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
 UNIT_PATH = UNIT_DIR / UNIT_NAME
@@ -63,10 +65,9 @@ def _systemd_version() -> int:
 
 
 def _unit_contents(port: int) -> str:
-    import sys
-
-    python = shlex.quote(sys.executable)   # $HOME may contain spaces → quote
-    exec_start = f"{python} -m claude_unlimited start --port {port}"
+    # A user service starts in the home folder, which must not be on the import
+    # path (self_launch). $HOME may contain spaces → quote
+    exec_start = shlex.join(self_launch.module_argv("start", "--port", str(port)))
 
     # Logs: append: needs systemd >= 240; otherwise omit and let it journal.
     log_lines = ""
@@ -143,6 +144,7 @@ def install(port: int) -> None:
 
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    previous_unit = UNIT_PATH.read_bytes() if UNIT_PATH.exists() else None
     UNIT_PATH.write_text(_unit_contents(port), encoding="utf-8")
 
     try:
@@ -165,9 +167,15 @@ def install(port: int) -> None:
                 f"systemctl --user restart failed: {(restart_result.stderr or restart_result.stdout).strip()}")
     except DaemonInstallerError:
         # Leave the machine as we found it: a half-registered unit that then
-        # makes status()/doctor() misreport is worse than no unit.
-        UNIT_PATH.unlink(missing_ok=True)
+        # makes status()/doctor() misreport is worse than no unit, but a
+        # service that was installed before gets its old unit back.
+        if previous_unit is None:
+            UNIT_PATH.unlink(missing_ok=True)
+        else:
+            UNIT_PATH.write_bytes(previous_unit)
         _run_systemctl("daemon-reload")
+        if previous_unit is not None:
+            _run_systemctl("restart", UNIT_NAME)
         raise
 
     _enable_linger()

@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
+
+from . import gpt_windows
 
 APP_DIR = Path.home() / ".claude-unlimited"
 CONFIG_FILE = APP_DIR / "config.json"
@@ -80,6 +84,17 @@ class Profile:
     # (a local model server) this is how "always this model, exactly" is said.
     force_model: Optional[str] = None
     monthly_budget_cap: Optional[float] = None  # api kind only, optional
+    # api kind only, optional: the context window of the model server behind
+    # base_url, in tokens. When set, the per-request capacity guard
+    # (docs/adr/0009) sizes every turn against it, so a conversation the
+    # server cannot hold goes to another account, or Claude Code is asked to
+    # compact, instead of the server answering with an error of its own.
+    context_window: Optional[int] = None
+    # api kind only, optional: the largest max_tokens a request to this
+    # Profile is sent with; a larger one is lowered to it. A server that
+    # reserves prompt + max_tokens per request needs it, and with
+    # context_window set it is the reply reserve kept out of the input budget.
+    max_output_tokens: Optional[int] = None
     token_threshold: Optional[int] = None  # api kind only, optional: lifetime cumulative tokens at which Rotation stops picking this Profile. The api-kind analogue of switch_threshold, since an API key has no session-percentage window to measure against.
     tag_color: Optional[str] = None  # cosmetic only
     account_uuid: Optional[str] = None  # oauth kind only: the account identity Anthropic expects in the request body
@@ -251,6 +266,15 @@ class Pool:
         return [p for p in self.profiles if p.enabled]
 
 
+# The last config.json that loaded, as (path, text), and the path while the
+# file there does not load. Every request loads the Pool, so one typo in a hand
+# edit used to fail them all, including the session that could have repaired
+# it. Both name the path because the test suite moves it.
+_last_good: Optional[tuple] = None
+_unreadable: Optional[Path] = None
+_unreadable_lock = threading.Lock()
+
+
 def ensure_app_dir() -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     try:
@@ -274,11 +298,91 @@ def normalize_forced_subagents(profiles: List[Profile]) -> List[Profile]:
             for p in profiles]
 
 
+def _positive_int(value) -> Optional[int]:
+    """A whole number above zero, else None (unset)."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def normalize_server_limits(profiles: List[Profile]) -> List[Profile]:
+    """The model server's limits, holding only what profiles.py would have
+    saved. A hand-edited file or an import bundle can carry others: on a kind
+    that has no such limit, of the wrong type, or a window that leaves no
+    usable input budget. Every later edit of that Profile would then be
+    refused, and such a window would refuse every turn, so each reads as
+    unset instead."""
+    normalized = []
+    for p in profiles:
+        window = cap = None
+        if p.kind == "api":
+            window, cap = _positive_int(p.context_window), _positive_int(p.max_output_tokens)
+            if window and gpt_windows.declared_window(None, window, cap).budget < gpt_windows.MIN_DECLARED_BUDGET:
+                window = None
+        normalized.append(replace(p, context_window=window, max_output_tokens=cap))
+    return normalized
+
+
 def load_pool() -> Pool:
+    """The Pool as config.json has it. When the file no longer loads, the last
+    one that did is served from memory; without one (a daemon started on a
+    broken file) the error is raised."""
+    global _last_good, _unreadable
     ensure_app_dir()
     if not CONFIG_FILE.exists():
         return Pool(profiles=[])
-    data = json.loads(CONFIG_FILE.read_text())
+    try:
+        text = CONFIG_FILE.read_text()
+        pool = _parse_pool(text)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if _last_good is None or _last_good[0] != CONFIG_FILE:
+            raise
+        pool = _parse_pool(_last_good[1])
+        with _unreadable_lock:
+            entering, _unreadable = _unreadable != CONFIG_FILE, CONFIG_FILE
+        if entering:
+            _announce(f"config.json cannot be read ({type(exc).__name__}: {exc}) — still running on the last good one",
+                      pool.settings)
+        return pool
+    with _unreadable_lock:
+        leaving, _unreadable = _unreadable == CONFIG_FILE, None
+        _last_good = (CONFIG_FILE, text)
+    if leaving:
+        _announce("config.json can be read again")
+    return pool
+
+
+def _announce(text: str, settings: Optional[Settings] = None) -> None:
+    """One Activity line, and a notification when the user has something to
+    fix. Best-effort: a log that cannot be written must not fail the load."""
+    from . import activity, notifications
+
+    try:
+        activity.record("config", text)
+        if settings is not None:
+            notifications.notify_if_enabled("needs_attention", "Claude Unlimited",
+                                              f"{text}. Fix it before the next restart.", settings)
+    except Exception:
+        pass
+
+
+def _replace_unreadable_config(tmp: Path) -> None:
+    """Puts `tmp` in place of a config.json that does not load, keeping a copy
+    of that one beside it. Every save writes the Pool load_pool() returned, and
+    a token refresh is a save: without the copy, a hand edit would be gone
+    before its author could correct the typo. If the copy cannot be made this
+    raises, and nothing is written."""
+    global _unreadable
+    kept = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.unreadable-{datetime.now(timezone.utc):%Y%m%dT%H%M%S.%fZ}")
+    shutil.copy2(CONFIG_FILE, kept)
+    tmp.replace(CONFIG_FILE)
+    with _unreadable_lock:
+        _unreadable = None
+    _announce(f"config.json could not be read, so it was kept as {kept.name} and the last good one written back")
+
+
+def _parse_pool(text: str) -> Pool:
+    data = json.loads(text)
     profiles = [
         Profile(
             id=p["id"],
@@ -293,6 +397,8 @@ def load_pool() -> Pool:
             default_model=p.get("default_model"),
             force_model=p.get("force_model"),
             monthly_budget_cap=p.get("monthly_budget_cap"),
+            context_window=p.get("context_window"),
+            max_output_tokens=p.get("max_output_tokens"),
             token_threshold=p.get("token_threshold"),
             tag_color=p.get("tag_color"),
             account_uuid=p.get("account_uuid"),
@@ -308,7 +414,7 @@ def load_pool() -> Pool:
         )
         for p in data.get("profiles", [])
     ]
-    profiles = normalize_forced_subagents(profiles)
+    profiles = normalize_server_limits(normalize_forced_subagents(profiles))
     settings_data = data.get("settings", {})
     settings = Settings(
         update_mode=settings_data.get("update_mode", "auto_download"),
@@ -382,6 +488,33 @@ def _refuse_to_write_the_users_real_config() -> None:
             "(a thread outliving its test, or a missing fixture)")
 
 
+def _with_unknown_keys(payload: dict) -> dict:
+    """`payload`, plus whatever the saved file holds under a key this version
+    does not know: a setting of a newer version, met after going back to an
+    older one. A save happens with no user involved (every token refresh is one), so
+    writing only the known keys would lose the setting within hours, and it
+    would be back at its default after the next update."""
+    try:
+        saved = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return payload
+    if not isinstance(saved, dict):
+        return payload
+
+    def merged(new: dict, old) -> dict:
+        return {**new, **{k: v for k, v in old.items() if k not in new}} if isinstance(old, dict) else new
+
+    rows = saved.get("profiles")
+    # By id: a deleted Profile takes its unknown keys with it.
+    by_id = {row["id"]: row for row in (rows if isinstance(rows, list) else [])
+             if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    return merged({
+        **payload,
+        "profiles": [merged(row, by_id.get(row["id"])) for row in payload["profiles"]],
+        "settings": merged(payload["settings"], saved.get("settings")),
+    }, saved)
+
+
 def save_pool(pool: Pool) -> None:
     # At most one Profile may be the forced subagent target: "every subagent
     # goes here" has no meaning if two Profiles claim it. Refused outright
@@ -394,18 +527,21 @@ def save_pool(pool: Pool) -> None:
             + ", ".join(p.name for p in forced))
     _refuse_to_write_the_users_real_config()
     ensure_app_dir()
-    payload = {
+    payload = _with_unknown_keys({
         "profiles": [asdict(p) for p in pool.profiles],
         "shared_claude_dir": pool.shared_claude_dir,
         "settings": asdict(pool.settings),
-    }
+    })
     tmp = CONFIG_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n")
     try:
         os.chmod(tmp, 0o600)
     except OSError:
         pass
-    tmp.replace(CONFIG_FILE)
+    if _unreadable == CONFIG_FILE and CONFIG_FILE.exists():
+        _replace_unreadable_config(tmp)
+    else:
+        tmp.replace(CONFIG_FILE)
 
 
 _SETTINGS_FIELDS = {

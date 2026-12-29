@@ -21,6 +21,9 @@ Three properties this module owes the rest of the daemon:
   a newer build migrates, an older build sees a version it doesn't know and
   degrades rather than corrupting.
 
+One kind of write is not given up on the first failure: a usage row waits in
+memory until the store takes it. See `write_or_keep()`.
+
 Threading: **one connection for the whole process**, shared across threads and
 serialized by a lock. This module used to give each thread its own handle,
 which looks right until you remember that the daemon serves a *thread per HTTP
@@ -52,8 +55,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections import deque
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
+from time import monotonic
 from typing import Any, Optional, Sequence
 
 from . import config
@@ -75,8 +81,11 @@ _use_lock = threading.RLock()
 # APP_DIR must not disable a perfectly good store in another (the test suite
 # swaps APP_DIR constantly, and a global flag made one bad file disable the
 # rest of the run).
-_degraded: dict = {}
+_degraded: dict = {}      # path -> (reason, monotonic time)
 _degraded_lock = threading.Lock()
+# A degraded file is opened again after this long, not only by a restart: what
+# failed may have been a disk that was full for a minute.
+DEGRADED_RETRY_SECONDS = 60
 
 # Bumped whenever rows of usage_event may have been changed or removed (as
 # opposed to appended), so anything that keeps a running total of the table
@@ -103,12 +112,13 @@ def available() -> bool:
 def degraded_reason() -> Optional[str]:
     """Why this database is unusable, for the Dashboard to show, or None."""
     with _degraded_lock:
-        return _degraded.get(path())
+        held = _degraded.get(path())
+    return held[0] if held else None
 
 
 def _degrade(target, exc: BaseException) -> None:
     with _degraded_lock:
-        _degraded[target] = f"{type(exc).__name__}: {exc}"[:200]
+        _degraded[target] = (f"{type(exc).__name__}: {exc}"[:200], monotonic())
 
 
 def _clear_degraded() -> None:
@@ -238,8 +248,11 @@ def connect() -> Optional[sqlite3.Connection]:
             # handle rather than leaving it open on the previous file.
             _close_entry(cached[1])
             _entry = None
-        if not available():
+        with _degraded_lock:
+            held = _degraded.get(target)
+        if held is not None and monotonic() - held[1] < DEGRADED_RETRY_SECONDS:
             return None
+        conn = None
         try:
             config.ensure_app_dir()
             # check_same_thread=False: one connection, many threads, every
@@ -250,8 +263,11 @@ def connect() -> Optional[sqlite3.Connection]:
             conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
             _migrate(conn)
         except (sqlite3.Error, OSError) as exc:
+            if conn is not None:
+                conn.close()
             _degrade(target, exc)
             return None
+        _clear_degraded()
         _entry = (target, conn)
         return conn
 
@@ -290,6 +306,85 @@ def execute(sql: str, params: Sequence[Any] = ()) -> Optional[int]:
         if "usage_event" in sql and not sql.lstrip().upper().startswith("INSERT"):
             _usage_epoch += 1
         return rowid
+
+
+# Rows the store did not take (a full disk, a lock, a read-only or unopened
+# file), per database file and oldest first. Bounded, so a store that stays
+# broken cannot grow the daemon without end.
+WAITING_ROWS = 20_000
+_WAITING_BATCH = 500    # one transaction's worth, so a refused try stays cheap
+_waiting: dict = {}     # path -> deque of (sql, params); changed under _use_lock
+_dropped: dict = {}     # path -> rows given up since the daemon started
+_writing_waiting = False
+
+
+def write_or_keep(sql: str, params: Sequence[Any]) -> None:
+    """One INSERT worth keeping: written now, after any row that already
+    waits, or else kept in memory for a later write. Never raises."""
+    with _use_lock:
+        write_waiting()
+        rows = _waiting.setdefault(path(), deque())
+        if not rows and _insert([(sql, params)]):
+            return
+        if len(rows) < WAITING_ROWS:
+            rows.append((sql, params))
+        else:
+            _dropped[path()] = _dropped.get(path(), 0) + 1
+
+
+def write_waiting() -> None:
+    """Writes the rows that wait, until none is left or the store refuses."""
+    global _writing_waiting
+    with _use_lock:
+        rows = _waiting.get(path())
+        # _use_lock is re-entrant: a generator finalized in the middle of this
+        # may record a row on this same thread. That row just joins the queue.
+        if not rows or _writing_waiting:
+            return
+        _writing_waiting = True
+        try:
+            while rows:
+                batch = list(islice(rows, _WAITING_BATCH))
+                if not _insert(batch):
+                    return
+                for _ in batch:
+                    rows.popleft()
+        finally:
+            _writing_waiting = False
+
+
+def _insert(rows: Sequence[tuple]) -> bool:
+    """Writes `rows` in one transaction. False when the store refused, and
+    then none of them is in it. Caller holds `_use_lock`."""
+    conn = connect()
+    if conn is None:
+        return False
+    unwritable = 0
+    try:
+        with conn:
+            for sql, params in rows:
+                try:
+                    conn.execute(sql, params)
+                except (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.InterfaceError,
+                        sqlite3.ProgrammingError, OverflowError, ValueError):
+                    # The row's own fault (a value SQLite cannot hold): it
+                    # would fail forever and block those behind it.
+                    unwritable += 1
+    except (sqlite3.Error, OSError) as exc:
+        if "readonly" in str(exc):
+            # Handles opened while the file was read-only stay read-only after
+            # it is writable again, so the next try opens new ones.
+            close_this_thread()
+        return False
+    if unwritable:
+        _dropped[path()] = _dropped.get(path(), 0) + unwritable
+    return True
+
+
+def unsaved_rows() -> dict:
+    """How many rows wait in memory, and how many were given up since the
+    daemon started. Takes no lock: a report must not wait for the writer."""
+    return {"waiting": len(_waiting.get(path(), ())), "dropped": _dropped.get(path(), 0)}
 
 
 def usage_epoch() -> int:
@@ -407,7 +502,7 @@ def query(sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
 
 def close_this_thread() -> None:
     """Closes the process's connection. Tests call it when they move
-    `APP_DIR`; the daemon never needs it.
+    `APP_DIR`; the daemon does on its way out and to replace read-only handles.
 
     Named for the per-thread handles this module used to keep — kept as the
     name every caller already uses, and still exactly "drop the handle".
