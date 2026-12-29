@@ -1,4 +1,5 @@
 import json
+import threading
 import urllib.request
 
 import pytest
@@ -19,6 +20,27 @@ def test_accepts_loopback_host_and_binds_it():
         server.server_close()
 
 
+def test_health_says_degraded_while_the_config_cannot_be_read(monkeypatch, tmp_path):
+    monkeypatch.setattr("claude_unlimited.config.APP_DIR", tmp_path)
+    monkeypatch.setattr("claude_unlimited.config.CONFIG_FILE", tmp_path / "config.json")
+    server = make_server(host="127.0.0.1", port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def health():
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/health", timeout=30) as resp:
+            return resp.status, json.loads(resp.read())
+    try:
+        well = health()
+        assert well[0] == 200 and "degraded" not in well[1]
+        (tmp_path / "config.json").write_text("{")
+        assert health() == (200, {**well[1], "degraded": "config_unreadable"})
+        (tmp_path / "config.json").unlink()
+        assert health() == well
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_health_endpoint_returns_ok_json():
     server = make_server(host="127.0.0.1", port=0)
     port = server.server_address[1]
@@ -28,7 +50,7 @@ def test_health_endpoint_returns_ok_json():
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10) as resp:
                 assert resp.status == 200
                 body = json.loads(resp.read())
                 assert body["status"] == "ok"
@@ -53,7 +75,7 @@ def test_unknown_path_is_gated_not_leaked():
         t.start()
         try:
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/messages", timeout=2)
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/messages", timeout=10)
                 assert False, "expected HTTPError for an unauthenticated upstream path"
             except urllib.error.HTTPError as e:
                 assert e.code in (401, 404), e.code

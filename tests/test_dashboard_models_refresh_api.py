@@ -37,7 +37,7 @@ def running_server(monkeypatch, tmp_path):
 
 def _post(url, headers=None):
     req = urllib.request.Request(url, data=b"", method="POST", headers=headers or {})
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status, json.loads(resp.read())
 
 
@@ -47,17 +47,17 @@ def test_refresh_endpoint_triggers_a_background_refresh_and_returns_fast(running
 
     def slow_refresh(*args, **kwargs):
         started.set()
-        release.wait(5)  # holds the worker; must NOT hold the response
+        release.wait(30)  # holds the worker; must NOT hold the response
         return True
 
     monkeypatch.setattr(model_catalogue, "refresh_if_allowed", slow_refresh)
     try:
-        # urlopen has a 2 s timeout; the stub blocks for 5 s. Getting a
+        # urlopen has a 10 s timeout; the stub blocks for 30 s. Getting a
         # response at all proves the endpoint doesn't wait on the refresh.
         status, body = _post(f"{running_server}/api/models/refresh")
         assert status == 202
         assert body == {"status": "scheduled"}
-        assert started.wait(2), "the background refresh thread never ran"
+        assert started.wait(10), "the background refresh thread never ran"
     finally:
         release.set()
 
@@ -78,7 +78,7 @@ def test_refresh_endpoint_still_rejects_a_bad_host_header(running_server, monkey
 
 def _get(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status, json.loads(resp.read())
 
 

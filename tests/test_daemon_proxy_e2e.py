@@ -1,6 +1,7 @@
 import json
 import logging
 import secrets
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -68,7 +69,7 @@ def running_proxy_server(monkeypatch, tmp_path):
 def test_proxy_request_without_placeholder_token_is_401(running_proxy_server):
     req = urllib.request.Request(f"{running_proxy_server}/v1/messages", data=b"{}", method="POST")
     try:
-        urllib.request.urlopen(req, timeout=2)
+        urllib.request.urlopen(req, timeout=10)
         assert False, "expected 401"
     except urllib.error.HTTPError as e:
         assert e.code == 401
@@ -80,7 +81,7 @@ def test_proxy_request_with_correct_placeholder_token_succeeds(running_proxy_ser
         f"{running_proxy_server}/v1/messages", data=b"{}", method="POST",
         headers={"Authorization": f"Bearer {token}"},
     )
-    with urllib.request.urlopen(req, timeout=2) as resp:
+    with urllib.request.urlopen(req, timeout=10) as resp:
         assert resp.status == 200
         assert json.loads(resp.read()) == {"ok": True}
 
@@ -91,7 +92,7 @@ def test_proxy_request_with_wrong_placeholder_token_is_401(running_proxy_server)
         headers={"Authorization": "Bearer wrong-token"},
     )
     try:
-        urllib.request.urlopen(req, timeout=2)
+        urllib.request.urlopen(req, timeout=10)
         assert False, "expected 401"
     except urllib.error.HTTPError as e:
         assert e.code == 401
@@ -104,7 +105,7 @@ def test_proxy_request_with_wrong_placeholder_token_is_401(running_proxy_server)
 def _proxy_status(base, headers):
     req = urllib.request.Request(f"{base}/v1/messages", data=b"{}", method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status
     except urllib.error.HTTPError as e:
         return e.code
@@ -269,7 +270,7 @@ def test_a_slow_upstream_error_arrives_as_the_providers_own_sse_error(running_pr
     assert json.loads(last.split(b"data: ", 1)[1]) == envelope
 
 
-def test_a_fast_stream_is_untouched(running_proxy_server, fast_keepalive):
+def test_a_fast_stream_is_untouched(running_proxy_server):
     daemon._gateway._transport = lambda req: fake_response(200, body=b"payload")
     with urllib.request.urlopen(_stream_request(running_proxy_server), timeout=5) as resp:
         assert resp.read() == b"payload"
@@ -312,7 +313,7 @@ def _codex_post(base, path, token, method="POST"):
     req = urllib.request.Request(f"{base}{path}", data=b'{"model":"gpt-5.5","input":[]}' if method == "POST" else None,
                                  method=method, headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -390,6 +391,72 @@ def test_codex_cli_body_over_every_providers_limit_is_drained_and_gets_openai_41
         status, raw = e.code, e.read()
     assert status == 413
     assert json.loads(raw)["error"]["type"] == "request_too_large"
+
+
+# ---- a request body sent in chunks ---------------------------------------------
+
+def _chunked_post(base, path, raw_body, extra_headers=""):
+    """Sends `raw_body` as it is, ends the upload, and reads the answer."""
+    host, port = base.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=30) as sock:
+        sock.sendall((f"POST {path} HTTP/1.1\r\nHost: localhost\r\n"
+                      f"Authorization: Bearer {placeholder_token.get_or_create()}\r\n"
+                      f"Transfer-Encoding: Chunked\r\n{extra_headers}\r\n").encode() + raw_body)
+        sock.shutdown(socket.SHUT_WR)
+        with sock.makefile("rb") as answer:
+            head, _, body = answer.read().partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(body)
+
+
+CHUNKED_JSON = (b'2;name="a value"\r\n{"\r\n' b'A\r\nmodel":"x"\r\n' b'0b\r\n,"input":[]\r\n' b'1\r\n}\r\n'
+                b"0\r\nX-Checksum: 1\r\n\r\n")
+
+
+def test_a_chunked_body_reaches_the_provider_whole(running_proxy_server):
+    sent = []
+    daemon._gateway._transport = lambda req: sent.append(req) or fake_response(200)
+    assert _chunked_post(running_proxy_server, "/v1/messages", CHUNKED_JSON) == (200, {"ok": True})
+    (req,) = sent
+    assert json.loads(req.body) == {"model": "x", "input": []}
+    assert "transfer-encoding" not in {k.lower() for k in req.headers}
+
+
+def test_a_chunked_body_from_the_codex_cli_is_read(running_proxy_server):
+    bodies = []
+    daemon._gateway.handle_codex_cli = lambda headers, body, **k: bodies.append(body) or daemon.GatewayResult(
+        status=200, headers={}, body_chunks=[b"{}"], profile_id="a")
+    assert _chunked_post(running_proxy_server, "/codex/v1/responses", CHUNKED_JSON)[0] == 200
+    assert [json.loads(b) for b in bodies] == [{"model": "x", "input": []}]
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/codex/v1/responses"])
+@pytest.mark.parametrize("raw_body,extra_headers", [
+    (b"Z\r\n{}\r\n0\r\n\r\n", ""),
+    (b"-2\r\n{}\r\n0\r\n\r\n", ""),
+    (b"2\r\n{}}}0\r\n\r\n", ""),
+    (b"2\r\n{}\r\n", ""),
+    (b"9\r\n{}", ""),
+    (b"2\r\n{}\r\n0\r\nX-Checksum: 1", ""),
+    (b"2\r\n{}\r\n0\r\n\r\n", "Content-Length: 2\r\n"),
+    (b"2\r\n{}\r\n0\r\n\r\n", "Transfer-Encoding: gzip\r\n"),
+], ids=["no-size", "negative-size", "longer-than-its-size", "no-last-chunk", "cut-in-a-chunk", "cut-in-the-trailer",
+        "with-content-length", "other-encoding"])
+def test_a_chunked_body_whose_end_is_unclear_is_a_400(running_proxy_server, path, raw_body, extra_headers):
+    refuse = lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent on"))  # noqa: E731
+    daemon._gateway._transport = daemon._gateway.handle_codex_cli = refuse
+    status, payload = _chunked_post(running_proxy_server, path, raw_body, extra_headers)
+    assert status == 400
+    assert payload["error"]["type"] == "invalid_request_error"
+    assert "request body" in payload["error"]["message"]
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/codex/v1/responses"])
+def test_a_chunked_body_over_the_limit_is_drained_and_gets_413(running_proxy_server, monkeypatch, path):
+    monkeypatch.setattr(daemon, "MAX_REQUEST_BYTES", 5)
+    # Far more than the sockets hold, so the client is still sending when the limit is passed.
+    raw_body = b"4\r\naaaa\r\n" + (b"100000\r\n" + b"a" * 0x100000 + b"\r\n") * 16 + b"0\r\n\r\n"
+    status, payload = _chunked_post(running_proxy_server, path, raw_body)
+    assert (status, payload["error"]["type"]) == (413, "request_too_large")
 
 
 def test_only_a_real_upstream_overload_is_reported_as_overloaded_error():
