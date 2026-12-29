@@ -74,6 +74,10 @@ kind is not verified on the others — this is the project's most repeated defec
   See [ADR 0010](adr/0010-serving-the-codex-cli.md).
 - `refresh_backoff.py` — escalating backoff for OAuth token refreshes that keep failing,
   for every account kind, so a dead or throttled grant is not retried in a loop.
+- `unsaved_credentials.py` — a refreshed login the keystore refused, held in memory until it
+  takes it, since the one it replaces is spent. A daemon that stops waits (10 s at most, after its
+  open answers) for a refresh under way and retries failed saves; updates and dashboard restarts
+  hold off while a login is unsaved.
 - `openai_translate.py` — pure Anthropic ⇄ OpenAI shape mapping, both directions.
 - `wire_formats.py` — which endpoint shape a Profile speaks, and how to translate to it.
 - `usage_tracking.py` — tees the response to count tokens without altering a byte of it.
