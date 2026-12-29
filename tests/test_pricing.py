@@ -66,6 +66,24 @@ def test_estimate_cost_includes_cache_write_tokens():
     assert cost == pytest.approx(2.50, abs=1e-6)
 
 
+@pytest.mark.parametrize("split, expected", [
+    ({"ephemeral_5m_input_tokens": 1_000_000, "ephemeral_1h_input_tokens": 0}, 2.50),
+    ({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000}, 4.00),
+    ({"ephemeral_5m_input_tokens": 750_000, "ephemeral_1h_input_tokens": 250_000}, 2.875),
+    ({"ephemeral_1h_input_tokens": 9_000_000}, 4.00),   # never more than the total written
+    ({"ephemeral_1h_input_tokens": -5}, 2.50),
+    ({"ephemeral_1h_input_tokens": "x"}, 2.50),
+    ({}, 2.50),
+    (None, 2.50),
+])
+def test_cache_writes_to_the_1_hour_cache_cost_the_1_hour_rate(split, expected):
+    cost = pricing.estimate_cost_usd("claude-sonnet-5", {
+        "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000,
+        "cache_creation": split,
+    })
+    assert cost == pytest.approx(expected, abs=1e-6)
+
+
 def test_estimate_cost_unknown_model_returns_none():
     assert pricing.estimate_cost_usd("totally-unknown-model", {"input_tokens": 100, "output_tokens": 100}) is None
 
@@ -132,6 +150,51 @@ def test_no_catalogue_falls_back_to_the_literal_table():
 def test_unknown_model_returns_none_with_and_without_a_catalogue(vendored_catalogue):
     assert pricing.find_price("some-future-model-nobody-has-seen", catalogue=vendored_catalogue) is None
     assert pricing.find_price("some-future-model-nobody-has-seen", catalogue=None) is None
+
+
+# ---- a catalogue row that cannot be right ----
+
+
+def _with_row(vendored_catalogue, model, **rates):
+    """The shipped snapshot with one Claude row changed or added."""
+    row = mc.ModelInfo(model, model, True, **{"input_cost": 3e-6, "output_cost": 15e-6, "rank": 0, **rates})
+    others = tuple(m for m in vendored_catalogue.anthropic if m.id != model)
+    return mc.Catalogue(anthropic=(row, *others), openai=vendored_catalogue.openai)
+
+
+@pytest.mark.parametrize("rates", [
+    {"input_cost": 0},
+    {"output_cost": -15e-6},
+    {"input_cost": 3.0},                  # USD per million where USD per token belongs
+    {"output_cost": 15e-9},               # a thousand times too low
+    {"cache_read_cost": 3e-6},            # a cache hit at ten times its price
+    {"cache_write_cost": float("nan")},
+    {"output_cost": float("inf")},
+    {"input_cost": 10 ** 400},            # json reads it; no float holds it
+])
+def test_a_broken_catalogue_rate_leaves_the_shipped_price_in_place(vendored_catalogue, rates):
+    cat = _with_row(vendored_catalogue, "claude-sonnet-4-6", **rates)
+    shipped = pricing.find_price("claude-sonnet-4-6", catalogue=None)
+    assert pricing.find_price("claude-sonnet-4-6", catalogue=cat) == shipped
+    assert pricing.find_price("gpt-5.6-sol", catalogue=cat) == \
+        pricing.find_price("gpt-5.6-sol", catalogue=vendored_catalogue)
+
+
+def test_a_real_price_change_in_the_catalogue_is_followed(vendored_catalogue):
+    cat = _with_row(vendored_catalogue, "claude-sonnet-4-6", input_cost=1e-6, output_cost=5e-6)
+    assert pricing.find_price("claude-sonnet-4-6", catalogue=cat).input_per_mtok == pytest.approx(1)
+
+
+@pytest.mark.parametrize("rates, priced", [
+    ({}, True),
+    ({"cache_read_cost": 0}, True),       # a provider may give cache hits away
+    ({"input_cost": 0, "output_cost": 0}, False),
+    ({"output_cost": 15.0}, False),
+    ({"cache_read_cost": -1e-7}, False),
+])
+def test_a_model_without_a_shipped_price_only_has_plain_limits(vendored_catalogue, rates, priced):
+    cat = _with_row(vendored_catalogue, "claude-example-1", **rates)
+    assert (pricing.find_price("claude-example-1", catalogue=cat) is not None) == priced
 
 
 # ---- OpenAI / Codex pricing ----

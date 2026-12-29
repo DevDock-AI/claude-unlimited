@@ -362,7 +362,10 @@ if ([math]::Abs(((Get-Date).ToUniversalTime() - `$net).TotalMinutes) -gt 2) {
     }
 
     # --- 3. Put the `claude-unlimited` command on PATH -----------------------
-    $scripts = (Invoke-Py -c "import sysconfig,sys;print(sysconfig.get_path('scripts') if sys.prefix!=sys.base_prefix else sysconfig.get_path('scripts','nt_user'))").Trim()
+    # As JSON: Python and PowerShell use different code pages for a pipe, which
+    # breaks a path with a letter outside ASCII. JSON escapes those letters.
+    $scripts = (Invoke-Py -c "import json,sysconfig,sys;print(json.dumps(dict(path=sysconfig.get_path('scripts') if sys.prefix!=sys.base_prefix else sysconfig.get_path('scripts','nt_user'))))" |
+                ConvertFrom-Json).path
     $exe = Join-Path $scripts 'claude-unlimited.exe'
     # Kept even when the .exe is missing: it is what we tell people to type if
     # PATH does not take effect, and the module form always works.
@@ -476,17 +479,22 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
         # Two directories: where the package itself lives (asked of the package,
         # so an editable install pointing at a source tree is handled too), and
         # the per-user site-packages its DEPENDENCIES live in.
-        $site = (Invoke-Py -c "import os,sysconfig,claude_unlimited;pkg=os.path.dirname(os.path.dirname(os.path.abspath(claude_unlimited.__file__)));deps=sysconfig.get_path('purelib','nt_user');print(pkg if pkg==deps else pkg+';'+deps)").Trim()
-        $text = "@echo off`r`nrem Claude Unlimited launcher (installer-generated).`r`n" +
+        $site = (Invoke-Py -c "import json,os,sysconfig,claude_unlimited;pkg=os.path.dirname(os.path.dirname(os.path.abspath(claude_unlimited.__file__)));deps=sysconfig.get_path('purelib','nt_user');print(json.dumps(dict(path=pkg if pkg==deps else pkg+';'+deps)))" |
+                 ConvertFrom-Json).path
+        $body = "rem Claude Unlimited launcher (installer-generated).`r`n" +
                 ("if not defined PYTHONPATH (set `"PYTHONPATH=$site`") else (set `"PYTHONPATH=$site;%PYTHONPATH%`")`r`n") +
                 ("if exist `"$exePath`" (`r`n") +
                 ("  `"$exePath`" %*`r`n") +
                 (") else (`r`n") +
                 ('  "{0}" {1}-m claude_unlimited %*' -f $py.Exe, $args) + "`r`n" +
                 (")`r`n")
+        # cmd.exe reads the file in the console's code page, so a path with a
+        # letter outside ASCII needs the switch to UTF-8 first.
+        $codePage = if ($body -cmatch '[^\x00-\x7F]') { "chcp 65001 >nul`r`n" } else { '' }
+        $text = "@echo off`r`n" + $codePage + $body
         $file = Join-Path $dir "$Name.cmd"
         try {
-            [IO.File]::WriteAllText($file, $text, [Text.Encoding]::ASCII)
+            [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $false))
             return $file
         } catch {
             return $null
@@ -513,7 +521,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
 
     # --- 4. Sanity-check the install -----------------------------------------
     Say ""
-    Invoke-CU doctor
+    Invoke-CU doctor --port $Port
 
     # --- 5. Register the background service ----------------------------------
     Say ""
