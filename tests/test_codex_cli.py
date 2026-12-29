@@ -147,6 +147,16 @@ def test_usage_is_recorded_from_response_completed(env, monkeypatch):
     assert (last.input_tokens, last.cache_read_input_tokens, last.output_tokens) == (60, 40, 7)
 
 
+def test_usage_is_recorded_from_an_answer_cut_at_its_limit(env, monkeypatch):
+    from claude_unlimited import usage_history
+    _pool()
+    cut = COMPLETED.replace(b"response.completed", b"response.incomplete")
+    _upstream(monkeypatch, [(200, OK_HEADERS, cut)])
+    assert _drain(Gateway().handle_codex_cli(*_request())) == cut
+    last = usage_history.list_events()[-1]
+    assert (last.input_tokens, last.cache_read_input_tokens, last.output_tokens) == (60, 40, 7)
+
+
 def test_an_exhausted_account_is_absorbed_and_the_request_moves(env, monkeypatch):
     """codex never retries a 429 — the daemon has to, on the next account."""
     _pool()
