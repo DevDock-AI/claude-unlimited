@@ -665,6 +665,10 @@ def _discard_result(result) -> None:
             pass
 
 
+# The longest line read between the chunks of a chunked request body.
+_MAX_CHUNK_LINE_BYTES = 8192
+
+
 class _DashboardHandler(BaseHTTPRequestHandler):
     server_version = "ClaudeUnlimited/0.1"
 
@@ -715,13 +719,51 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return True
 
     def _read_json_body(self, max_bytes: int = 1_000_000):
-        length = int(self.headers.get("Content-Length", 0))
+        raw, length = self._read_body(max_bytes)
         if length <= 0:
             return {}
         if length > max_bytes:
             raise ValueError("request body too large")
-        raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
+
+    def _read_body(self, max_bytes: int) -> tuple[bytes, int]:
+        """The request body and its size, sent with a Content-Length or in
+        chunks. A body bigger than `max_bytes` is not kept, but it is still
+        read off the socket: a client told no while it is mid-upload sees a
+        reset connection, not the answer. Raises ValueError when the body's
+        end cannot be known."""
+        if "Transfer-Encoding" not in self.headers:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > max_bytes:
+                self._discard_body(length)
+                return b"", length
+            return (self.rfile.read(length) if length > 0 else b""), length
+
+        encoding = ",".join(self.headers.get_all("Transfer-Encoding")).strip().lower()
+        if encoding != "chunked" or "Content-Length" in self.headers:
+            raise ValueError("Send the request body either with Content-Length or with Transfer-Encoding: chunked.")
+        malformed = ValueError("The chunked request body is malformed or incomplete.")
+        body, length = bytearray(), 0
+        while True:
+            size = re.fullmatch(rb"([0-9A-Fa-f]+)[ \t]*(;.*)?\r\n", self.rfile.readline(_MAX_CHUNK_LINE_BYTES))
+            if size is None:
+                raise malformed
+            chunk = int(size[1], 16)
+            if chunk == 0:
+                break
+            length += chunk
+            if length > max_bytes:
+                body.clear()
+                self._discard_body(chunk)
+            else:
+                body += self.rfile.read(chunk)
+            if self.rfile.read(2) != b"\r\n":
+                raise malformed
+        # Trailer fields, which nothing here uses, up to the blank line.
+        while (line := self.rfile.readline(_MAX_CHUNK_LINE_BYTES)) != b"\r\n":
+            if not line.endswith(b"\n"):
+                raise malformed
+        return bytes(body), length
 
     def _discard_body(self, length: int) -> None:
         """Read and drop `length` bytes of the request body without keeping
@@ -1710,27 +1752,27 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
         (grant,) = auth_result
 
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if _is_account_route(path):
-            self._discard_body(length)
+        refused = _is_account_route(path)
+        try:
+            body, length = self._read_body(0 if refused else MAX_REQUEST_BYTES)   # 0: read and dropped
+        except ValueError as exc:
+            self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                                             "message": f"[claude-unlimited] {exc}"}})
+            return
+        if refused:
             activity.record("error", "Request refused: an account route is not relayed", meta=repr(path[:200]))
             self._send_json(403, {"type": "error", "error": {"type": "permission_error", "message": (
                 "[claude-unlimited] This route manages the account itself and is not relayed; the local token is "
                 "for model calls.")}})
             return
         if length > MAX_REQUEST_BYTES:
-            # Bigger than anything any provider takes, so don't hold it in
-            # memory. The body is still read off the socket (and dropped): a
-            # client told no while it is mid-upload sees a reset connection,
-            # not the 413 it needs to recover from.
-            self._discard_body(length)
+            # Bigger than anything any provider takes.
             activity.record("error", "Request too large — rejected", meta=f"{length:,} bytes")
             status, payload = _proxy_error_payload(GatewayResult(
                 status=REQUEST_TOO_LARGE_STATUS, headers={}, body_chunks=None, profile_id=None,
                 error="request_too_large"))
             self._send_json(status, payload)
             return
-        body = self.rfile.read(length) if length > 0 else b""
         inbound_headers = {k: v for k, v in self.headers.items()}
 
         def serve():
@@ -1760,17 +1802,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     f"Invalid local credential — start {tool} with `claude-unlimited {tool}`.",
                     error_type="invalid_api_key"))
                 return None
-        length = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            body, length = self._read_body(MAX_REQUEST_BYTES)
+        except ValueError as exc:
+            self._send_raw_json(400, codex_cli.error_body(str(exc)))
+            return None
         if length > MAX_REQUEST_BYTES:
-            # Same guard as the proxy path: never buffer it, drain it so the
-            # CLI sees the answer, and answer 413 (both retry any 5xx).
-            self._discard_body(length)
+            # Same guard as the proxy path, answered 413 (both retry any 5xx).
             activity.record("error", f"{tool} CLI: request too large — rejected", meta=f"{length:,} bytes")
             self._send_raw_json(REQUEST_TOO_LARGE_STATUS, codex_cli.error_body(
                 f"The request body is {length:,} bytes; the limit is {MAX_REQUEST_BYTES:,}.",
                 error_type="request_too_large"))
             return None
-        return grant, (self.rfile.read(length) if length > 0 else b"")
+        return grant, body
 
     def _handle_codex_cli_request(self, method: str, path: str) -> None:
         """The official `codex` CLI, served from the pool (codex_cli.py).
