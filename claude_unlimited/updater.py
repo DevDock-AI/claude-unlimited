@@ -338,10 +338,13 @@ def install_staged(staged: Path, *, runner: Callable = subprocess.run,
     if installed.returncode != 0:
         _roll_back(f"Install failed, rolled back: {(installed.stderr or '').strip()[:200]}")
 
-    check = _run([str(python), "-c", "import claude_unlimited"], runner)
+    # Not the bare package: that is one line with the version. The CLI loads
+    # the daemon and everything it needs.
+    check = _run([str(python), "-c", "import claude_unlimited.cli"], runner)
     if check.returncode != 0:
-        _roll_back(f"The new version could not be imported, rolled back: "
-                    f"{(check.stderr or '').strip()[:200]}")
+        # The last line of a traceback says what is wrong, the first ones where.
+        error = (check.stderr or "").strip().rpartition("\n")[2]
+        _roll_back(f"The new version could not be imported, rolled back: {error[:200]}")
 
     # pip regenerated the venv's console scripts above; make sure every CLI
     # name is reachable from the user's bin dir. Best-effort — a launcher we
