@@ -190,6 +190,14 @@ def _routing_env(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-cu-local")
 
 
+def _settings_of(value):
+    """A --settings value: inline JSON, or the path of the private file that
+    holds routing env (the token stays off argv)."""
+    import json as _json
+    from pathlib import Path as _Path
+    return _json.loads(value if value.lstrip().startswith("{") else _Path(value).read_text(encoding="utf-8"))
+
+
 def test_a_project_pinning_the_base_url_is_overridden(monkeypatch, tmp_path):
     """Claude Code applies a settings file's env on top of the process
     environment, so a project that pins ANTHROPIC_BASE_URL sends every request
@@ -207,7 +215,7 @@ def test_a_project_pinning_the_base_url_is_overridden(monkeypatch, tmp_path):
     _routing_env(monkeypatch)
 
     args = cli._status_line_args(4317, [])
-    settings = _json.loads(args[args.index("--settings") + 1])
+    settings = _settings_of(args[args.index("--settings") + 1])
     assert settings["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:4317"
     assert settings["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-cu-local"
 
@@ -226,7 +234,7 @@ def test_only_the_routing_keys_are_touched(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.Path, "home", staticmethod(lambda: tmp_path / "nohome"))
     _routing_env(monkeypatch)
 
-    settings = _json.loads(cli._status_line_args(4317, [])[1])
+    settings = _settings_of(cli._status_line_args(4317, [])[1])
     assert set(settings["env"]) == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"}
     assert "MY_PROJECT_FLAG" not in settings["env"]
 

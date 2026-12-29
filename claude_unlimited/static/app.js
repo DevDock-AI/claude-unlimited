@@ -3355,6 +3355,7 @@ async function loadSettings() {
     setToggleState(document.getElementById('grokCliToggle'), settings.grok_cli_serving);
     setToggleState(document.getElementById('returnPreferredToggle'), settings.return_to_preferred);
     setToggleState(document.getElementById('fableLimitAllToggle'), settings.fable_limit_all_profiles);
+    renderOnlyMyUser(settings.only_my_user, payload.only_my_user_supported);
     refreshCodexCreditsVisibility();
     renderNotifList(settings);
     const context1m = settings.context_1m || 'force_1m';
@@ -3470,7 +3471,11 @@ async function patchSettingToggle(el, field, next) {
     setToggleState(el, next);
     return true;
   } catch (err) {
-    showToast('error', t('toast.settings_save_failed'), err.message);
+    const known = {
+      only_my_user_unsupported: 'settings.only_my_user.unsupported',
+      only_my_user_lock_out: 'settings.only_my_user.lock_out',
+    }[err.code];
+    showToast('error', t('toast.settings_save_failed'), known ? t(known) : err.message);
     return false;
   }
 }
@@ -3575,6 +3580,20 @@ async function toggleCodexCli() {
 async function toggleGrokCli() {
   const el = document.getElementById('grokCliToggle');
   await patchSettingToggle(el, 'grok_cli_serving', el.classList.contains('off'));
+}
+
+function renderOnlyMyUser(on, supported) {
+  const el = document.getElementById('onlyMyUserToggle');
+  setToggleState(el, on);
+  if (supported) el.removeAttribute('aria-disabled');
+  else el.setAttribute('aria-disabled', 'true');
+  document.getElementById('onlyMyUserUnsupported').style.display = supported ? 'none' : '';
+}
+
+async function toggleOnlyMyUser() {
+  const el = document.getElementById('onlyMyUserToggle');
+  if (el.getAttribute('aria-disabled') === 'true') return;
+  await patchSettingToggle(el, 'only_my_user', el.classList.contains('off'));
 }
 
 async function toggleCodexSpendCredits() {
@@ -4586,6 +4605,7 @@ document.getElementById('fableLimitAllToggle').addEventListener('click', toggleF
 document.getElementById('codexSpendCreditsToggle').addEventListener('click', toggleCodexSpendCredits);
 document.getElementById('codexCliToggle').addEventListener('click', toggleCodexCli);
 document.getElementById('grokCliToggle').addEventListener('click', toggleGrokCli);
+document.getElementById('onlyMyUserToggle').addEventListener('click', toggleOnlyMyUser);
 document.getElementById('autostartToggle').addEventListener('click', toggleAutostart);
 document.getElementById('regenTokenBtn').addEventListener('click', regeneratePlaceholderToken);
 document.getElementById('killProcessBtn').addEventListener('click', killProcess);

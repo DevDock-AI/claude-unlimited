@@ -29,11 +29,13 @@ import platform
 import posixpath
 import secrets
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
 import threading
 import time
+import traceback
 
 if platform.system() != "Windows":
     import resource  # POSIX-only stdlib module, absent on Windows
@@ -64,6 +66,7 @@ from . import model_catalogue
 from . import notifications
 from . import openai_models
 from . import openai_observation
+from . import peer_uid
 from . import placeholder_token
 from . import responses_backend
 from . import pricing
@@ -72,9 +75,11 @@ from . import project_attribution
 from . import project_usage
 from . import self_launch
 from . import session_tokens
+from . import unsaved_credentials
 from . import updater
 from . import upstream
 from . import usage_history
+from . import config
 from .config import APP_DIR, DEFAULT_SWITCH_THRESHOLD, GROK_ACCOUNTS_DIR, STOP_DRAIN_SECONDS, ensure_app_dir, load_pool, update_settings
 from .gateway import Gateway, GatewayResult
 from .proxy import MAX_REQUEST_BYTES, REQUEST_TOO_LARGE_BODY, REQUEST_TOO_LARGE_STATUS
@@ -659,6 +664,29 @@ def _upstream_error_payload(result) -> dict:
     return {"type": "error", "error": {"type": error_type, "message": text}}
 
 
+# A provider's answer is relayed on the Dashboard's own origin, so what a
+# browser would act on there is left out, and _RELAYED_SECURITY_HEADERS makes a
+# page of it inert. By name, not a list of the good ones: the CLIs read many
+# headers of their providers (rate limits, request ids, x-codex-*), and new ones
+# come without notice.
+_DROPPED_RELAYED_HEADERS = frozenset({
+    "connection", "transfer-encoding", "content-length", "set-cookie", "set-cookie2", "clear-site-data", "refresh",
+    "alt-svc", "strict-transport-security", "content-security-policy", "content-security-policy-report-only",
+    "x-frame-options", "x-content-type-options", "report-to", "reporting-endpoints", "nel", "link",
+    "service-worker-allowed", "sourcemap", "x-sourcemap",
+})
+_DROPPED_RELAYED_PREFIXES = ("access-control-", "cross-origin-")
+_RELAYED_SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _relayed_header(name: str) -> bool:
+    lowered = name.lower()
+    return lowered not in _DROPPED_RELAYED_HEADERS and not lowered.startswith(_DROPPED_RELAYED_PREFIXES)
+
+
 def _discard_result(result) -> None:
     """Close a gateway result nobody will read. Its body's cleanup is what
     releases the Profile's in-flight slot and upstream connection. Safe on a
@@ -675,8 +703,38 @@ def _discard_result(result) -> None:
 _MAX_CHUNK_LINE_BYTES = 8192
 
 
+# What a client of another OS user gets while Settings.only_my_user is on. The
+# same bytes whatever it asked for: nothing of its request has been read.
+_REFUSED_BODY = (
+    b"Refused: Claude Unlimited on this computer only accepts connections from its owner's user account.\n"
+    b"The owner can change this in the dashboard (Settings, Daemon, Only my user account), or by setting "
+    b"\"only_my_user\" to false in ~/.claude-unlimited/config.json.\n")
+_REFUSED_RESPONSE = (
+    b"HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+    b"Content-Length: " + str(len(_REFUSED_BODY)).encode() + b"\r\n\r\n" + _REFUSED_BODY)
+_REFUSED_NOTE_EVERY_SECONDS = 10 * 60
+_refused_lock = threading.Lock()
+_refused_note_at: Optional[float] = None
+_refused_since_note = 0
+
+
+def _note_refused_client(why: str) -> None:
+    """One Activity entry per 10 minutes, so refused clients cannot flood it."""
+    global _refused_note_at, _refused_since_note
+    with _refused_lock:
+        _refused_since_note += 1
+        now = time.monotonic()
+        if _refused_note_at is not None and now - _refused_note_at < _REFUSED_NOTE_EVERY_SECONDS:
+            return
+        count, _refused_note_at, _refused_since_note = _refused_since_note, now, 0
+    activity.record("error", "Refused a connection: not from your user account",
+                    meta=f"{why}; {count} refused since the last such entry")
+
+
 class _DashboardHandler(BaseHTTPRequestHandler):
     server_version = "ClaudeUnlimited/0.1"
+    _user_checked = False
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib signature
         # Never log request paths, headers or bodies: they can contain
@@ -685,7 +743,60 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
     # ---- shared request handling ----
 
+    def _refuse_to_lose_logins(self) -> bool:
+        """Answers 409 when a restart would sign an account out: its refreshed
+        login is only in this process's memory."""
+        unsaved = unsaved_credentials.save_held(_LOGIN_SAVE_SECONDS)
+        if unsaved:
+            self._send_json(409, {
+                "error": "login_not_saved",
+                "message": f"The refreshed login of {', '.join(unsaved)} could not be saved, so a restart now "
+                           "would mean logging in again. Unlock the keystore and try again, or run "
+                           "`claude-unlimited restart` to restart anyway.",
+            })
+        return bool(unsaved)
+
+    def handle(self) -> None:
+        # On the connection's own thread, so a slow lookup never holds up the
+        # accept loop, and before a byte of the request is read.
+        if not self._refuse_other_user():
+            super().handle()
+
+    def _client_user_check(self) -> tuple:
+        """(allowed, reason): whether this connection is our own OS user's."""
+        try:
+            return peer_uid.client_check(self.connection.getsockname()[:2], self.connection.getpeername()[:2])
+        except Exception as exc:  # noqa: BLE001 - whatever breaks, it was not told apart
+            return False, f"the check failed ({type(exc).__name__})"
+
+    def _refuse_other_user(self) -> bool:
+        """True after refusing a client that Settings.only_my_user shuts out."""
+        if self._user_checked or not config.only_my_user():
+            return False
+        allowed, why = self._client_user_check()
+        if allowed:
+            self._user_checked = True
+            return False
+        try:
+            self.connection.sendall(_REFUSED_RESPONSE)
+            # Closing on unread input resets the connection, and the client
+            # would see that instead of the answer. So take a little of it.
+            self.connection.shutdown(socket.SHUT_WR)
+            until = time.monotonic() + 1
+            while (left := until - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(1 << 16):
+                    break
+        except OSError:
+            pass
+        _note_refused_client(why)
+        return True
+
     def parse_request(self) -> bool:
+        # Again here for a connection opened before the setting was turned on.
+        if self._refuse_other_user():
+            self.close_connection = True   # it may have been left open by the request before
+            return False
         self.server.open_connections[self.connection] = True   # it asked for something: finish_answers waits for it
         return super().parse_request()
 
@@ -1020,6 +1131,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # run over the same pool so the dashboard can answer "why am I
                 # still on 200K?" without the user having to launch anything.
                 "context_1m_preview": _context_1m_preview(pool),
+                "only_my_user_supported": peer_uid.supported(),
             })
             return
 
@@ -1514,6 +1626,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # should come back showing what it showed before.
                 _gateway._persist()
                 if service["installed"]:
+                    unsaved_credentials.finish(_LOGIN_SAVE_SECONDS)   # here too: on Windows a stop sends no signal
                     try:
                         daemon_installer.stop()
                     except daemon_installer.DaemonInstallerError:
@@ -1546,6 +1659,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                                "things are idle, or stop the session first.",
                 })
                 return
+            if self._refuse_to_lose_logins():
+                return
             outcome = updater.run_update_cycle(__version__, "auto_install")
             _record_update_outcome(outcome, settings)
             if outcome.error:
@@ -1571,6 +1686,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                                "Run `claude-unlimited install` first so it's managed as a background service.",
                 })
                 return
+            if self._refuse_to_lose_logins():
+                return
             self._send_json(200, {"restarting": True})
 
             def _do_restart() -> None:
@@ -1578,6 +1695,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # usage percentages and states survive rather than the
                 # Dashboard coming back blank.
                 _gateway._persist()
+                unsaved_credentials.finish(_LOGIN_SAVE_SECONDS)   # as above
                 try:
                     daemon_installer.start()  # atomic stop+start via the service manager
                 except daemon_installer.DaemonInstallerError:
@@ -1587,8 +1705,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/placeholder-token/regenerate":
-            token = placeholder_token.regenerate()
-            activity.record("config", "Placeholder token regenerated")
+            # The session tokens first: a pinned terminal would otherwise keep
+            # the access this is meant to end, for 30 days after its last use.
+            try:
+                revoked = session_tokens.revoke_all()
+                token = placeholder_token.regenerate()
+            except OSError as exc:
+                self._send_json(500, {"error": "not_saved", "message": f"The tokens could not be replaced: {exc}"})
+                return
+            activity.record("config", "Placeholder token regenerated",
+                            meta=f"{revoked} session token{'' if revoked == 1 else 's'} ended")
             self._send_json(200, {"token": token})
             return
 
@@ -1877,8 +2003,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         try:
             self.send_response(result.status)
             for k, v in result.headers.items():
-                if k.lower() in ("connection", "transfer-encoding", "content-length"):
-                    continue
+                if _relayed_header(k):
+                    self.send_header(k, v)
+            for k, v in _RELAYED_SECURITY_HEADERS.items():
                 self.send_header(k, v)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -1978,6 +2105,21 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _reject_lock_out(self) -> bool:
+        """True after refusing to turn on Settings.only_my_user for a client
+        that it would shut out itself."""
+        if not peer_uid.supported():
+            code, message = "only_my_user_unsupported", (
+                "Not turned on: on this computer Claude Unlimited cannot tell which user a connection comes from.")
+        elif not self._client_user_check()[0]:
+            code, message = "only_my_user_lock_out", (
+                "Not turned on: this connection does not come from the user account Claude Unlimited runs as, "
+                "so you would lock yourself out.")
+        else:
+            return False
+        self._send_json(409, {"error": code, "message": message})
+        return True
+
     def do_PATCH(self) -> None:  # noqa: N802
         if self._reject_bad_host() or not self._check_csrf():
             return
@@ -2006,6 +2148,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             try:
                 body = self._read_json_body()
+                if isinstance(body, dict) and body.get("only_my_user") is True and self._reject_lock_out():
+                    return
                 s = update_settings(**body)
                 if "model_parity" in body or "grok_model_parity" in body or "gemini_model_parity" in body:
                     from . import openai_bridge
@@ -2047,9 +2191,23 @@ class _DaemonHTTPServer(ThreadingHTTPServer):
     error log for each one, which buries the errors that matter."""
 
     def handle_error(self, request, client_address):
-        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
             return
-        super().handle_error(request, client_address)
+        # What socketserver prints, except the text of an error http.client
+        # raised over a value it refused: it quotes the header, and that header
+        # can be a credential.
+        lines = [f"Exception while serving {client_address[:2]}\n"]
+        for _ in range(8):   # the error, then what it came from
+            if exc is None:
+                break
+            lines += traceback.format_tb(exc.__traceback__)
+            quotes = isinstance(exc, ValueError) and any(
+                frame.f_globals.get("__name__") == "http.client" for frame, _ in traceback.walk_tb(exc.__traceback__))
+            lines.append(f"{type(exc).__name__}: {'text withheld, it can quote a header' if quotes else exc}\n")
+            exc = exc.__cause__ or exc.__context__
+        sys.stderr.write("".join(lines))
+        sys.stderr.flush()
 
     def __init__(self, *args, **kwargs):
         self.stopping = self.cut_answers = False   # set by signals, see run_foreground
@@ -2360,6 +2518,26 @@ def _public_update_state(settings=None) -> dict:
     return state
 
 
+# How long a stop waits for a login that is being refreshed or saved. Together
+# with STOP_DRAIN_SECONDS it stays below STOP_TIMEOUT_SECONDS.
+_LOGIN_SAVE_SECONDS = 10.0
+
+
+def _update_must_wait() -> bool:
+    """A session is running, or a refreshed login is only in memory and the
+    restart would lose it."""
+    return (not _gateway.is_idle(_UPDATE_IDLE_REQUIRED_SECONDS)
+            or bool(unsaved_credentials.save_held(_LOGIN_SAVE_SECONDS)))
+
+
+def _save_logins() -> None:
+    """The last thing a stop waits for. Once the provider has answered a
+    refresh, the login in the keystore is spent."""
+    for name in unsaved_credentials.finish(_LOGIN_SAVE_SECONDS):
+        activity.record("error", f"{name} — stopped before its refreshed credential could be saved",
+                        meta="this account needs a new login")
+
+
 def _restart_for_update(port: int) -> bool:
     """Restarts this daemon so freshly installed code is actually running.
 
@@ -2375,6 +2553,7 @@ def _restart_for_update(port: int) -> bool:
 
     Returns True if a restart was actually arranged."""
     _gateway._persist()  # so the replacement comes back showing what this one showed
+    unsaved_credentials.finish(_LOGIN_SAVE_SECONDS)   # here too: on Windows a stop sends no signal
 
     if daemon_installer.status()["installed"]:
         try:
@@ -2436,8 +2615,7 @@ def _run_update_check(settings=None, *, respect_idle: bool = True,
     # says it is looking.
     mode = mode_override or settings.update_mode
     deferred = False
-    if (respect_idle and mode in updater.MODE_INSTALLS
-            and not _gateway.is_idle(_UPDATE_IDLE_REQUIRED_SECONDS)):
+    if respect_idle and mode in updater.MODE_INSTALLS and _update_must_wait():
         mode = "auto_download"  # fetch and verify now, install once idle
         deferred = True
 
@@ -2461,7 +2639,7 @@ def _install_deferred_update_if_idle() -> None:
     running."""
     with _update_lock:
         pending = _update_state.get("install_deferred_until_idle")
-    if not pending or not _gateway.is_idle(_UPDATE_IDLE_REQUIRED_SECONDS):
+    if not pending or _update_must_wait():
         return
     settings = load_pool().settings
     if settings.update_mode not in updater.MODE_INSTALLS:
@@ -2809,6 +2987,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
             pass
         server.server_close()   # before the wait, so nothing new is accepted
         server.finish_answers(STOP_DRAIN_SECONDS)
+        _save_logins()
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.

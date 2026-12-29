@@ -589,6 +589,15 @@
   /* No inline <code> here: applyTranslations() writes textContent, so any
      markup inside a [data-i18n] element is discarded at render time. */
   .routing-note { color: var(--text-faint); }
+  /* Settings → Access: what the switch changes, always in view. */
+  .access-facts { margin: 0; padding-top: 14px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 10px; font-size: var(--fs-body); line-height: 1.5; }
+  .access-fact { display: grid; grid-template-columns: 12em minmax(0, 1fr); gap: 2px 14px; }
+  .access-fact dt { font-weight: 700; color: var(--text); }
+  .access-fact dd { margin: 0; color: var(--text-dim); overflow-wrap: anywhere; }
+  .access-unsupported { color: var(--warn); }
+  .toggle[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+  @media (max-width: 720px) { .access-fact { grid-template-columns: minmax(0, 1fr); } }
   /* Settings → ECO: the per-tier filter list. A fixed name column so both
      tier cards align with each other; stacks on narrow widths. */
   .eco-filters { display: grid; grid-template-columns: 10em 1fr; gap: 6px 14px; margin-top: 9px; }
@@ -1798,6 +1807,45 @@
             <span data-i18n="settings.network.copy">Copy</span>
           </div>
         </div>
+      </div>
+    </div>
+
+    <div data-sgroup="daemon" class="section" id="onlyMyUserSection">
+      <div class="section-head">
+        <div class="section-title" data-i18n="settings.only_my_user.title">Access</div>
+        <div class="section-sub" data-i18n="settings.only_my_user.sub">Which users of this computer can connect</div>
+      </div>
+      <div class="section-body">
+        <div class="field-row">
+          <div class="field-text">
+            <div class="field-title" data-i18n="settings.only_my_user.label">Only my user account</div>
+            <div class="field-sub" data-i18n="settings.only_my_user.label_sub">Off by default. Turn it on if other people have a user account on this computer and should not use the pool.</div>
+            <div class="field-sub access-unsupported" id="onlyMyUserUnsupported" style="display:none" data-i18n="settings.only_my_user.unsupported">Not available here: on this computer Claude Unlimited cannot tell which user a connection comes from.</div>
+          </div>
+          <div class="toggle off" id="onlyMyUserToggle" data-field="only_my_user"><div class="toggle-knob"></div></div>
+        </div>
+        <dl class="access-facts">
+          <div class="access-fact">
+            <dt data-i18n="settings.only_my_user.off_name">Off (default)</dt>
+            <dd data-i18n="settings.only_my_user.off">Any user account on this computer can open this dashboard and use the pool, as until now.</dd>
+          </div>
+          <div class="access-fact">
+            <dt data-i18n="settings.only_my_user.on_name">On</dt>
+            <dd data-i18n="settings.only_my_user.on">Only programs running under your own user account can connect. Everyone else on this computer is refused: the dashboard, the API and model requests. On Linux the system administrator (root) can connect too; on macOS root is refused as well, because it cannot be told apart from other users.</dd>
+          </div>
+          <div class="access-fact">
+            <dt data-i18n="settings.only_my_user.breaks_name">May stop working</dt>
+            <dd data-i18n="settings.only_my_user.breaks">While on: a Windows browser when Claude Unlimited runs in WSL; containers; a reverse proxy, service or script running as another user; other people who share this pool from their own user accounts.</dd>
+          </div>
+          <div class="access-fact">
+            <dt data-i18n="settings.only_my_user.same_name">Stays the same</dt>
+            <dd data-i18n="settings.only_my_user.same">Your own Claude Code, Codex and Grok sessions, your accounts, routing and stored logins. The change takes effect right away, without a restart.</dd>
+          </div>
+          <div class="access-fact">
+            <dt data-i18n="settings.only_my_user.undo_name">Turning it off</dt>
+            <dd data-i18n="settings.only_my_user.undo">Use this switch. If you locked yourself out, set "only_my_user" to false in ~/.claude-unlimited/config.json. No restart is needed for that either.</dd>
+          </div>
+        </dl>
       </div>
     </div>
 
