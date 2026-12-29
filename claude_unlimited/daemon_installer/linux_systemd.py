@@ -17,6 +17,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from .. import self_launch
+
 UNIT_NAME = "claude-unlimited.service"
 UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
 UNIT_PATH = UNIT_DIR / UNIT_NAME
@@ -61,10 +63,9 @@ def _systemd_version() -> int:
 
 
 def _unit_contents(port: int) -> str:
-    import sys
-
-    python = shlex.quote(sys.executable)   # $HOME may contain spaces → quote
-    exec_start = f"{python} -m claude_unlimited start --port {port}"
+    # A user service starts in the home folder, which must not be on the import
+    # path (self_launch). $HOME may contain spaces → quote
+    exec_start = shlex.join(self_launch.module_argv("start", "--port", str(port)))
 
     # Logs: append: needs systemd >= 240; otherwise omit and let it journal.
     log_lines = ""

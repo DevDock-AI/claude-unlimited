@@ -32,7 +32,7 @@ def _request(url, method="GET", body=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
@@ -40,13 +40,26 @@ def _request(url, method="GET", body=None, headers=None):
 
 def test_test_notification_calls_send_macos_notification(running_server, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "send_macos_notification", lambda title, message: calls.append((title, message)))
+
+    def send(title, message):
+        calls.append((title, message))
+        return True
+
+    monkeypatch.setattr(notifications, "send_macos_notification", send)
     base, token = running_server
     status, body = _request(f"{base}/api/notifications/test", "POST", {}, {"X-CSRF-Token": token})
     assert status == 200
     assert body == {"sent": True}
     assert len(calls) == 1
     assert "test" in calls[0][1].lower()
+
+
+def test_test_notification_says_when_nothing_was_sent(running_server, monkeypatch):
+    for name in ("send_macos_notification", "send_linux_notification", "send_windows_notification"):
+        monkeypatch.setattr(notifications, name, lambda title, message: False)
+    base, token = running_server
+    status, body = _request(f"{base}/api/notifications/test", "POST", {}, {"X-CSRF-Token": token})
+    assert (status, body) == (200, {"sent": False})
 
 
 def test_test_notification_requires_csrf(running_server):

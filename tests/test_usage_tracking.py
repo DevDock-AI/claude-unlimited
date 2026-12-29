@@ -60,6 +60,24 @@ def test_sse_captures_correctly_when_split_across_arbitrary_chunk_boundaries():
         assert capture.usage["output_tokens"] == 10, f"failed at chunk_size={chunk_size}"
 
 
+@pytest.mark.parametrize("final_split", [None, {"ephemeral_5m_input_tokens": 4, "ephemeral_1h_input_tokens": 5}])
+def test_sse_keeps_the_cache_write_split_from_message_start(final_split):
+    first_split = {"ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": 7}
+    final = {"input_tokens": 8, "cache_creation_input_tokens": 9, "output_tokens": 10}
+    if final_split:
+        final["cache_creation"] = final_split
+    events = [
+        {"type": "message_start", "message": {"model": "claude-haiku-4-5-20251001", "usage": {
+            "input_tokens": 8, "cache_creation_input_tokens": 9, "cache_creation": first_split,
+            "output_tokens": 1}}},
+        {"type": "message_delta", "delta": {}, "usage": final},
+    ]
+    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode("utf-8")
+    capture = usage_tracking.UsageCapture()
+    assert b"".join(capture.wrap(iter([body]), "text/event-stream")) == body
+    assert capture.usage == {**final, "cache_creation": final_split or first_split}
+
+
 def test_sse_with_only_message_start_has_provisional_usage():
     only_start = REAL_SHAPED_SSE.split(b"event: content_block_start")[0]
     capture = usage_tracking.UsageCapture()

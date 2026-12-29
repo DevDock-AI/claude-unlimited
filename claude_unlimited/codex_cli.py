@@ -221,13 +221,13 @@ class UsageTee:
         while b"\n\n" in self._buffer:
             frame, _, self._buffer = self._buffer.partition(b"\n\n")
             data = b"".join(line[5:].strip() for line in frame.split(b"\n") if line.startswith(b"data:"))
-            if b"response.completed" not in data:
+            if b"response.completed" not in data and b"response.incomplete" not in data:
                 continue
             try:
                 event = json.loads(data)
             except ValueError:
                 continue
-            if event.get("type") != "response.completed":
+            if event.get("type") not in ("response.completed", "response.incomplete"):
                 continue
             response = event.get("response") or {}
             self.model = response.get("model") or self.model

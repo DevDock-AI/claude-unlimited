@@ -8,9 +8,10 @@ module is exercised against a local fake HTTPS server, never api.anthropic.com.
 from __future__ import annotations
 
 import http.client
+import re
 import socket
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Iterator, Optional
 from urllib.parse import urlsplit
 
 from .proxy import UpstreamRequest
@@ -25,6 +26,14 @@ class UpstreamResponse:
 
 
 DEFAULT_TIMEOUT_SECONDS = 120
+# A message that did not ask for a stream gets no byte until the whole answer
+# is written. Given up on earlier, it is sent again while the first run is
+# still being worked on and paid for. Anthropic's SDK waits this long too.
+WHOLE_ANSWER_TIMEOUT_SECONDS = 600
+# Searched for, not parsed: a body can be megabytes. Quotes inside a message
+# are escaped and do not match; a tool call with such an argument does, and
+# that request keeps the shorter limit.
+_ASKS_FOR_STREAM = re.compile(rb'"stream"\s*:\s*true')
 CHUNK_SIZE = 65536
 
 
@@ -75,8 +84,14 @@ def open_connection(scheme: str, host: str, port, timeout: float) -> http.client
     return conn
 
 
-def send(req: UpstreamRequest, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> UpstreamResponse:
+def send(req: UpstreamRequest, timeout: Optional[float] = None) -> UpstreamResponse:
+    """`timeout` is how long the provider may stay silent; without one it
+    depends on whether the request asked for a stream."""
     parts = urlsplit(req.url)
+    if timeout is None:
+        whole_answer = (req.method == "POST" and parts.path.rstrip("/").endswith("/v1/messages")
+                        and not _ASKS_FOR_STREAM.search(req.body or b""))
+        timeout = WHOLE_ANSWER_TIMEOUT_SECONDS if whole_answer else DEFAULT_TIMEOUT_SECONDS
     plaintext = parts.scheme == "http" and getattr(req, "allow_http", False)
     if parts.scheme != "https" and not plaintext:
         raise ValueError(
