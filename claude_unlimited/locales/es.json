@@ -307,6 +307,7 @@
   "toast.reset_title": "¿Eliminar TODOS los perfiles?",
   "toast.reset_body": "Elimina cada credencial guardada del Llavero de inmediato. Esto no se puede deshacer.",
   "toast.reset_done": "Todos los perfiles eliminados",
+  "toast.action_failed": "No se pudo completar la acción",
   "toast.profiles_removed_count": "perfil(es) eliminado(s)",
   "toast.test_connection_running": "Probando conexión…",
   "toast.test_connection_ok": "La conexión funciona",

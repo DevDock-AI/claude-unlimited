@@ -141,6 +141,20 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
     grok_fields: els.pd_grok_fields.style.display, codex_fields: els.pd_codex_fields.style.display,
   };
 
+  // Every action behind the confirm dialog, refused: the stub answers 404 to all of them.
+  delete responses['/api/profiles/c1'];   // an earlier step may have answered for it
+  run(`openProfileDetailModal('c1')`);
+  const showToast = sandbox.showToast;
+  out.refused = {};
+  for (const action of ['removeProfileFromDetail', 'resetAllProfiles', 'regeneratePlaceholderToken', 'killProcess']) {
+    out.refused[action] = [];
+    sandbox.showToast = (...args) => out.refused[action].push(args);
+    run(`${action}()`);
+    els.confirm_input.value = els.confirm_input.dataset.expected;
+    await run('submitConfirmModal()').catch(() => {});
+  }
+  sandbox.showToast = showToast;
+
   // One table: the Codex list and the Grok list merge by claude_model.
   responses['/api/codex/model-map'] = {
     mapping: [
