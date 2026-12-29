@@ -21,10 +21,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.updater, "ensure_cli_aliases", lambda *a, **kw: None)
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(cli, "DOCTOR_PROBE_SECONDS", 60)  # a busy test machine
-    # A port that is taken but not listened on: nobody can answer there, and
-    # doctor never looks at a real daemon on the default port.
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
+    # The client's end of an open connection: nobody else can take that port, and
+    # doctor never looks at a real daemon on the default port. Not a port that is
+    # only bound: Linux refuses a connection to it, macOS leaves it to time out.
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname()) as taken:
         yield taken.getsockname()[1]
 
 
