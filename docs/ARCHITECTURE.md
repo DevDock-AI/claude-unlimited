@@ -112,6 +112,11 @@ kind is not verified on the others — this is the project's most repeated defec
   `daemon-PORT.stopping` for the next one to remove, so that `cu code` waits for that one
   instead of taking the port from it. The launchd
   job and the systemd unit allow `STOP_TIMEOUT_SECONDS` before they kill it.
+- `peer_uid.py` — which OS user a loopback client belongs to: `/proc/net/tcp` on Linux,
+  libproc on macOS. `daemon.py` asks it on the connection's own thread, before reading the
+  request, and only while `Settings.only_my_user` is on. `config.only_my_user()` answers from
+  memory while it is off, and checks whether `config.json` changed while it is on, so that an
+  owner who locked themselves out can edit the file without a restart.
 - `static/` — the Dashboard. Plain HTML/CSS/JS, no build step.
 - `locales/*.json` — one flat key→string map per language. A missing key falls back to
   English; a key in only one file is a bug a test catches.
@@ -330,6 +335,7 @@ if you are the first to run it elsewhere.
 | Credentials | Keychain ✅ | Secret Service, or an encrypted file by choice | DPAPI |
 | Auto-start | launchd ✅ | systemd --user | Task Scheduler |
 | Notifications | osascript ✅ | notify-send | PowerShell toast |
+| Only my user account | libproc ✅ | `/proc/net/tcp` | not supported |
 
 ## Not built yet
 

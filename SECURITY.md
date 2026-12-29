@@ -13,7 +13,18 @@ Claude Unlimited defends against:
 Claude Unlimited does **not** defend against:
 
 - **Someone with your OS user account already logged in.** Filesystem-level access to `~/.claude-unlimited` and your OS's secret store is the same trust boundary every local credential manager (browser password store, `gh` CLI, `git credential` helpers) relies on. If your machine is compromised at that level, this project's security model doesn't add protection beyond what those already assume.
+- **Other user accounts on the same computer, by default.** Binding to `127.0.0.1` keeps other machines out, not other users of this one. Any of them can open the dashboard, read its CSRF token and the local placeholder token, use the pool and change its settings. To shut them out, turn on **Only my user account**, see [below](#only-my-user-account-off-by-default).
 - **A malicious or compromised upstream gateway you've configured as an API/gateway Profile.** You're choosing what to point a Profile's `base_url` at; the daemon substitutes credentials into whatever you configured. An API Profile may also use plain `http://` to any address you enter; that traffic, including the key, is unencrypted.
+
+## Only my user account (off by default)
+
+With this setting (Settings → Daemon → Access, `only_my_user` in `config.json`) the daemon looks up which OS user owns the other end of each connection before it reads a byte of the request. Anyone else gets a 403, on every route, `/health` included.
+
+- **How it is looked up:** on Linux in `/proc/net/tcp` and `/proc/net/tcp6`; on macOS by listing the sockets of your own processes (libproc). A connection whose user cannot be determined is refused.
+- **root** can connect on Linux. On macOS it is refused, because the daemon cannot see root's sockets. Either way root can read and change everything the daemon has, so this is no protection against root.
+- **It does not protect against** a process running as you, or a program of yours that passes connections on for others, such as an SSH tunnel or a proxy.
+- **Windows** has no such lookup here: the switch is disabled, and setting the field by hand makes the daemon refuse everyone.
+- **Turning it on** is refused over a connection it would shut out. **Turning it off** needs a connection that is allowed, or an edit of `config.json`, which only you and root can write; no restart is needed.
 
 ## The encrypted file store (Linux, by choice)
 

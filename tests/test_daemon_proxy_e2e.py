@@ -246,14 +246,16 @@ def test_a_slow_stream_gets_headers_and_pings_then_the_real_stream(running_proxy
     sse = b'event: message_start\ndata: {"type": "message_start"}\n\n'
     daemon._gateway._transport = _slow(
         fake_response(200, {"content-type": "text/event-stream"}, body=sse), released)
-    threading.Timer(0.3, released.set).start()
 
     with urllib.request.urlopen(_stream_request(running_proxy_server), timeout=5) as resp:
         assert resp.status == 200
         assert resp.headers["Content-Type"].startswith("text/event-stream")
-        data = resp.read()
-    assert data.startswith(daemon._SSE_PING)
-    assert data.count(b"event: ping") >= 2
+        # The upstream answers only once two pings are here, so a slow machine
+        # cannot turn this into a race against a timer.
+        data = resp.read(2 * len(daemon._SSE_PING))
+        assert data == 2 * daemon._SSE_PING
+        released.set()
+        data += resp.read()
     assert data.endswith(sse)
 
 
