@@ -39,13 +39,15 @@ def anthropic_request_to_openai(body: dict, target: OpenAIModelTarget, *,
             input_items.extend(reasoning_lookup(assistant_anchors(message)))
         input_items.extend(_message_to_input_items(message))
 
+    tool_choice = body.get("tool_choice")
     openai_body: dict = {
         "model": target.model,
         "input": input_items,
         "stream": True,
         "store": False,
-        "tool_choice": _map_tool_choice(body.get("tool_choice")),
-        "parallel_tool_calls": True,
+        "tool_choice": _map_tool_choice(tool_choice, body.get("tools")),
+        "parallel_tool_calls": not (isinstance(tool_choice, dict)
+                                    and tool_choice.get("disable_parallel_tool_use") is True),
         "reasoning": {"effort": target.reasoning_effort},
         # With store:false the backend keeps nothing between requests; this
         # returns each turn's reasoning encrypted, so it can be replayed.
@@ -58,6 +60,8 @@ def anthropic_request_to_openai(body: dict, target: OpenAIModelTarget, *,
     tools = _map_tools(body.get("tools"))
     if tools:
         openai_body["tools"] = tools
+    elif body.get("tools") and openai_body["tool_choice"] == "required":
+        openai_body["tool_choice"] = "auto"  # every tool it could have meant was dropped
     return openai_body
 
 
@@ -205,17 +209,20 @@ def _tool_result_text(content) -> str:
 # a date and bumps it on revisions: web search arrives as `web_search_20250305`
 # on older models and `web_search_20260209` on newer ones, and both mean the
 # same thing here. A value of None means Anthropic has a server tool that
-# OpenAI has no equivalent for.
+# is not mapped to one of OpenAI's; it is left out of the request.
 SERVER_TOOL_EQUIVALENTS = {
     "web_search": "web_search",
     # OpenAI's Responses API has no fetch-this-URL built-in. Sending it on as a
     # function tool would offer the model something nothing can execute, so the
     # tool is dropped instead: the model simply cannot fetch on a codex Profile.
     "web_fetch": None,
+    "code_execution": None,
+    "tool_search_tool": None,
+    "advisor": None,
 }
 
 
-def _server_tool_type(tool: dict):
+def server_tool_type(tool: dict):
     """(is_server_tool, openai_type) for an Anthropic tool definition.
 
     `openai_type` is None either because this is an ordinary client tool
@@ -227,7 +234,62 @@ def _server_tool_type(tool: dict):
     return False, None
 
 
-def _map_tool_choice(anthropic_tool_choice):
+def forced_tool(tools, name) -> dict:
+    """The definition a `tool_choice` naming one tool points at. A name the
+    request does not define is read as the server tool of that name, if any."""
+    defined = (t for t in tools if isinstance(t, dict)) if isinstance(tools, list) else ()
+    return next((t for t in defined if t.get("name") == name), {"type": name})
+
+
+# Tools whose schema Anthropic publishes and the client runs. A request names
+# them by type alone, because Claude knows them; any other model has to be told
+# the arguments, or it calls them with none.
+# https://platform.claude.com/docs/en/agents-and-tools/tool-use/bash-tool
+# https://platform.claude.com/docs/en/agents-and-tools/tool-use/text-editor-tool
+def _text(description: str) -> dict:
+    return {"type": "string", "description": description}
+
+
+_BASH_SCHEMA = {"type": "object", "properties": {
+    "command": _text("The bash command to run. Required unless restart is true."),
+    "restart": {"type": "boolean", "description": "Set to true to restart the bash session."},
+}}
+
+
+def _editor_schema(kind: str) -> dict:
+    commands = ["view", "create", "str_replace", "insert"]
+    if kind < "text_editor_20250429":  # that version dropped it
+        commands.append("undo_edit")
+    return {"type": "object", "required": ["command", "path"], "properties": {
+        "command": {"type": "string", "enum": commands},
+        "path": _text("Path of the file, or for view also of a directory."),
+        "view_range": {"type": "array", "items": {"type": "integer"},
+                       "description": "view: first and last line to show, counted from 1; -1 as the last "
+                                      "line means the end of the file. Optional."},
+        "file_text": _text("create: the content of the new file."),
+        "old_str": _text("str_replace: the text to replace. It must match exactly."),
+        "new_str": _text("str_replace: the text to put in its place."),
+        "insert_line": {"type": "integer",
+                        "description": "insert: the line number to insert after, 0 for the start of the file."},
+        "insert_text": _text("insert: the text to insert."),
+    }}
+
+
+def described(tool: dict) -> dict:
+    """The tool with the description and schema Anthropic publishes for its
+    type filled in; any other tool, or one that brings a schema, as it is."""
+    kind = tool.get("type") or ""
+    if "input_schema" in tool:
+        return tool
+    if kind.startswith("bash_"):
+        return {**tool, "description": "Run commands in a bash session that stays open between calls.",
+                "input_schema": _BASH_SCHEMA}
+    if kind.startswith("text_editor_"):
+        return {**tool, "description": "View, create and edit text files.", "input_schema": _editor_schema(kind)}
+    return tool
+
+
+def _map_tool_choice(anthropic_tool_choice, tools):
     """Anthropic tool_choice -> Responses API tool_choice.
 
     Returns a plain string for the three blanket modes, or an object naming
@@ -246,11 +308,11 @@ def _map_tool_choice(anthropic_tool_choice):
         return "none"
     name = anthropic_tool_choice.get("name")
     if kind == "tool" and name:
-        hosted = SERVER_TOOL_EQUIVALENTS.get(name)
+        is_server_tool, hosted = server_tool_type(forced_tool(tools, name))
         if hosted:
             # A hosted tool is chosen by its type; it is not a function.
             return {"type": hosted}
-        if name in SERVER_TOOL_EQUIVALENTS:
+        if is_server_tool:
             # Forcing a server tool we dropped would name a tool that is not in
             # the request at all. Let the model choose from what it does have.
             return "auto"
@@ -281,13 +343,14 @@ def _map_tools(anthropic_tools) -> list[dict]:
     for t in anthropic_tools:
         if not isinstance(t, dict):
             continue
-        is_server_tool, builtin = _server_tool_type(t)
+        is_server_tool, builtin = server_tool_type(t)
         if is_server_tool:
             if builtin:
                 tools.append(_builtin_tool(t, builtin))
             continue
         if not t.get("name"):
             continue
+        t = described(t)
         tools.append({
             "type": "function",
             "name": t["name"],
@@ -311,6 +374,35 @@ class TranslatedUsage:
     reasoning_tokens: int = 0
 
 
+def _provider_error(error) -> dict:
+    """An error object from the provider's stream as Anthropic's. The type is
+    what tells the client whether trying again can help."""
+    error = error if isinstance(error, dict) else {}
+    code = f"{error.get('code') or ''} {error.get('type') or ''}".lower()
+    kind = "api_error"
+    if "overloaded" in code or "slow_down" in code:
+        kind = "overloaded_error"
+    elif "rate_limit" in code or "usage_limit" in code:
+        kind = "rate_limit_error"
+    elif "invalid" in code or "context_length" in code:
+        kind = "invalid_request_error"
+    return {"type": kind,
+            "message": str(error.get("message") or f"The provider reported an error ({code.strip() or 'no reason'}).")}
+
+
+@dataclass
+class _Block:
+    """One output item of the provider's that becomes a content block."""
+    kind: str                       # "text" | "tool_use"
+    key: object = None              # which of the provider's items it is
+    call_id: str = ""
+    name: str = ""
+    waiting: list = field(default_factory=list)   # deltas not sent on yet
+    seen: bool = False              # any delta at all
+    started: bool = False
+    done: bool = False
+
+
 @dataclass
 class ResponseTranslator:
     """Stateful per-request translator from OpenAI Responses API SSE events
@@ -321,20 +413,22 @@ class ResponseTranslator:
     the client. Fully incremental: OpenAI's token-level
     response.output_text.delta events are forwarded as Anthropic
     content_block_delta events as they arrive, never buffered to
-    completion."""
+    completion.
 
-    message_id: str = "msg_openai_bridge"
+    With parallel tool calls the provider may mix the events of several items,
+    while an Anthropic stream has one block open at a time. The first open
+    item goes out live; what arrives for a later one waits until the items
+    before it are done."""
+
+    # Its own for every answer: Claude Code joins assistant messages that carry
+    # the same id into one before it sends the conversation back.
+    message_id: str = field(default_factory=lambda: f"msg_{uuid.uuid4().hex}")
     model: str = ""
+    finished: bool = False
     _started: bool = False
-    _current_block_index: int = -1
-    _current_block_open: bool = False
-    _current_block_type: Optional[str] = None  # "text" | "tool_use"
-    _stop_reason: str = "end_turn"
+    _index: int = -1
+    _blocks: list = field(default_factory=list)   # the items not finished yet, oldest first
     usage: TranslatedUsage = field(default_factory=TranslatedUsage)
-    _saw_any_output: bool = False
-    # A message item has been opened upstream but has produced no text yet, so
-    # no Anthropic block has been started for it. See _start_block.
-    _pending_text_block: bool = False
     # What this response produced that a later request must be able to match:
     # the reasoning items to replay, and the anchors they belong to.
     reasoning_items: list = field(default_factory=list)
@@ -347,14 +441,17 @@ class ResponseTranslator:
 
     def feed(self, event: dict) -> Iterator[bytes]:
         event_type = event.get("type", "")
+        response = event.get("response") or {}
         if event_type == "response.created":
             yield from self._start_message(event)
         elif event_type == "response.output_item.added":
-            yield from self._start_block(event)
-        elif event_type == "response.output_text.delta":
-            yield from self._text_delta(event)
+            self._open(event)
+            yield from self._advance()
+        elif event_type in ("response.output_text.delta", "response.refusal.delta"):
+            # A refusal is the model's answer, in its own words.
+            yield from self._delta(event, "text")
         elif event_type == "response.function_call_arguments.delta":
-            yield from self._tool_input_delta(event)
+            yield from self._delta(event, "tool_use")
         elif event_type == "response.output_item.done":
             item = event.get("item") or {}
             if item.get("type") == "reasoning" and item.get("encrypted_content"):
@@ -362,11 +459,22 @@ class ResponseTranslator:
                 # the shape the Codex CLI replays.
                 self.reasoning_items.append({k: item[k] for k in ("type", "id", "summary", "encrypted_content")
                                              if k in item})
-            yield from self._end_block(event)
+            yield from self._item_done(event)
         elif event_type == "response.completed":
             yield from self._finish(event, stop_reason=None)
-        elif event_type == "response.failed" or event_type == "response.incomplete":
-            yield from self._finish(event, stop_reason="error")
+        elif event_type == "response.incomplete":
+            reason = (response.get("incomplete_details") or {}).get("reason")
+            stop_reason = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}.get(reason)
+            if stop_reason:
+                yield from self._finish(event, stop_reason=stop_reason)
+            else:
+                yield from self._fail({"type": "api_error", "message":
+                                       f"The provider stopped the answer early ({reason or 'no reason given'})."})
+        elif event_type == "response.failed":
+            yield from self._fail(_provider_error(response.get("error")))
+        elif event_type == "error":
+            # Either {"type": "error", "error": {...}} or the fields at the top level.
+            yield from self._fail(_provider_error(event.get("error") or {**event, "type": None}))
         # response.in_progress, response.content_part.*,
         # response.output_text.done and any other event carry nothing this
         # translator needs, so they are skipped. OpenAI's event set keeps
@@ -386,12 +494,23 @@ class ResponseTranslator:
         `error` event is a terminal event in Anthropic's SSE protocol, so the
         turn fails in seconds instead of hanging.
         """
-        if self._current_block_open:
-            yield self._sse("content_block_stop",
-                            {"type": "content_block_stop", "index": self._current_block_index})
-            self._current_block_open = False
-        yield self._sse("error", {"type": "error",
-                                  "error": {"type": "api_error", "message": message}})
+        yield from self._fail({"type": "api_error", "message": message})
+
+    def finish(self) -> Iterator[bytes]:
+        """Called when the provider's stream ended without its terminal event:
+        nothing says the answer is whole, so it is not reported as one."""
+        yield from self._fail({"type": "api_error", "message":
+                               "The provider's stream ended before the answer was complete."})
+
+    def _fail(self, error: dict) -> Iterator[bytes]:
+        self.finished = True
+        # The client keeps nothing of this turn, so there is nothing to replay
+        # its reasoning before.
+        self.reasoning_items = []
+        if self._blocks and self._blocks[0].started:
+            yield self._sse("content_block_stop", {"type": "content_block_stop", "index": self._index})
+        self._blocks = []
+        yield self._sse("error", {"type": "error", "error": error})
 
     def _start_message(self, event: dict) -> Iterator[bytes]:
         if self._started:
@@ -408,94 +527,108 @@ class ResponseTranslator:
             },
         })
 
-    def _start_block(self, event: dict) -> Iterator[bytes]:
-        item = event.get("item", {})
+    @staticmethod
+    def _key(event: dict):
+        index = event.get("output_index")
+        return index if index is not None else event.get("item_id") or (event.get("item") or {}).get("id")
+
+    def _open(self, event: dict) -> Optional[_Block]:
+        item = event.get("item") or {}
         item_type = item.get("type")
-        if item_type == "message":
-            # Opened only once text actually arrives (see _text_delta). A
-            # message item that produces none — the model went straight to a
-            # tool call, or the turn ended early — would otherwise become an
-            # empty text block, which Claude Code keeps in its history and
-            # sends back on the NEXT request: Anthropic rejects that with
-            # "400 messages: text content blocks must be non-empty", so a
-            # single empty block from here breaks the conversation on a
-            # different account entirely.
-            self._current_block_type = "text"
-            self._pending_text_block = True
-        elif item_type == "function_call":
-            self._current_block_type = "tool_use"
-            self._current_block_index += 1
-            self._current_block_open = True
+        if item_type not in ("message", "function_call"):
+            # web_search, reasoning and other item types open no Anthropic
+            # block.
+            return None
+        block = _Block("text" if item_type == "message" else "tool_use", self._key(event))
+        if block.kind == "tool_use":
             # Never an empty id: the client matches the tool_result it sends
             # back against this value, and an empty one silently breaks that
             # pairing. Claude Code 2.1.246 also fixed a render error on a
             # tool_use block arriving without an id from a third-party
             # ANTHROPIC_BASE_URL, which is exactly what this proxy is.
-            self._pending_tool_call_id = (
-                item.get("call_id") or item.get("id") or f"toolu_{uuid.uuid4().hex}"
-            )
-            self._pending_tool_name = item.get("name", "")
-            self.call_ids.append(self._pending_tool_call_id)
-            yield self._sse("content_block_start", {
-                "type": "content_block_start", "index": self._current_block_index,
-                "content_block": {"type": "tool_use", "id": self._pending_tool_call_id,
-                                   "name": self._pending_tool_name, "input": {}},
-            })
-        # web_search, reasoning and other item types open no Anthropic
-        # block.
+            block.call_id = item.get("call_id") or item.get("id") or f"toolu_{uuid.uuid4().hex}"
+            block.name = item.get("name", "")
+        self._blocks.append(block)
+        return block
 
-    def _text_delta(self, event: dict) -> Iterator[bytes]:
+    def _find(self, event: dict, kind: str) -> Optional[_Block]:
+        """The open block an event is about; the newest one when the event or
+        the block does not say which item it is."""
+        key = self._key(event)
+        candidates = [b for b in self._blocks if b.kind == kind and not b.done]
+        named = [b for b in candidates if key is not None and b.key == key]
+        unnamed = [b for b in candidates if key is None or b.key is None]
+        return (named or unnamed or (candidates if len(candidates) == 1 else [None]))[-1]
+
+    def _delta(self, event: dict, kind: str) -> Iterator[bytes]:
         delta = event.get("delta", "")
-        if not delta:
+        block = self._find(event, kind)
+        if not delta or block is None:
             return
-        if self._pending_text_block:
-            self._pending_text_block = False
-            self._current_block_index += 1
-            self._current_block_open = True
-            yield self._sse("content_block_start", {
-                "type": "content_block_start", "index": self._current_block_index,
-                "content_block": {"type": "text", "text": ""},
-            })
-        if self._current_block_index < 0:
-            return
-        self._saw_any_output = True
-        self.text += delta
-        yield self._sse("content_block_delta", {
-            "type": "content_block_delta", "index": self._current_block_index,
-            "delta": {"type": "text_delta", "text": delta},
-        })
+        block.seen = True
+        block.waiting.append(delta)
+        yield from self._advance()
 
-    def _tool_input_delta(self, event: dict) -> Iterator[bytes]:
-        delta = event.get("delta", "")
-        if not delta or self._current_block_index < 0:
+    def _item_done(self, event: dict) -> Iterator[bytes]:
+        item = event.get("item") or {}
+        item_type = item.get("type")
+        if item_type not in ("message", "function_call"):
             return
-        self._saw_any_output = True
-        self._stop_reason = "tool_use"
-        yield self._sse("content_block_delta", {
-            "type": "content_block_delta", "index": self._current_block_index,
-            "delta": {"type": "input_json_delta", "partial_json": delta},
-        })
+        block = self._find(event, "text" if item_type == "message" else "tool_use") or self._open(event)
+        if not block.seen:
+            # No delta came: the whole of it is on the finished item only.
+            whole = item.get("arguments") if block.kind == "tool_use" else "".join(
+                str(part.get("text") or part.get("refusal") or "")
+                for part in item.get("content") or [] if isinstance(part, dict))
+            if whole:
+                block.waiting.append(whole)
+        block.done = True
+        yield from self._advance()
 
-    def _end_block(self, event: dict) -> Iterator[bytes]:
-        # A message item that never produced text: nothing was started, so
-        # nothing is stopped, and no empty block reaches the client.
-        self._pending_text_block = False
-        if not self._current_block_open:
-            return
-        item = event.get("item", {})
-        if item.get("type") == "function_call":
-            self._stop_reason = "tool_use"
-        self._current_block_open = False
-        yield self._sse("content_block_stop", {
-            "type": "content_block_stop", "index": self._current_block_index,
+    def _advance(self) -> Iterator[bytes]:
+        """Sends on what the oldest open item has, and moves to the next one
+        each time it is done."""
+        while self._blocks:
+            block = self._blocks[0]
+            # Text is opened only once some arrives. A message item that
+            # produces none — the model went straight to a tool call, or the
+            # turn ended early — would otherwise become an empty text block,
+            # which Claude Code keeps in its history and sends back on the
+            # NEXT request: Anthropic rejects that with "400 messages: text
+            # content blocks must be non-empty", so a single empty block from
+            # here breaks the conversation on a different account entirely.
+            if not block.started and (block.kind == "tool_use" or block.waiting):
+                yield from self._start_block(block)
+            for delta in block.waiting:
+                if block.kind == "text":
+                    self.text += delta
+                yield self._sse("content_block_delta", {
+                    "type": "content_block_delta", "index": self._index,
+                    "delta": ({"type": "text_delta", "text": delta} if block.kind == "text"
+                              else {"type": "input_json_delta", "partial_json": delta}),
+                })
+            block.waiting = []
+            if not block.done:
+                return
+            if block.started:
+                yield self._sse("content_block_stop", {"type": "content_block_stop", "index": self._index})
+            self._blocks.pop(0)
+
+    def _start_block(self, block: _Block) -> Iterator[bytes]:
+        self._index += 1
+        block.started = True
+        content_block: dict = {"type": "text", "text": ""}
+        if block.kind == "tool_use":
+            content_block = {"type": "tool_use", "id": block.call_id, "name": block.name, "input": {}}
+            self.call_ids.append(block.call_id)
+        yield self._sse("content_block_start", {
+            "type": "content_block_start", "index": self._index, "content_block": content_block,
         })
 
     def _finish(self, event: dict, stop_reason: Optional[str]) -> Iterator[bytes]:
-        if self._current_block_open:
-            yield self._sse("content_block_stop", {
-                "type": "content_block_stop", "index": self._current_block_index,
-            })
-            self._current_block_open = False
+        for block in self._blocks:
+            block.done = True
+        yield from self._advance()
         response = event.get("response", {})
         usage = response.get("usage") or {}
         # The Responses API nests the cache and reasoning counts:
@@ -516,7 +649,7 @@ class ResponseTranslator:
             cache_creation_input_tokens=0,
             reasoning_tokens=int(out_details.get("reasoning_tokens", 0) or 0),
         )
-        final_stop_reason = stop_reason or self._stop_reason or ("end_turn" if self._saw_any_output else "end_turn")
+        final_stop_reason = stop_reason or ("tool_use" if self.call_ids else "end_turn")
         yield self._sse("message_delta", {
             "type": "message_delta",
             "delta": {"stop_reason": final_stop_reason, "stop_sequence": None},
@@ -527,6 +660,7 @@ class ResponseTranslator:
                       # gateway's usage capture records it.
                       "reasoning_tokens": self.usage.reasoning_tokens},
         })
+        self.finished = True
         yield self._sse("message_stop", {"type": "message_stop"})
 
 
@@ -545,7 +679,7 @@ def assemble_message_from_sse(chunks: Iterator[bytes]) -> dict:
     safety decision.
     """
     message: dict = {
-        "id": "msg_openai_bridge", "type": "message", "role": "assistant",
+        "id": "", "type": "message", "role": "assistant",
         "model": "", "content": [], "stop_reason": "end_turn", "stop_sequence": None,
         "usage": {"input_tokens": 0, "output_tokens": 0},
     }

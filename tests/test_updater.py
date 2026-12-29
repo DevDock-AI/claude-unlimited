@@ -255,6 +255,23 @@ def test_install_refuses_without_a_virtualenv(tmp_path, monkeypatch):
 
 # ---- Windows: read-only git objects, and the venv that never exists ----
 
+def test_windows_alias_preserves_launcher_encoding(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(updater, "_is_windows", lambda: True)
+    windows_apps = tmp_path / "Microsoft" / "WindowsApps"
+    windows_apps.mkdir(parents=True)
+    launcher = (
+        '@echo off\r\nchcp 65001 >nul\r\n'
+        '"scripts-éł漢\\claude-unlimited.exe" %*\r\n'
+    ).encode("utf-8")
+    (windows_apps / "claude-unlimited.cmd").write_bytes(launcher)
+
+    updater.ensure_cli_aliases()
+
+    assert (windows_apps / "cu.cmd").read_bytes() == launcher.replace(
+        b"claude-unlimited.exe", b"cu.exe")
+
+
 def _make_readonly_git_checkout(root: Path) -> Path:
     """A directory shaped like the leftover a failed update leaves behind: a
     `.git` whose pack files carry the read-only bit git sets on them."""
