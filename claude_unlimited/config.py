@@ -517,9 +517,11 @@ def _with_unknown_keys(payload: dict) -> dict:
     does not know: a setting of a newer version, met after going back to an
     older one. A save happens with no user involved (every token refresh is one), so
     writing only the known keys would lose the setting within hours, and it
-    would be back at its default after the next update."""
+    would be back at its default after the next update. While the file does not
+    load, they come from the last text that did, like the payload itself."""
     try:
-        saved = json.loads(CONFIG_FILE.read_text())
+        held = _unreadable == CONFIG_FILE and _last_good is not None and _last_good[0] == CONFIG_FILE
+        saved = json.loads(_last_good[1] if held else CONFIG_FILE.read_text())
     except (OSError, ValueError):
         return payload
     if not isinstance(saved, dict):

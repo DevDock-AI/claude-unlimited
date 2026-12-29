@@ -85,6 +85,17 @@ def test_a_save_keeps_the_broken_edit_beside_the_file(config_file):
     assert len(list(config_file.parent.glob("config.json.unreadable-*"))) == 1
 
 
+def test_a_save_over_a_broken_edit_keeps_the_keys_of_a_newer_version(config_file):
+    data = json.loads(config_file.read_text())
+    data["profiles"][0]["newer"] = data["settings"]["newer"] = data["newer"] = 1
+    config_file.write_text(json.dumps(data))
+    load_pool()
+    config_file.write_text(BROKEN[0])
+    profile_repo._stamp_credential_updated_at("p1")
+    saved = json.loads(config_file.read_text())
+    assert (saved["profiles"][0]["newer"], saved["settings"]["newer"], saved["newer"]) == (1, 1, 1)
+
+
 def test_a_broken_edit_that_cannot_be_kept_is_not_overwritten(config_file, monkeypatch):
     def full(*args):
         raise OSError("No space left on device")
