@@ -904,7 +904,7 @@ it deliberately stays true for 15 minutes after the last request so the dashboar
   A model without a published price shows a dash, not $0.00, and its requests are counted.
 - **Activity** — every rotation, session, and config change, filterable and exportable.
 - **Settings** — updates, [models parity](#which-gpt-model-runs-your-claude-model),
-  auto-start, process controls, notifications, export/import, language.
+  auto-start, process controls, [who can connect](#only-my-user-account), notifications, export/import, language.
 - **Help** — every CLI command, explained.
 
 Numbers update live, without refreshing. Usage bars shift amber then red as an account
@@ -1276,6 +1276,21 @@ show real numbers for it within seconds instead of at the next scheduled read.
 </details>
 
 <details>
+<summary><b>Activity says "could not save refreshed credential"</b></summary>
+<br>
+
+The provider has renewed that account's login, but your keystore would not take the new
+one (it is locked, or the disk is full). The account keeps working from memory and the save
+is tried again. Unlock the keystore **before you restart the daemon**: the login still in
+the keystore no longer works, so a restart would mean logging in again.
+
+Until it is saved, automatic updates wait, and the dashboard's **Restart** and
+**Download & install now** refuse and name the account. Any other stop tries the save once
+more, and waits up to 10 seconds for a login that is being renewed at that moment. On
+Windows only a stop from the dashboard or with Ctrl-C does that.
+</details>
+
+<details>
 <summary><b>"Waiting for API response · will retry … check your network"</b></summary>
 <br>
 
@@ -1385,6 +1400,30 @@ was skipped.
 - `claude` authenticates with a local placeholder token, never your real credentials.
 - The dashboard API is CSRF-protected with a strict Content-Security-Policy.
 - Nothing local is ever transmitted anywhere except the provider you configured.
+- Other user accounts on the same computer can reach the daemon, unless you turn on
+  **Only my user account**.
+
+### Only my user account
+
+A switch in **Settings → Daemon → Access**, off by default.
+
+- **Off:** any user account on this computer can open the dashboard and use the pool.
+- **On:** only programs running under the user account the daemon runs as can connect.
+  Everyone else on the computer gets a refusal (HTTP 403) for the dashboard, the API and
+  model requests, and Activity notes it at most once every 10 minutes. On Linux root can
+  connect too; on macOS root is refused, because it cannot be told apart from other users.
+- **May stop working while on:** a Windows browser when the daemon runs in WSL; containers;
+  a reverse proxy, service or script running as another user; other people who share the
+  pool from their own user accounts.
+- **Stays the same:** your own Claude Code, Codex and Grok sessions, your accounts, routing
+  and stored logins. It takes effect right away, without a restart; an answer already being
+  sent is finished.
+- **Turning it off:** use the switch. If you locked yourself out, set `"only_my_user"` to
+  `false` under `"settings"` in `~/.claude-unlimited/config.json`. That needs no restart
+  either.
+
+It is not turned on if your own connection would be shut out by it. It works on macOS and
+Linux; on Windows the switch is disabled. Importing a bundle never changes it.
 
 Full threat model and vulnerability reporting: [`SECURITY.md`](SECURITY.md).
 

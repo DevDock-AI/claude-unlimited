@@ -10,6 +10,7 @@ Settings.notify_* flag.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,8 @@ def send_linux_notification(title: str, message: str) -> bool:
     if sys.platform != "linux" or shutil.which("notify-send") is None:
         return False  # no libnotify provider: degrade to no notification, never an error
     try:
-        subprocess.run(["notify-send", "--app-name=Claude Unlimited", title, message],
+        # --: a Profile name may begin with a dash, and is not an option
+        subprocess.run(["notify-send", "--app-name=Claude Unlimited", "--", title, message],
                         capture_output=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError):
         return False
@@ -53,8 +55,9 @@ def send_linux_notification(title: str, message: str) -> bool:
 
 
 def _powershell_string_literal(text: str) -> str:
-    # PowerShell single-quoted string literal escaping: only ' needs doubling.
-    return text.replace("'", "''")
+    # PowerShell ends a single-quoted string at any of these five characters,
+    # not only at '. Doubled, each stands for itself.
+    return re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text)
 
 
 def send_windows_notification(title: str, message: str) -> bool:
