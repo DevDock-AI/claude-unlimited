@@ -172,6 +172,9 @@ _CONTEXT_OVERFLOW_MARKERS = (b"too long", b"context window", b"context length",
 _MODEL_REFUSAL_MARKERS = (b"not found", b"unknown model", b"invalid model", b"does not exist",
                           b"not supported", b"no such model", b"unsupported model",
                           b"not available", b"model_not_found")
+# The same for a 403, when the key may not use the model: "not allowed to
+# access model x", "does not have access to model x".
+_MODEL_ACCESS_MARKERS = (b"not allowed", b"have access")
 
 
 def _peek_error_body(resp: "UpstreamResponse") -> tuple[bytes, "UpstreamResponse"]:
@@ -202,6 +205,17 @@ def _is_model_refusal(status: int, error_body: bytes) -> bool:
     # A 400 is also every malformed-request error; only one that names the
     # model AND says it is missing is about the model.
     return b"model" in text and any(marker in text for marker in _MODEL_REFUSAL_MARKERS)
+
+
+def _is_model_missing(status: int, error_body: bytes) -> bool:
+    """Whether a model refusal holds for later requests too. A 403 also comes
+    for one flagged request, a spent key limit or a firewall page, so it has
+    to say that the model is missing or not allowed."""
+    if status != 403:
+        return True
+    text = error_body.lower()
+    return b"model" in text and any(marker in text
+                                    for marker in _MODEL_REFUSAL_MARKERS + _MODEL_ACCESS_MARKERS)
 
 
 def _force_model_body(profile: "Profile", body: bytes) -> Optional[bytes]:
@@ -1871,7 +1885,8 @@ class Gateway:
                 # Only a turn tells: a server that cannot count tokens refuses
                 # that for every model, and serves them all.
                 if is_turn and _is_model_refusal(observation.status_code, error_body):
-                    self._remember_rejected_model(profile, request_model(eco_body))
+                    if _is_model_missing(observation.status_code, error_body):
+                        self._remember_rejected_model(profile, request_model(eco_body))
                     retried = self._maybe_retry_with_default_model(
                         profile, credential, method, path, headers, eco_body, now,
                         parity=pool.settings.model_parity)

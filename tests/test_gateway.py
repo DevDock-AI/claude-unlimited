@@ -2274,6 +2274,46 @@ def test_a_server_that_cannot_count_tokens_keeps_the_model_that_was_asked_for(po
     assert turns == ["big-model"]
 
 
+def _models_asked_for_when_the_first_turn_is_refused(status, error):
+    """Two turns for big-model on an endpoint that refuses it once."""
+    save_pool(Pool(profiles=[Profile(id="a", name="Gateway", kind="api", priority=1, automatic=True,
+                                     enabled=True, base_url="https://gw.example",
+                                     default_model="small-model")]))
+    asked = []
+
+    def transport(req):
+        asked.append(json.loads(req.body)["model"])
+        return fake_response(status, body=error) if len(asked) == 1 else fake_response(200)
+
+    gw = Gateway(transport=transport)
+    body = json.dumps({"model": "big-model", "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert [gw.handle("POST", "/v1/messages", {}, body).status for _ in range(2)] == [200, 200]
+    return asked
+
+
+@pytest.mark.parametrize("error", [
+    b'{"error":{"message":"Your chosen model requires moderation and your input was flagged"}}',
+    b'{"error":{"message":"Budget limit exceeded (weekly limit). $52.00 of $50.00 used."}}',
+    b'{"error":{"message":"Access from your country is not allowed"}}',
+    b"<html><head><title>403 Forbidden</title></head></html>",
+])
+def test_a_403_for_one_request_does_not_give_the_model_up(pool_env, error):
+    """The default model answers that one; the next turn asks for the model
+    the client picked again."""
+    assert _models_asked_for_when_the_first_turn_is_refused(403, error) == ["big-model", "small-model", "big-model"]
+
+
+@pytest.mark.parametrize("status, error", [
+    (403, b'{"error":{"message":"Model Not Available in your region."}}'),
+    (403, b'{"error":{"message":"key not allowed to access model. This key can only access models=[small-model]"}}'),
+    (403, b'{"error":{"message":"Your project does not have access to model `big-model`"}}'),
+    (404, b""),
+])
+def test_a_refusal_of_the_model_itself_is_remembered(pool_env, status, error):
+    assert _models_asked_for_when_the_first_turn_is_refused(status, error) == ["big-model", "small-model", "small-model"]
+
+
 def test_a_multi_model_endpoint_is_not_second_guessed(pool_env):
     """Only a model this endpoint actually refused is rewritten. A gateway
     that serves several models keeps getting exactly what was asked for."""

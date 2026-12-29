@@ -454,8 +454,9 @@ Two optional model fields decide what the endpoint is asked for:
 
 If both are filled, the forced model is always sent first; the default is used only if the
 endpoint refuses the forced one. A refusal is remembered for that profile, so later requests
-go straight to the model that works. A "prompt is too long" error is never mistaken for a
-refused model.
+go straight to the model that works. A 403 that does not say the model is missing or not
+allowed (a flagged request, a spent key limit) moves only that one request to the default
+model. A "prompt is too long" error is never mistaken for a refused model.
 
 For a model server you run yourself, four more optional fields in the profile's edit dialog
 describe its limits:
