@@ -205,6 +205,25 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   out.cli_toggle = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body));
   out.cli_toggle_off_class = els.grokCliToggle.classList.contains('off');
 
+  // "Only my user account": a switch, or a disabled one with the reason beside it.
+  const only = document.getElementById('onlyMyUserToggle');
+  const onlyAttrs = {};
+  only.setAttribute = (k, v) => { onlyAttrs[k] = v; };
+  only.getAttribute = (k) => onlyAttrs[k] ?? null;
+  only.removeAttribute = (k) => { delete onlyAttrs[k]; };
+  out.only_my_user = {};
+  for (const supported of [true, false]) {
+    run(`renderOnlyMyUser(false, ${supported})`);
+    calls.length = 0;
+    await run(`toggleOnlyMyUser()`);
+    out.only_my_user[supported ? 'supported' : 'unsupported'] = {
+      disabled: onlyAttrs['aria-disabled'] ?? null,
+      note: els.onlyMyUserUnsupported.style.display,
+      sent: calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body)),
+      on: !only.classList.contains('off'),
+    };
+  }
+
   run(`_lastProfiles = ${JSON.stringify([grok])}`);
   await run(`refreshCodexCreditsVisibility()`);
   out.visible_with_grok = { cli: els.grokCliSection.style.display };

@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from . import activity, connectors, gemini_models, gpt_windows, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
+from . import activity, connectors, credential_text, gemini_models, gpt_windows, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
 from .config import CONCURRENCY_KINDS, CONFIG_LOCK, Profile, load_pool, save_pool
@@ -227,10 +227,25 @@ def _save_credential(profile_id: str, stored: str) -> None:
         raise ProfileRepositoryError(f"Could not store credential in Keychain: {exc}") from exc
 
 
+def _checked_credential(credential) -> str:
+    """A pasted token or key as it is stored: stripped, and refused when no
+    request could carry it."""
+    credential = credential.strip() if isinstance(credential, str) else ""
+    if len(credential) < 8:
+        raise ValidationError("Credential looks too short — paste the complete token/key.")
+    _check_stored_credential(credential)
+    return credential
+
+
+def _check_stored_credential(stored: str) -> None:
+    problem = credential_text.stored_problem(stored)
+    if problem:
+        raise ValidationError(f"Not saved: {problem}.")
+
+
 def update_credential(profile_id: str, credential: str, *, refresh_token: Optional[str] = None,
                        expires_at: Optional[int] = None) -> None:
-    if not credential or len(credential.strip()) < 8:
-        raise ValidationError("Credential looks too short — paste the complete token/key.")
+    credential = _checked_credential(credential)
 
     # refresh_token/expires_at are passed only for an OAuth credential that
     # came with them (CLI `add-account`, "Import current login"). A manually
@@ -334,8 +349,10 @@ def create_profile(
     )
     if priority is not None:
         _validate_field_types(priority=priority)
-    if not credential or len(credential.strip()) < 8:
-        raise ValidationError("Credential looks too short — paste the complete token/key.")
+    if credential_already_encoded:
+        _check_stored_credential(credential)
+    else:
+        credential = _checked_credential(credential)
     if priority is None:
         # Slot a new Profile in after the existing ones. Without this, a
         # caller that computes no priority would tie with whatever already
@@ -460,6 +477,7 @@ def upsert_codex_profile(*, name: str, account_id: str, encoded_credential: str,
 
     encoded_credential must already be openai_credential.encode()'s output;
     this function stores it as-is rather than building the blob."""
+    _check_stored_credential(encoded_credential)
     cred = openai_credential.decode(encoded_credential)
     key = openai_credential.subscription_key(account_id, cred.id_token)
     subscriptions = [p for p in load_pool().profiles if p.kind == "codex" and p.auth_mode == "chatgpt_subscription"]
@@ -490,6 +508,7 @@ def upsert_grok_profile(*, name: str, user_id: str, encoded_credential: str,
     """The grok-kind analogue of upsert_codex_profile(), deduped on the xAI
     user id scoped to kind grok, so an identifier that happens to equal a
     Claude or ChatGPT account id can never overwrite that account's credential."""
+    _check_stored_credential(encoded_credential)
     existing = find_by_account_uuid(user_id, kind="grok")
     if existing is not None:
         update_credential_raw(existing.id, encoded_credential)

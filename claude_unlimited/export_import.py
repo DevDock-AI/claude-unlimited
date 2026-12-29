@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from . import activity as activity_module
+from . import credential_text
 from . import oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .profiles import _same_chatgpt_user, update_credential_raw, validate_auth_mode
 from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, normalize_server_limits, save_pool
@@ -217,6 +218,15 @@ def _save_credential(profile_id: str, item: dict) -> None:
         raise ExportImportError(f"Could not store the credential of {item['name']!r}: {exc}") from exc
 
 
+def _with_checked_credential(item: dict) -> dict:
+    credential = item.get("credential")
+    credential = credential.strip() if isinstance(credential, str) else credential
+    problem = credential_text.stored_problem(credential)
+    if problem:
+        raise ExportImportError(f"Profile {item.get('name')!r} in this bundle cannot be imported: {problem}.")
+    return {**item, "credential": credential}
+
+
 def apply_import(
     parsed: ParsedBundle,
     *,
@@ -245,8 +255,14 @@ def apply_import(
         # that refused settings leave those alone too.
         incoming = {k: v for k, v in parsed.settings.items() if k in Settings.__dataclass_fields__}
         incoming = validated_settings_changes(incoming)
+        # Who may connect is this computer's own choice. A bundle from elsewhere
+        # must neither lock its owner out nor quietly open the daemon again.
+        incoming.pop("only_my_user", None)
 
     if import_profiles:
+        # Every credential is read before the first one is stored, so a bad one
+        # leaves nothing half imported.
+        incoming_profiles = [_with_checked_credential(item) for item in parsed.profiles]
         # Stored only after every row has passed: a login replaced by a bundle
         # that is then refused is gone.
         credentials = {}
@@ -255,7 +271,7 @@ def apply_import(
             # Scoped by kind and auth_mode: a Claude login and a ChatGPT one
             # (or a ChatGPT key) can store the same id without being one account.
             by_account = {(p.kind, p.auth_mode, p.account_uuid): p for p in pool.profiles if p.account_uuid}
-            for item in parsed.profiles:
+            for item in incoming_profiles:
                 # A bundle is a file from somewhere else, so it gets the same
                 # auth_mode rule a create or a PATCH gets: a Grok Profile can
                 # only be grok_subscription. Raising rather than dropping the
