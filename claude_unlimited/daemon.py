@@ -895,6 +895,12 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         token = self.headers.get("X-CSRF-Token", "")
         # compare_digest raises on a non-ASCII str, which is simply a wrong one
         if not token.isascii() or not secrets.compare_digest(token, _CSRF_TOKEN):
+            # The body first: closed over unread bytes, the connection is reset
+            # and the page never sees the answer that makes it reload.
+            try:
+                self._read_body(0)
+            except ValueError:
+                pass
             self._send_json(403, {"error": "csrf", "message": "Missing or invalid X-CSRF-Token header."})
             return False
         return True
