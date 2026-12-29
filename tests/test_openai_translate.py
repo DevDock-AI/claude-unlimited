@@ -191,6 +191,76 @@ def test_a_server_tool_with_no_openai_equivalent_is_dropped():
     assert out["tools"][0]["name"] == "Bash"
 
 
+@pytest.mark.parametrize("kind, name", [
+    ("code_execution_20250825", "code_execution"),
+    ("tool_search_tool_regex_20251119", "tool_search_tool_regex"),
+    ("advisor_20260301", "advisor"),
+])
+def test_forcing_a_dropped_server_tool_falls_back_to_auto(kind, name):
+    body = {"messages": [], "tools": [{"type": kind, "name": name}, {"name": "Bash", "input_schema": {}}],
+            "tool_choice": {"type": "tool", "name": name}}
+    out = anthropic_request_to_openai(body, TARGET)
+    assert [t["name"] for t in out["tools"]] == ["Bash"]
+    assert out["tool_choice"] == "auto"
+
+
+def test_requiring_a_tool_when_all_were_dropped_falls_back_to_auto():
+    out = anthropic_request_to_openai({
+        "messages": [], "tools": [{"type": "web_fetch_20260209", "name": "web_fetch"}],
+        "tool_choice": {"type": "any"}}, TARGET)
+    assert "tools" not in out
+    assert out["tool_choice"] == "auto"
+
+
+def test_a_clients_own_tool_with_a_server_tools_name_can_be_forced():
+    out = anthropic_request_to_openai({
+        "messages": [], "tools": [{"name": "code_execution", "input_schema": {"type": "object"}}],
+        "tool_choice": {"type": "tool", "name": "code_execution"}}, TARGET)
+    assert out["tool_choice"] == {"type": "function", "name": "code_execution"}
+
+
+def test_the_bash_tool_is_given_its_published_schema():
+    out = anthropic_request_to_openai({"messages": [], "tools": [{"type": "bash_20250124", "name": "bash"}]}, TARGET)
+    tool, = out["tools"]
+    assert tool["name"] == "bash" and tool["description"]
+    assert set(tool["parameters"]["properties"]) == {"command", "restart"}
+
+
+@pytest.mark.parametrize("kind, name, commands", [
+    ("text_editor_20250124", "str_replace_editor", ["view", "create", "str_replace", "insert", "undo_edit"]),
+    ("text_editor_20250429", "str_replace_based_edit_tool", ["view", "create", "str_replace", "insert"]),
+    ("text_editor_20250728", "str_replace_based_edit_tool", ["view", "create", "str_replace", "insert"]),
+])
+def test_the_text_editor_is_given_its_published_schema(kind, name, commands):
+    out = anthropic_request_to_openai({
+        "messages": [], "tools": [{"type": kind, "name": name, "max_characters": 10000}]}, TARGET)
+    tool, = out["tools"]
+    assert tool["name"] == name and tool["description"]
+    fields = tool["parameters"]["properties"]
+    assert set(fields) == {"command", "path", "view_range", "file_text", "old_str", "new_str",
+                           "insert_line", "insert_text"}
+    assert fields["command"]["enum"] == commands
+    assert tool["parameters"]["required"] == ["command", "path"]
+
+
+def test_a_schema_the_client_sends_is_kept():
+    schema = {"type": "object", "properties": {"cmd": {"type": "string"}}}
+    out = anthropic_request_to_openai({"messages": [], "tools": [
+        {"type": "bash_20250124", "name": "bash", "description": "mine", "input_schema": schema}]}, TARGET)
+    assert (out["tools"][0]["description"], out["tools"][0]["parameters"]) == ("mine", schema)
+
+
+@pytest.mark.parametrize("choice, parallel", [
+    (None, True),
+    ({"type": "auto"}, True),
+    ({"type": "auto", "disable_parallel_tool_use": True}, False),
+    ({"type": "any", "disable_parallel_tool_use": True}, False),
+])
+def test_one_tool_call_at_a_time_is_passed_on(choice, parallel):
+    out = anthropic_request_to_openai({"messages": [], "tool_choice": choice}, TARGET)
+    assert out["parallel_tool_calls"] is parallel
+
+
 def test_ordinary_client_tools_are_untouched_by_the_server_tool_path():
     out = anthropic_request_to_openai({"messages": [], "tools": [
         {"name": "Bash", "description": "run", "input_schema": {"type": "object", "properties": {}}},

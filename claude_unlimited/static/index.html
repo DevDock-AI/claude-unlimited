@@ -14,7 +14,7 @@
   :root {
     --bg: #0A0A0C; --bg-rail: #0E0E11; --bg-panel: #131316; --bg-panel-alt: #1B1B20; --bg-field: #0E0F12;
     --border: rgba(255,255,255,0.08); --border-soft: rgba(255,255,255,0.05);
-    --text: #F2F2F3; --text-dim: #9A9AA1; --text-faint: #6E6E76;
+    --text: #F2F2F3; --text-dim: #9A9AA1; --text-faint: #86868F;
     --accent: #43C6FF; --accent-ink: #04141F; --accent-soft: rgba(67,198,255,0.14); --accent-border: rgba(67,198,255,0.4);
     --warn: #FFB020; --warn-soft: rgba(255,176,32,0.14); --warn-border: rgba(255,176,32,0.32);
     --good: #35D07F; --good-soft: rgba(53,208,127,0.14);
@@ -31,14 +31,14 @@
   html.light-theme, .app.light-theme {
     --bg: #F5F6F8; --bg-rail: #FFFFFF; --bg-panel: #FFFFFF; --bg-panel-alt: #F1F2F4; --bg-field: #FFFFFF;
     --border: rgba(0,0,0,0.1); --border-soft: rgba(0,0,0,0.06);
-    --text: #14151A; --text-dim: #5B5F66; --text-faint: #8A8F98;
-    --accent: #0B78B4; --accent-ink: #FFFFFF; --accent-soft: rgba(11,120,180,0.12); --accent-border: rgba(11,120,180,0.35);
-    --warn: #B3690A; --warn-soft: rgba(179,105,10,0.12); --warn-border: rgba(179,105,10,0.3);
-    --good: #1C8A3E; --good-soft: rgba(28,138,62,0.12);
-    --bad: #D42B2B; --bad-soft: rgba(212,43,43,0.1); --bad-border: rgba(212,43,43,0.3);
-    --codex: #0E8F80; --codex-soft: rgba(14,143,128,0.12); --codex-border: rgba(14,143,128,0.32);
+    --text: #14151A; --text-dim: #5B5F66; --text-faint: #686D75;
+    --accent: #09669B; --accent-ink: #FFFFFF; --accent-soft: rgba(11,120,180,0.12); --accent-border: rgba(11,120,180,0.35);
+    --warn: #8C5108; --warn-soft: rgba(179,105,10,0.12); --warn-border: rgba(179,105,10,0.3);
+    --good: #176E32; --good-soft: rgba(28,138,62,0.12);
+    --bad: #BB2424; --bad-soft: rgba(212,43,43,0.1); --bad-border: rgba(212,43,43,0.3);
+    --codex: #096B60; --codex-soft: rgba(14,143,128,0.12); --codex-border: rgba(14,143,128,0.32);
     --grok: #3A3D45; --grok-soft: rgba(58,61,69,0.1); --grok-border: rgba(58,61,69,0.3);
-    --gemini: #1A73E8; --gemini-soft: rgba(26,115,232,0.12); --gemini-border: rgba(26,115,232,0.34);
+    --gemini: #155FC1; --gemini-soft: rgba(26,115,232,0.12); --gemini-border: rgba(26,115,232,0.34);
     --track: #E7E9EC; --track-marker: rgba(0,0,0,0.35); --chip-off: #DDE0E4; --knob-on: #FFFFFF;
   }
   body {
@@ -290,7 +290,7 @@
   .plan-badge.codex { color: var(--codex); background: var(--codex-soft); border: 1px solid var(--codex-border); }
   .plan-badge.grok { color: var(--grok); background: var(--grok-soft); border: 1px solid var(--grok-border); }
   .plan-badge.gemini { color: var(--gemini); background: var(--gemini-soft); border: 1px solid var(--gemini-border); }
-  .plan-badge.pro { color: #0B7FA8; background: rgba(67,198,255,0.16); border: 1px solid rgba(67,198,255,0.3); }
+  .plan-badge.pro { color: #3BAFE0; background: rgba(67,198,255,0.16); border: 1px solid rgba(67,198,255,0.3); }
   html.light-theme .plan-badge.pro, .app.light-theme .plan-badge.pro { color: #085E80; }
   .plan-badge.pro .spark { position: absolute; width: 3px; height: 3px; border-radius: 50%; background: #6FE0FF;
                             box-shadow: 0 0 4px 1px #6FE0FF; opacity: 0; }
@@ -432,6 +432,9 @@
     .set-layout { grid-template-columns: 1fr; }
     .set-nav { position: static; flex-direction: row; overflow-x: auto; }
     .set-nav-item { white-space: nowrap; }
+    .set-panes .seg-row, .section-head.with-actions { flex-wrap: wrap; }
+    .set-panes .seg-row .seg-btn { flex-basis: auto; white-space: normal; }
+    .set-panes .section-actions { flex-shrink: 1; }
   }
   .section-head { padding: 16px 20px; border-bottom: 1px solid var(--border); }
   /* Opt-in, NOT applied to every head: most heads stack a title above a
@@ -506,6 +509,7 @@
   .type-card.sel { border-color: var(--accent-border); background: var(--accent-soft); }
   .type-icon { width: 28px; height: 28px; border-radius: 8px; background: var(--bg-field); display: flex; align-items: center; justify-content: center; color: var(--text-dim); }
   .type-card.sel .type-icon { color: var(--accent); }
+  .type-card.sel .type-desc { color: var(--text-dim); }
   .type-icon svg { width: 14px; height: 14px; }
   .type-name { font-size: var(--fs-body); font-weight: 700; }
   .type-desc { font-size: var(--fs-micro); color: var(--text-faint); line-height: 1.4; }
@@ -529,6 +533,9 @@
   .model-map-table tr:last-child td { border-bottom: none; }
   /* The parity table's first column is now an editable Claude-model dropdown,
      not bold static text — let the select-input style stand. */
+  /* Up to eight columns of selects: with ChatGPT, Grok and Gemini accounts the
+     table is wider than its card on any screen, and .section clips. */
+  .parity-scroll { overflow-x: auto; }
   #parityTable td:first-child { font-weight: 400; }
   #parityTable td:last-child { width: 1%; white-space: nowrap; text-align: right; }
   .parity-del { display: inline-flex; align-items: center; justify-content: center;
@@ -693,7 +700,7 @@
   .parity-del:hover { background: var(--bad); color: #fff; border-color: var(--bad); }
   #parityAddBtn { background: var(--good-soft); color: var(--good); border-color: var(--good);
     font-weight: 600; transition: background .12s, color .12s; }
-  #parityAddBtn:hover { background: var(--good); color: #05130B; }
+  #parityAddBtn:hover { background: var(--good); color: var(--accent-ink); }
 
   .field-group { display: flex; flex-direction: column; gap: 7px; }
   .field-label { font-size: var(--fs-micro); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-faint); }
@@ -723,7 +730,7 @@
   /* The Detail modal's codex-only fields sit in one block rather than
      .modal-body's rows, so they need the same 18px rhythm the rest of the
      modal uses (see #manualPane, #importPane above). */
-  #pd_codex_fields { display: flex; flex-direction: column; gap: 18px; }
+  #pd_codex_fields, #pd_concurrency_fields { display: flex; flex-direction: column; gap: 18px; }
   /* The static mapping table is reference material, not a control: a tinted,
      bordered block (same idea as .code-row) sets it apart, reusing the
      .advanced-toggle/.advanced-body disclosure collapsed by default. */
@@ -752,7 +759,7 @@
   .checkbox.on, .checkbox.warn-on { color: var(--accent-ink); }
   .checkbox.on svg, .checkbox.warn-on svg { display: block; }
   .checkbox.on { background: var(--accent); border-color: var(--accent); }
-  .checkbox.warn-on { background: var(--warn); border-color: var(--warn); color: #2B1B00; }
+  .checkbox.warn-on { background: var(--warn); border-color: var(--warn); }
   .check-text { display: flex; flex-direction: column; gap: 2px; flex: 1; }
   .check-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .check-title { font-size: var(--fs-body); font-weight: 700; }
@@ -960,7 +967,7 @@
   .chart-card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
   .chart-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
   .chart-title { font-size: var(--fs-micro); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-faint); }
-  .chart-title-note { text-transform: none; font-weight: 400; letter-spacing: normal; opacity: .72; }
+  .chart-title-note { text-transform: none; font-weight: 400; letter-spacing: normal; }
   .mini-chart-toggle { display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--bg-field); border: 1px solid var(--border); flex-shrink: 0; }
   .mini-chart-opt { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 5px; color: var(--text-faint); cursor: pointer; transition: background 120ms ease, color 120ms ease; }
   .mini-chart-opt svg { width: 12px; height: 12px; }
@@ -1392,6 +1399,7 @@
       </div>
     </div>
     <div class="activity-panel" id="activityList"><div class="empty" data-i18n="empty.loading">Loading…</div></div>
+    <button type="button" class="btn" id="activityOlderBtn" data-i18n="activity.load_older" style="display:none;margin:12px 0 64px;">Load older</button>
   </div>
 
   <div class="view" data-view-panel="settings" id="view-settings" style="display:none">
@@ -1643,20 +1651,22 @@
           <div class="banner-btn" id="parityAddMissingBtn" data-i18n="settings.parity.add_missing">Add them</div>
         </div>
         <div class="field-sub" data-i18n="settings.parity.desc">The models listed here are exactly what Claude Code's model picker offers for Codex-served sessions. Each row maps a Claude model to a Codex model and reasoning effort; the Claude effort applies when a Claude account serves the request.</div>
-        <table class="model-map-table" id="parityTable">
-          <thead><tr>
-            <th data-i18n="settings.parity.col_claude_model">Claude model</th>
-            <th data-i18n="settings.parity.col_claude_effort">Claude effort</th>
-            <th data-i18n="modal.add_profile.codex_mapping_col_openai">OpenAI/Codex model</th>
-            <th data-i18n="settings.parity.col_codex_effort">Codex effort</th>
-            <th id="parityGrokModelTh" style="display:none" data-i18n="settings.grok_parity.col_model">Grok model</th>
-            <th id="parityGrokEffortTh" style="display:none" data-i18n="settings.grok_parity.col_effort">Grok effort</th>
-            <th id="parityGeminiModelTh" style="display:none" data-i18n="settings.gemini_parity.col_model">Gemini model</th>
-            <th id="parityGeminiEffortTh" style="display:none" data-i18n="settings.gemini_parity.col_effort">Gemini effort</th>
-            <th aria-hidden="true"></th>
-          </tr></thead>
-          <tbody id="parityRows"></tbody>
-        </table>
+        <div class="parity-scroll">
+          <table class="model-map-table" id="parityTable">
+            <thead><tr>
+              <th data-i18n="settings.parity.col_claude_model">Claude model</th>
+              <th data-i18n="settings.parity.col_claude_effort">Claude effort</th>
+              <th data-i18n="modal.add_profile.codex_mapping_col_openai">OpenAI/Codex model</th>
+              <th data-i18n="settings.parity.col_codex_effort">Codex effort</th>
+              <th id="parityGrokModelTh" style="display:none" data-i18n="settings.grok_parity.col_model">Grok model</th>
+              <th id="parityGrokEffortTh" style="display:none" data-i18n="settings.grok_parity.col_effort">Grok effort</th>
+              <th id="parityGeminiModelTh" style="display:none" data-i18n="settings.gemini_parity.col_model">Gemini model</th>
+              <th id="parityGeminiEffortTh" style="display:none" data-i18n="settings.gemini_parity.col_effort">Gemini effort</th>
+              <th aria-hidden="true"></th>
+            </tr></thead>
+            <tbody id="parityRows"></tbody>
+          </table>
+        </div>
         <div class="field-row">
           <div class="btn" id="parityAddBtn" data-i18n="settings.parity.add_row">+ Add model</div>
         </div>
@@ -1914,7 +1924,7 @@
               <li data-i18n="settings.eco.safety.fails_open">If anything inside ECO fails, the original request is sent. ECO can never be the reason a request fails.</li>
             </ul>
           </div>
-          <div class="routing-note" data-i18n="settings.eco.measured">How savings are counted: the bytes removed are exact, recorded per request. Tokens are estimated from what that same request was actually billed, and cost from that model's input price — Statistics marks both as approximate.</div>
+          <div class="routing-note" data-i18n="settings.eco.measured">How savings are counted: the bytes removed are exact, recorded per request. Tokens are estimated from what that same request was actually billed, and cost from the mix of input and cache prices that request paid — Statistics marks both as approximate.</div>
         </div>
       </div>
     </div>
@@ -3012,6 +3022,18 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+      <div id="pd_concurrency_fields" style="display:none">
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.max_concurrency_label">Requests at once (optional)</div>
+          <input class="text-input mono" id="pd_max_concurrency_input" type="number" min="1" step="1" placeholder="4">
+          <div class="field-help" data-i18n="modal.detail.max_concurrency_help">How many requests this profile is sent at the same time. One more waits up to two minutes for a free slot, then gets an error saying all slots are busy.</div>
+        </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.background_max_concurrency_label">Of which subagents (optional)</div>
+          <input class="text-input mono" id="pd_background_max_concurrency_input" type="number" min="1" step="1" placeholder="2">
+          <div class="field-help" data-i18n="modal.detail.background_max_concurrency_help">How many of those slots subagents may hold at once, so subagents alone can never fill every slot. Lower than the number above.</div>
         </div>
       </div>
       <div id="pd_grok_fields" style="display:none">

@@ -129,6 +129,9 @@ function setLiveHtml(el, html, onRendered) {
 
   const template = document.createElement('template');
   template.innerHTML = html;
+  // Morphing drops every attribute the new markup lacks, so the keyboard
+  // semantics have to be in it, or a redrawn row loses them.
+  applyA11ySemantics(template.content);
 
   if (isFirstRender || prefersReducedMotion()) {
     // Nothing to visually preserve yet (or reduced-motion preference set) —
@@ -481,14 +484,19 @@ function wireCursorGlow() {
 const INTERACTIVE_SELECTOR = [
   '.rail-item', '.btn', '.seg-btn', '.toggle', '.mini-chart-opt', '.mini-metric-opt',
   '.copy-btn', '.kebab-btn', '.set-nav-item', '.toast-close',
+  '.rail-lang', '.rail-widget', '.filter-chip', '.threshold-chip', '.seg2-item',
+  '.select-input', '.select-pop-item', '.menu-item', '.type-card', '.stepper-btn',
+  '.advanced-toggle', '.close-btn', '.banner-btn', '.checkbox', '.dropzone', '.file-change',
 ].join(',');
 
 // A toggle is a switch, not a button: a screen reader has to be able to say
-// whether it is on, which role="button" cannot express.
+// whether it is on, which role="button" cannot express. The same goes for the
+// checkboxes, whose click is handled by the row around them.
 const SWITCH_SELECTOR = '.toggle';
+const CHECKBOX_SELECTOR = '.checkbox';
 
 function applyA11ySemantics(root) {
-  const scope = root && root.nodeType === 1 ? root : document;
+  const scope = root && root.querySelectorAll ? root : document;
   const nodes = [];
   if (scope.matches && scope.matches(INTERACTIVE_SELECTOR)) nodes.push(scope);
   if (scope.querySelectorAll) nodes.push(...scope.querySelectorAll(INTERACTIVE_SELECTOR));
@@ -499,10 +507,12 @@ function applyA11ySemantics(root) {
       // the source of truth for aria-checked.
       el.setAttribute('aria-checked', el.classList.contains('off') ? 'false' : 'true');
     }
+    const isCheckbox = el.matches(CHECKBOX_SELECTOR);
+    if (isCheckbox) el.setAttribute('aria-checked', el.classList.contains('on') ? 'true' : 'false');
     // A real <button> already has all of this; adding role/tabindex to one is
     // noise at best and wrong at worst.
     if (el.tagName === 'BUTTON') continue;
-    if (!el.hasAttribute('role')) el.setAttribute('role', isSwitch ? 'switch' : 'button');
+    if (!el.hasAttribute('role')) el.setAttribute('role', isSwitch ? 'switch' : isCheckbox ? 'checkbox' : 'button');
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
   }
 }
@@ -513,7 +523,7 @@ function applyA11ySemantics(root) {
 // `.field-group` holding a `.field-label` div next to its input, which looks
 // right and says nothing to a screen reader. Rather than restructure the
 // markup, point each input at the label text that is already there.
-const LABELLABLE_SELECTOR = 'input:not([type=hidden]), select, textarea';
+const LABELLABLE_SELECTOR = 'input:not([type=hidden]), select, textarea, .checkbox';
 
 function applyInputLabels(root) {
   const scope = root && root.nodeType === 1 ? root : document;
@@ -526,7 +536,8 @@ function applyInputLabels(root) {
     if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby')) continue;
     if (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) continue;
 
-    const label = el.closest('.field-group, .field-row, .input-row')?.querySelector('.field-label, .field-title');
+    const label = el.closest('.field-group, .field-row, .input-row, .check-row')
+      ?.querySelector('.field-label, .field-title, .check-title');
     if (label) {
       if (!label.id) label.id = `lbl-${Math.random().toString(36).slice(2, 9)}`;
       el.setAttribute('aria-labelledby', label.id);
@@ -551,6 +562,26 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   el.click();
 });
+
+// A popup is appended to the end of <body>, far from the control that opened
+// it in the tab order. So the focus moves into it, the arrow keys move through
+// it, and Escape or Tab closes it and goes back to that control.
+function wirePopupKeys(pop, anchor, close) {
+  const items = [...pop.querySelectorAll('[tabindex]')];
+  pop.addEventListener('keydown', (e) => {
+    const at = items.indexOf(document.activeElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (next !== undefined) {
+      e.preventDefault();
+      items[(next + items.length) % items.length].focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.stopPropagation();   // Escape would also close the dialog underneath
+      close();
+      anchor.focus({ preventScroll: true });   // Tab then moves on from there
+    }
+  });
+  (items.find((item) => item.classList.contains('sel')) || items[0])?.focus();
+}
 
 // Re-apply to anything JS renders, and keep aria-checked in step with the
 // `.off` class that the toggles actually use.
@@ -1108,7 +1139,7 @@ async function loadStats(opts = {}) {
   // readout sticks. Only re-render when the payload actually changed.
   const fingerprint = JSON.stringify([
     _statsRange, data.totals, (data.buckets || []).map((b) => [b.date || b.label, b.cost_usd]),
-    (data.series || []).map((s) => [s.kind, s.points]),
+    (data.series || []).map((s) => [s.kind, s.points]), data.unsaved,
   ]);
   if (fingerprint === _statsFingerprint && _statsPlot) return;
   _statsFingerprint = fingerprint;
@@ -1120,7 +1151,12 @@ async function loadStats(opts = {}) {
   const peak = Math.max(...(data.buckets || []).map((b) => b.cost_usd || 0), 0);
   const began = data.history_begins ? new Date(data.history_begins).toLocaleDateString() : null;
 
+  const unsaved = data.unsaved || {};
+  const missing = [['stats.rows_waiting', unsaved.waiting], ['stats.rows_dropped', unsaved.dropped]]
+    .filter(([, n]) => n).map(([key, n]) => t(key).replace('{n}', n)).join(' ');
+
   setLiveHtml(el, `
+    ${missing ? `<div class="stats-note" style="margin:0 0 12px">${esc(missing)}</div>` : ''}
     <div class="stats-hero">
       <div class="panel">
         <div class="panel-title">${esc(t('stats.total'))}</div>
@@ -2073,9 +2109,10 @@ function openProfileKebabMenu(anchorBtn, profileId) {
 
   const pop = document.createElement('div');
   pop.className = 'menu-pop';
+  pop.setAttribute('role', 'menu');
   pop.innerHTML = items.map((it) => it.divider
     ? '<div class="menu-divider"></div>'
-    : `<div class="menu-item ${it.danger ? 'danger' : ''}" data-menu-action="${it.action}" ${it.title ? `title="${esc(it.title)}"` : ''}>
+    : `<div class="menu-item ${it.danger ? 'danger' : ''}" role="menuitem" tabindex="-1" data-menu-action="${it.action}" ${it.title ? `title="${esc(it.title)}"` : ''}>
          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${it.icon}</svg>
          ${esc(it.label)}
        </div>`
@@ -2086,11 +2123,14 @@ function openProfileKebabMenu(anchorBtn, profileId) {
   pop.style.top = `${window.scrollY + rect.bottom + 6}px`;
   pop.style.left = `${Math.min(window.scrollX + rect.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 12)}px`;
 
+  wirePopupKeys(pop, anchorBtn, closeKebabMenu);
   pop.querySelectorAll('[data-menu-action]').forEach((item) => {
     item.addEventListener('click', async (e) => {
       e.stopPropagation();
       const action = item.dataset.menuAction;
       closeKebabMenu();
+      // Before the action, so that a dialog it opens gives the focus back here.
+      anchorBtn.focus({ preventScroll: true });
       if (action === 'edit') openProfileDetailModal(profileId);
       if (action === 'activity') switchView('activity');
       if (action === 'toggle') {
@@ -2212,7 +2252,12 @@ async function submitConfirmModal() {
   }
   const cb = _confirmCallback;
   closeConfirmModal();
-  if (cb) await cb();
+  if (!cb) return;
+  try {
+    await cb();
+  } catch (e) {
+    showToast('error', t('toast.action_failed'), e.message);
+  }
 }
 
 // ---- Profile Detail modal ----
@@ -2264,6 +2309,9 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_budget_input').value = p.monthly_budget_cap != null ? p.monthly_budget_cap.toFixed(2) : '';
   document.getElementById('pd_context_window_input').value = p.context_window != null ? p.context_window : '';
   document.getElementById('pd_max_output_tokens_input').value = p.max_output_tokens != null ? p.max_output_tokens : '';
+  document.getElementById('pd_concurrency_fields').style.display = isApi || isCodex ? '' : 'none';
+  document.getElementById('pd_max_concurrency_input').value = p.max_concurrency != null ? p.max_concurrency : '';
+  document.getElementById('pd_background_max_concurrency_input').value = p.background_max_concurrency != null ? p.background_max_concurrency : '';
 
   document.getElementById('pd_codex_fields').style.display = isCodex ? '' : 'none';
   if (isCodex) loadCodexMapping();
@@ -2415,6 +2463,12 @@ async function saveProfileDetail() {
     payload.context_window = rawWindow === '' ? null : Math.round(Number(rawWindow));
     const rawOutput = document.getElementById('pd_max_output_tokens_input').value.trim();
     payload.max_output_tokens = rawOutput === '' ? null : Math.round(Number(rawOutput));
+  }
+  if (isApi || isCodex) {
+    const rawSlots = document.getElementById('pd_max_concurrency_input').value.trim();
+    payload.max_concurrency = rawSlots === '' ? null : Math.round(Number(rawSlots));
+    const rawSubagentSlots = document.getElementById('pd_background_max_concurrency_input').value.trim();
+    payload.background_max_concurrency = rawSubagentSlots === '' ? null : Math.round(Number(rawSubagentSlots));
   }
   if (isCodex) {
     payload.codex_model = document.getElementById('pd_codex_model').dataset.value || null;
@@ -2918,13 +2972,17 @@ function renderActivityFilters() {
     chip.addEventListener('click', () => {
       _activityFilter = chip.dataset.filter || null;
       renderActivityFilters();
+      applyA11ySemantics(el);
+      el.querySelector('.filter-chip.on').focus({ preventScroll: true });   // the picked chip is a new node
       loadActivity();
     });
   });
 }
 
+const ACTIVITY_PAGE = 200;
+
 function activityQueryParams() {
-  const params = new URLSearchParams({ limit: '200' });
+  const params = new URLSearchParams({ limit: ACTIVITY_PAGE });
   if (_activityFilter) params.set('category', _activityFilter);
   const since = document.getElementById('activitySince');
   const until = document.getElementById('activityUntil');
@@ -2936,13 +2994,31 @@ function activityQueryParams() {
   return params;
 }
 
-async function loadActivity(opts = {}) {
+let _activityEvents = [];
+let _activityOlder = false;   // older pages are open: the live poll leaves the list alone
+let _activityLoad = 0;        // counts loads, so that an answer overtaken by a newer one is dropped
+
+async function loadActivity(opts = {}, older = false) {
+  if (opts.signal && _activityOlder) return;
+  _activityOlder = older;
+  const load = ++_activityLoad;
   const el = document.getElementById('activityList');
+  const params = activityQueryParams();
+  if (older) params.set('before', _activityEvents.at(-1).id);
   try {
-    const { events } = await api(`/api/activity?${activityQueryParams()}`, opts);
-    renderActivityFeed(el, events, false);
+    const { events } = await api(`/api/activity?${params}`, opts);
+    if (load !== _activityLoad) return;
+    _activityEvents = older ? _activityEvents.concat(events) : events;
+    renderActivityFeed(el, _activityEvents, false);
+    document.getElementById('activityOlderBtn').style.display = events.length < ACTIVITY_PAGE ? 'none' : 'block';
   } catch (e) {
-    if (e.name === 'AbortError') return;
+    if (e.name === 'AbortError' || load !== _activityLoad) return;
+    if (older) {
+      _activityOlder = _activityEvents.length > ACTIVITY_PAGE;
+      showToast('error', t('empty.activity_load_error_prefix'), e.message);
+      return;
+    }
+    document.getElementById('activityOlderBtn').style.display = 'none';
     setLiveHtml(el, `<div class="empty">${esc(t('empty.activity_load_error_prefix'))} ${esc(e.message)}</div>`);
   }
 }
@@ -2994,7 +3070,8 @@ function setupSelectInput(el, options, onChange) {
     el.classList.add('open');
     const pop = document.createElement('div');
     pop.className = 'select-pop';
-    pop.innerHTML = el._cuOptions.map((o) => `<div class="select-pop-item ${o.value === el.dataset.value ? 'sel' : ''}" data-value="${esc(o.value)}">${esc(o.label)}</div>`).join('');
+    pop.setAttribute('role', 'listbox');
+    pop.innerHTML = el._cuOptions.map((o) => `<div class="select-pop-item ${o.value === el.dataset.value ? 'sel' : ''}" role="option" tabindex="-1" aria-selected="${o.value === el.dataset.value}" data-value="${esc(o.value)}">${esc(o.label)}</div>`).join('');
     // Appended to <body> as position:fixed rather than nested inside `el`:
     // a trigger inside an overflow:hidden card (.section, .table) would
     // otherwise have its popup clipped by that ancestor.
@@ -3020,9 +3097,11 @@ function setupSelectInput(el, options, onChange) {
         el.dataset.value = item.dataset.value;
         el._cuRenderValue();
         closeAllSelectPops();
+        el.focus({ preventScroll: true });
         onChange(item.dataset.value);
       });
     });
+    wirePopupKeys(pop, el, closeAllSelectPops);
   });
 }
 
@@ -3317,8 +3396,12 @@ async function loadSettings() {
 
 async function sendTestNotification() {
   try {
-    await api('/api/notifications/test', { method: 'POST', body: '{}' });
-    showToast('success', t('toast.test_notification_sent'), t('toast.test_notification_sub'));
+    const result = await api('/api/notifications/test', { method: 'POST', body: '{}' });
+    if (result.sent) {
+      showToast('success', t('toast.test_notification_sent'), t('toast.test_notification_sub'));
+    } else {
+      showToast('error', t('toast.test_notification_failed'), t('toast.test_notification_not_sent'));
+    }
   } catch (e) {
     showToast('error', t('toast.test_notification_failed'), e.message);
   }
@@ -4574,6 +4657,7 @@ setupSelectInput(document.getElementById('profileSortSelect'), PROFILE_SORT_OPTI
 
 // Activity page: export + date range
 document.getElementById('activityExportBtn').addEventListener('click', exportActivityLog);
+document.getElementById('activityOlderBtn').addEventListener('click', () => loadActivity({}, true));
 document.getElementById('activitySince').addEventListener('change', loadActivity);
 document.getElementById('activityUntil').addEventListener('change', loadActivity);
 document.getElementById('activityDateClearBtn').addEventListener('click', clearActivityDateRange);

@@ -17,6 +17,7 @@ import http.client
 import json
 import uuid
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -427,28 +428,25 @@ _MODEL_TIER_IDS = {
     "HAIKU": "claude-haiku-5-5",
 }
 
-_FABLE_FALLBACK_ID = _MODEL_TIER_IDS["FABLE"]
 
-
-def _newest_fable_id(catalogue=None) -> str:
-    """The Fable tier id the picker should claim: the newest Fable in the model
-    catalogue (live if loaded, else the offline cache / vendored snapshot),
-    never older than _FABLE_FALLBACK_ID. Claude Code moves its native Fable
-    default to each new point release, and claiming a stale id would add a
-    SECOND Fable entry beside the native one — the same duplicate described
-    above. Sonnet/Haiku stay pinned to the ids in _MODEL_TIER_IDS (Sonnet 5.5 /
-    Haiku 5.5; see openai_models._MODEL_MAP). Never raises."""
+def _newest_tier_id(tier: str, catalogue=None) -> str:
+    """The id the picker should claim for a tier: the newest of its family in
+    the model catalogue (live if loaded, else the offline cache / vendored
+    snapshot), never older than _MODEL_TIER_IDS. Claude Code moves a tier's
+    native default to each new point release, and claiming a stale id would add
+    a SECOND entry beside the native one — the same duplicate described above.
+    Only plain releases count: an id with more behind the version is a variant,
+    not what a tier defaults to. Never raises."""
     from . import model_catalogue
     try:
         cat = catalogue or model_catalogue.current() or model_catalogue._load_offline()
-        ids = [m.id for m in (cat.anthropic if cat else ())
-               if model_catalogue.base_id(m.id).lower().startswith("claude-fable-")]
+        ids = [model_catalogue.base_id(m.id) for m in (cat.anthropic if cat else ())]
     except Exception:
         ids = []
-    best = _FABLE_FALLBACK_ID
+    release = re.compile(_MODEL_TIER_FAMILY[tier] + r"-\d+(-\d+)?")
+    best = _MODEL_TIER_IDS[tier]
     for mid in ids:
-        mid = model_catalogue.base_id(mid)
-        if model_catalogue._version_of(mid) > model_catalogue._version_of(best):
+        if release.fullmatch(mid) and model_catalogue._version_of(mid) > model_catalogue._version_of(best):
             best = mid
     return best
 
@@ -638,12 +636,9 @@ def _apply_model_labels(forced_profile, enabled_profiles=None,
     labels = pinned_labels if codex_pinned else mixed_labels
 
     live = _fetch_parity_labels(host, port, token) if (host and port and token) else {}
-    fable_id = _newest_fable_id()
     for tier, (fallback_name, fallback_desc) in labels.items():
-        tier_id = _MODEL_TIER_IDS[tier]
-        if tier == "FABLE":
-            tier_id = fable_id
-            fallback_name = _fable_label(fable_id, fallback_name)
+        tier_id = _newest_tier_id(tier)
+        fallback_name = _fable_label(tier_id, fallback_name)
         match = _tier_live_label(live, tier_id, _MODEL_TIER_FAMILY[tier]) if live else None
         if match is not None:
             name, effort = match

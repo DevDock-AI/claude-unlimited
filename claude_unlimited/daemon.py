@@ -403,6 +403,8 @@ def _profile_to_public_dict(p, runtime=None, usage=None, in_use_now=False, model
         "monthly_budget_cap": p.monthly_budget_cap,
         "context_window": p.context_window,
         "max_output_tokens": p.max_output_tokens,
+        "max_concurrency": p.max_concurrency,
+        "background_max_concurrency": p.background_max_concurrency,
         "token_threshold": p.token_threshold,
         "tag_color": p.tag_color,
         "account_uuid": p.account_uuid,
@@ -656,14 +658,19 @@ def _upstream_error_payload(result) -> dict:
 
 
 def _discard_result(result) -> None:
-    """Close a gateway result nobody will read. Its body generator's cleanup
-    is what releases the Profile's in-flight slot and upstream connection."""
+    """Close a gateway result nobody will read. Its body's cleanup is what
+    releases the Profile's in-flight slot and upstream connection. Safe on a
+    body already read to the end."""
     close = getattr(getattr(result, "body_chunks", None), "close", None)
     if close is not None:
         try:
             close()
         except Exception:  # noqa: BLE001 - cleanup must not raise
             pass
+
+
+# The longest line read between the chunks of a chunked request body.
+_MAX_CHUNK_LINE_BYTES = 8192
 
 
 class _DashboardHandler(BaseHTTPRequestHandler):
@@ -720,13 +727,51 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return True
 
     def _read_json_body(self, max_bytes: int = 1_000_000):
-        length = int(self.headers.get("Content-Length", 0))
+        raw, length = self._read_body(max_bytes)
         if length <= 0:
             return {}
         if length > max_bytes:
             raise ValueError("request body too large")
-        raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
+
+    def _read_body(self, max_bytes: int) -> tuple[bytes, int]:
+        """The request body and its size, sent with a Content-Length or in
+        chunks. A body bigger than `max_bytes` is not kept, but it is still
+        read off the socket: a client told no while it is mid-upload sees a
+        reset connection, not the answer. Raises ValueError when the body's
+        end cannot be known."""
+        if "Transfer-Encoding" not in self.headers:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length > max_bytes:
+                self._discard_body(length)
+                return b"", length
+            return (self.rfile.read(length) if length > 0 else b""), length
+
+        encoding = ",".join(self.headers.get_all("Transfer-Encoding")).strip().lower()
+        if encoding != "chunked" or "Content-Length" in self.headers:
+            raise ValueError("Send the request body either with Content-Length or with Transfer-Encoding: chunked.")
+        malformed = ValueError("The chunked request body is malformed or incomplete.")
+        body, length = bytearray(), 0
+        while True:
+            size = re.fullmatch(rb"([0-9A-Fa-f]+)[ \t]*(;.*)?\r\n", self.rfile.readline(_MAX_CHUNK_LINE_BYTES))
+            if size is None:
+                raise malformed
+            chunk = int(size[1], 16)
+            if chunk == 0:
+                break
+            length += chunk
+            if length > max_bytes:
+                body.clear()
+                self._discard_body(chunk)
+            else:
+                body += self.rfile.read(chunk)
+            if self.rfile.read(2) != b"\r\n":
+                raise malformed
+        # Trailer fields, which nothing here uses, up to the blank line.
+        while (line := self.rfile.readline(_MAX_CHUNK_LINE_BYTES)) != b"\r\n":
+            if not line.endswith(b"\n"):
+                raise malformed
+        return bytes(body), length
 
     def _discard_body(self, length: int) -> None:
         """Read and drop `length` bytes of the request body without keeping
@@ -1110,6 +1155,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     "days": usage_history.daily_totals(
                         ranged, days=min(usage_history.RANGE_TO_SPAN_DAYS.get(range_key, 30), 182)),
                     "history_begins": usage_history.history_begins_at(),
+                    # Requests missing from every figure above, because the
+                    # store did not take their rows.
+                    "unsaved": db.unsaved_rows(),
                 }
             self._send_json(200, _single_flight(self.path, compute))
             return
@@ -1166,7 +1214,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             category = qs.get("category", [None])[0]
             since = qs.get("since", [None])[0]
             until = qs.get("until", [None])[0]
-            events = activity.list_events(limit=limit, category=category, since=since, until=until)
+            before = _qs_int(qs, "before", 0, minimum=0, maximum=2**63 - 1) or None
+            events = activity.list_events(limit=limit, category=category, since=since, until=until, before=before)
             self._send_json(200, {"events": [asdict(e) for e in events]})
             return
 
@@ -1175,7 +1224,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             category = qs.get("category", [None])[0]
             since = qs.get("since", [None])[0]
             until = qs.get("until", [None])[0]
-            events = activity.list_events(limit=activity.MAX_EVENTS, category=category, since=since, until=until)
+            events = activity.list_events(limit=None, category=category, since=since, until=until)
             body = json.dumps({"events": [asdict(e) for e in events]}, indent=2).encode("utf-8")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             self._send_raw_json(200, body, download_name=f"claude-unlimited-activity-{stamp}.json")
@@ -1618,9 +1667,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             # send(), not send_macos_notification — the latter is a no-op off
             # macOS, so the test button reported success while doing nothing on
             # Linux and Windows.
-            notifications.send(
+            sent = notifications.send(
                 "Claude Unlimited", "This is a test notification — if you can see this, notifications are working.")
-            self._send_json(200, {"sent": True})
+            self._send_json(200, {"sent": sent})
             return
 
         if path == "/api/export":
@@ -1716,33 +1765,34 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
         (grant,) = auth_result
 
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if _is_account_route(path):
-            self._discard_body(length)
+        refused = _is_account_route(path)
+        try:
+            body, length = self._read_body(0 if refused else MAX_REQUEST_BYTES)   # 0: read and dropped
+        except ValueError as exc:
+            self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                                             "message": f"[claude-unlimited] {exc}"}})
+            return
+        if refused:
             activity.record("error", "Request refused: an account route is not relayed", meta=repr(path[:200]))
             self._send_json(403, {"type": "error", "error": {"type": "permission_error", "message": (
                 "[claude-unlimited] This route manages the account itself and is not relayed; the local token is "
                 "for model calls.")}})
             return
         if length > MAX_REQUEST_BYTES:
-            # Bigger than anything any provider takes, so don't hold it in
-            # memory. The body is still read off the socket (and dropped): a
-            # client told no while it is mid-upload sees a reset connection,
-            # not the 413 it needs to recover from.
-            self._discard_body(length)
+            # Bigger than anything any provider takes.
             activity.record("error", "Request too large — rejected", meta=f"{length:,} bytes")
             status, payload = _proxy_error_payload(GatewayResult(
                 status=REQUEST_TOO_LARGE_STATUS, headers={}, body_chunks=None, profile_id=None,
                 error="request_too_large"))
             self._send_json(status, payload)
             return
-        body = self.rfile.read(length) if length > 0 else b""
         inbound_headers = {k: v for k, v in self.headers.items()}
 
-        def serve():
+        def serve(client_gone=None):
             return _gateway.handle(method, path, inbound_headers, body,
                                    forced_profile_id=grant.forced_profile_id,
-                                   distribute=grant.distribute)
+                                   distribute=grant.distribute,
+                                   client_gone=client_gone)
 
         if _wants_event_stream(method, path, body):
             self._serve_with_keepalive(serve)
@@ -1766,17 +1816,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     f"Invalid local credential — start {tool} with `claude-unlimited {tool}`.",
                     error_type="invalid_api_key"))
                 return None
-        length = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            body, length = self._read_body(MAX_REQUEST_BYTES)
+        except ValueError as exc:
+            self._send_raw_json(400, codex_cli.error_body(str(exc)))
+            return None
         if length > MAX_REQUEST_BYTES:
-            # Same guard as the proxy path: never buffer it, drain it so the
-            # CLI sees the answer, and answer 413 (both retry any 5xx).
-            self._discard_body(length)
+            # Same guard as the proxy path, answered 413 (both retry any 5xx).
             activity.record("error", f"{tool} CLI: request too large — rejected", meta=f"{length:,} bytes")
             self._send_raw_json(REQUEST_TOO_LARGE_STATUS, codex_cli.error_body(
                 f"The request body is {length:,} bytes; the limit is {MAX_REQUEST_BYTES:,}.",
                 error_type="request_too_large"))
             return None
-        return grant, (self.rfile.read(length) if length > 0 else b"")
+        return grant, body
 
     def _handle_codex_cli_request(self, method: str, path: str) -> None:
         """The official `codex` CLI, served from the pool (codex_cli.py).
@@ -1820,18 +1872,23 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload, extra_headers=result.headers)
             return
 
-        self.send_response(result.status)
-        for k, v in result.headers.items():
-            if k.lower() in ("connection", "transfer-encoding", "content-length"):
-                continue
-            self.send_header(k, v)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
         try:
-            for chunk in result.body_chunks:
-                self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # client disconnected mid-stream
+            self.send_response(result.status)
+            for k, v in result.headers.items():
+                if k.lower() in ("connection", "transfer-encoding", "content-length"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for chunk in result.body_chunks:
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # client disconnected mid-stream
+        finally:
+            # Also when the headers could not be written: a body that was
+            # never read still holds what its close() gives back.
+            _discard_result(result)
 
     def _serve_with_keepalive(self, serve) -> None:
         """A streaming request whose upstream is slow to answer.
@@ -1852,10 +1909,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         exactly like one received mid-stream."""
         box: dict = {}
         done = threading.Event()
+        # Set when the client has left, so a request still waiting for a
+        # concurrency slot gives up instead of being sent upstream.
+        gone = threading.Event()
 
         def run():
             try:
-                box["result"] = serve()
+                box["result"] = serve(client_gone=gone)
             except BaseException as exc:  # noqa: BLE001 - re-raised or reported below
                 box["error"] = exc
             finally:
@@ -1878,10 +1938,11 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             while not done.wait(_KEEPALIVE_INTERVAL_SECONDS):
                 self.wfile.write(_SSE_PING)
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:  # Windows reports a client that left as ConnectionAbortedError
             # The client left. Let the upstream call finish, then release it:
             # an unread body must still be closed, or its in-flight slot and
             # connection are never freed.
+            gone.set()
             done.wait()
             _discard_result(box.get("result"))
             return
@@ -1901,6 +1962,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             for chunk in result.body_chunks:
                 self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
             _discard_result(result)
 
     def _write_sse(self, event: bytes, payload: dict) -> None:
@@ -2405,7 +2468,9 @@ def _install_deferred_update_if_idle() -> None:
     outcome = updater.run_update_cycle(__version__, "auto_install")
     _record_update_outcome(outcome, settings)
     with _update_lock:
-        _update_state["install_deferred_until_idle"] = outcome.action == "downloaded"
+        # One try. Whatever failed waits for the next regular check: this runs
+        # every few minutes, and each try downloads the release again.
+        _update_state["install_deferred_until_idle"] = False
     if outcome.action != "installed":
         return
     _restart_for_update(_RUNNING_PORT)
@@ -2641,6 +2706,7 @@ def _oauth_refresh_loop() -> None:
         except Exception:
             pass
         grok_cli.sweep_login_dirs(GROK_ACCOUNTS_DIR)   # a login a killed add-grok-account left behind
+        db.write_waiting()   # with no request coming in, nothing else would write them
 
 
 def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
@@ -2723,6 +2789,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.
+        db.write_waiting()   # the last chance for rows still in memory
         db.close_this_thread()
         try:
             # A daemon started while the last answers finished wrote its own.

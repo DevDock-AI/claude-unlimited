@@ -16,7 +16,7 @@ from typing import Optional
 from . import activity, connectors, gemini_models, gpt_windows, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .openai_models import upgrade_reasoning_effort
 from . import config as config_module
-from .config import CONFIG_LOCK, Profile, load_pool, save_pool
+from .config import CONCURRENCY_KINDS, CONFIG_LOCK, Profile, load_pool, save_pool
 
 # Derived from connectors.py, so a kind's name is registered in exactly one
 # place. The per-kind auth_mode check lives in validate_auth_mode() below.
@@ -100,6 +100,18 @@ def _validate_server_limits(profile: Profile) -> None:
             "are needed. Lower max_output_tokens or raise context_window.")
 
 
+def _validate_concurrency(profile: Profile) -> None:
+    """The subagent share has to leave the main agent at least one slot, or it
+    would not be a share."""
+    limit, subagents = profile.max_concurrency, profile.background_max_concurrency
+    if profile.kind not in CONCURRENCY_KINDS and (limit is not None or subagents is not None):
+        raise ValidationError("max_concurrency and background_max_concurrency apply to API and Codex profiles only.")
+    if subagents is not None and (limit is None or subagents >= limit):
+        raise ValidationError(
+            "background_max_concurrency must be lower than max_concurrency, so subagents alone "
+            "can never fill every slot.")
+
+
 def _validate_base_url(base_url: str, kind: str = "api") -> None:
     """Delegates to net_scope, which upstream.py reads too — the rule that
     decides what is saved and the rule that decides what is sent must be the
@@ -170,6 +182,8 @@ def _validate_field_types(**changes) -> None:
     _num("monthly_budget_cap", kind=(int, float), minimum=0, allow_none=True)
     _num("context_window", kind=int, minimum=1, allow_none=True)
     _num("max_output_tokens", kind=int, minimum=1, allow_none=True)
+    _num("max_concurrency", kind=int, minimum=1, allow_none=True)
+    _num("background_max_concurrency", kind=int, minimum=1, allow_none=True)
     _num("token_expires_at", kind=int, minimum=0, allow_none=True)
 
     for key in ("enabled", "automatic", "forced_for_subagents", "leave_on_fable_limit"):
@@ -285,6 +299,8 @@ def create_profile(
     monthly_budget_cap: Optional[float] = None,
     context_window: Optional[int] = None,
     max_output_tokens: Optional[int] = None,
+    max_concurrency: Optional[int] = None,
+    background_max_concurrency: Optional[int] = None,
     token_threshold: Optional[int] = None,
     tag_color: Optional[str] = None,
     account_uuid: Optional[str] = None,
@@ -310,6 +326,7 @@ def create_profile(
         switch_threshold=switch_threshold, token_threshold=token_threshold,
         monthly_budget_cap=monthly_budget_cap, context_window=context_window,
         max_output_tokens=max_output_tokens, automatic=automatic,
+        max_concurrency=max_concurrency, background_max_concurrency=background_max_concurrency,
         default_model=default_model, force_model=force_model, tag_color=tag_color, plan=plan,
         codex_model=codex_model, codex_reasoning_effort=codex_reasoning_effort,
         claude_config_dir=claude_config_dir, codex_home=codex_home,
@@ -347,6 +364,8 @@ def create_profile(
         monthly_budget_cap=monthly_budget_cap,
         context_window=context_window,
         max_output_tokens=max_output_tokens,
+        max_concurrency=max_concurrency,
+        background_max_concurrency=background_max_concurrency,
         token_threshold=token_threshold,
         tag_color=tag_color,
         account_uuid=account_uuid,
@@ -360,6 +379,7 @@ def create_profile(
         token_expires_at=token_expires_at if kind == "oauth" else None,
     )
     _validate_server_limits(profile)
+    _validate_concurrency(profile)
 
     if credential_already_encoded:
         # A codex-kind (chatgpt_subscription) credential, already encoded by
@@ -541,6 +561,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
         "name", "priority", "switch_threshold", "enabled", "automatic",
         "default_model", "force_model", "monthly_budget_cap", "token_threshold", "tag_color", "base_url", "auth_mode", "plan",
         "context_window", "max_output_tokens",
+        "max_concurrency", "background_max_concurrency",
         "claude_config_dir", "codex_home", "codex_model", "codex_reasoning_effort",
         "forced_for_subagents", "leave_on_fable_limit", "token_expires_at",
     }
@@ -572,6 +593,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
         _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
         _validate_server_limits(updated)
+        _validate_concurrency(updated)
         released: list[Profile] = []
         if updated.forced_for_subagents:
             others, released = _claim_forced_subagents(

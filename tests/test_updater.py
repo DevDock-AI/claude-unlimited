@@ -499,6 +499,44 @@ def test_install_is_held_back_while_the_pool_is_in_use(monkeypatch, tmp_path):
     assert state["install_deferred_until_idle"] is True
 
 
+def test_failed_deferred_install_is_not_downloaded_again_on_idle_ticks(monkeypatch, tmp_path):
+    import claude_unlimited.daemon as daemon_mod
+    from claude_unlimited.config import Pool
+
+    settings = _settings_with_mode("auto_install")
+    release = Release(version="9.9.9", tag="v9.9.9", commit_sha="f" * 40, notes="")
+    downloads = []
+
+    def stage(release, destination, *, runner):
+        downloads.append(release)
+        return tmp_path
+
+    def fail_install(staged, *, runner):
+        raise UpdateError("install failed")
+
+    monkeypatch.setattr(daemon_mod, "_update_state", {})
+    monkeypatch.setattr(daemon_mod, "load_pool", lambda: Pool(settings=settings))
+    monkeypatch.setattr(updater, "check_for_update", lambda *a, **k: release)
+    monkeypatch.setattr(updater, "stage_release", stage)
+    monkeypatch.setattr(updater, "install_staged", fail_install)
+
+    monkeypatch.setattr(daemon_mod._gateway, "is_idle", lambda _s: False)
+    assert daemon_mod._run_update_check()["install_deferred_until_idle"] is True
+    assert downloads == [release]
+    downloads.clear()
+
+    monkeypatch.setattr(daemon_mod._gateway, "is_idle", lambda _s: True)
+    for _ in range(12):
+        daemon_mod._install_deferred_update_if_idle()
+
+    assert downloads == [release]
+    assert daemon_mod._update_state["error"] == "install failed"
+
+    # The next regular check tries again.
+    daemon_mod._run_update_check()
+    assert downloads == [release, release]
+
+
 def test_install_proceeds_when_idle(monkeypatch, tmp_path):
     import claude_unlimited.daemon as daemon_mod
 

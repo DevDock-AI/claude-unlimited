@@ -79,6 +79,11 @@ class UsageEvent:
     # counts requests counts THIS, so a chart drawn from aggregated rows
     # reports the same numbers as one drawn from the events themselves.
     merged_requests: int = 1
+    # Set only on a pre-aggregated row: eco_tokens_saved split into (input,
+    # cache write, cache read) by each request's own prompt, then summed. Two
+    # requests in one minute can have very different prompts, so the split
+    # cannot be worked out from the row's summed token counts.
+    eco_split: Optional[tuple[float, float, float]] = None
 
 
 # A request's own bytes-per-token ratio, clamped to a sane band. Outside it the
@@ -151,9 +156,9 @@ def record(profile_id: str, project_id: Optional[str], model: Optional[str], usa
         is_subagent=is_subagent,
         session_id=_plain_session_id(session_id),
     )
-    # Best-effort, exactly as the JSONL write was: a lost usage row must never
-    # surface as an exception in the request path (db.execute swallows).
-    db.execute(
+    # Best-effort, exactly as the JSONL write was: a failed write must never
+    # surface as an exception in the request path. The row waits in memory then.
+    db.write_or_keep(
         """INSERT INTO usage_event (ts, profile_id, project_id, model, input_tokens, output_tokens,
                                     cache_creation_input_tokens, cache_read_input_tokens, cost_usd,
                                     requested_model, eco_bytes_saved, eco_tokens_saved, eco_mode,
@@ -208,10 +213,17 @@ def reset() -> None:
 # aggregation is SQL's job; the pure helpers above stay for callers that
 # genuinely need the events themselves.
 
+def _month_start_utc() -> str:
+    """When this calendar month began (local time, like every other figure
+    here), written the way SQLite's datetime() writes it: UTC, no offset."""
+    first = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return first.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 class _Rollup:
-    """Lifetime totals per Profile and per project, and each Profile's latest
-    request, kept up to date by folding in only the rows added since the last
-    call.
+    """Lifetime totals per Profile and per project, each Profile's cost this
+    calendar month, and each Profile's latest request, kept up to date by
+    folding in only the rows added since the last call.
 
     These three figures are read by `GET /api/profiles` on every Dashboard poll
     and by routing on every proxied request, and they are lifetime figures: the
@@ -221,9 +233,9 @@ class _Rollup:
     proxy's own writes. Folding the new rows is proportional to what happened
     since the last poll, not to everything that ever did.
 
-    It is rebuilt from scratch, once, on first use and whenever rows may have
-    been changed or removed rather than appended (`db.usage_epoch()`), so it
-    can never drift from the table.
+    It is rebuilt from scratch, once, on first use, when a new month begins,
+    and whenever rows may have been changed or removed rather than appended
+    (`db.usage_epoch()`), so it can never drift from the table.
     """
 
     def __init__(self) -> None:
@@ -233,11 +245,15 @@ class _Rollup:
         self._by_profile: dict[str, list] = {}   # id -> [tokens, cost, priced rows]
         self._by_project: dict[str, list] = {}
         self._latest: dict[str, tuple] = {}      # id -> ((datetime(ts), row id), row)
+        self._month_start = ""
+        self._month_cost: dict[str, float] = {}  # id -> priced cost since _month_start
 
-    def snapshot(self) -> tuple[dict, dict, dict]:
+    def snapshot(self) -> tuple[dict, dict, dict, dict]:
         with self._lock:
-            key = (db.path(), db.usage_epoch())
+            month_start = _month_start_utc()
+            key = (db.path(), db.usage_epoch(), month_start)
             if key != self._key:
+                self._month_start = month_start
                 self._rebuild()
                 self._key = key
             else:
@@ -254,10 +270,12 @@ class _Rollup:
                 {pid: {"at": row["ts"], "model": row["model"],
                        "requested_model": row["requested_model"], "project_id": row["project_id"]}
                  for pid, (_order, row) in self._latest.items()},
+                dict(self._month_cost),
             )
 
     def _rebuild(self) -> None:
         self._by_profile, self._by_project, self._latest = {}, {}, {}
+        self._month_cost = {}
         self._last_id = 0
         top = db.query("SELECT MAX(id) AS top FROM usage_event")
         top_id = (top[0]["top"] or 0) if top else 0
@@ -276,6 +294,11 @@ class _Rollup:
                      FROM usage_event WHERE id <= ? AND project_id IS NOT NULL AND project_id != ''
                     GROUP BY project_id""", (top_id,)):
             self._by_project[r["project_id"]] = [r["tokens"] or 0, r["cost"], r["priced"]]
+        for r in db.query(
+                """SELECT profile_id, SUM(cost_usd) AS cost FROM usage_event
+                    WHERE id <= ? AND cost_usd IS NOT NULL AND datetime(ts) >= ?
+                    GROUP BY profile_id""", (top_id, self._month_start)):
+            self._month_cost[r["profile_id"]] = r["cost"]
         # Ordered by `datetime(ts)`, not by the raw string: SQLite normalizes an
         # ISO-8601 timestamp's offset to UTC there, so a row imported from the
         # old JSONL log with a local offset cannot sort ahead of a newer UTC one.
@@ -302,6 +325,8 @@ class _Rollup:
                 if r["cost_usd"] is not None:
                     t[1] += r["cost_usd"]
                     t[2] += 1
+            if r["cost_usd"] is not None and r["dts"] >= self._month_start:
+                self._month_cost[r["profile_id"]] = self._month_cost.get(r["profile_id"], 0.0) + r["cost_usd"]
             order = (r["dts"], r["id"])
             held = self._latest.get(r["profile_id"])
             if held is None or order > held[0]:
@@ -327,6 +352,12 @@ def latest_by_profile() -> dict[str, dict]:
     """last_use_by_profile() from the running rollup: each Profile's latest
     request, newest by real time (see _Rollup._rebuild on offsets)."""
     return _rollup.snapshot()[2]
+
+
+def month_cost_by_profile() -> dict[str, float]:
+    """What each Profile's requests cost since this calendar month began, in
+    dollars. Requests of a model pricing.py has no price for add nothing."""
+    return _rollup.snapshot()[3]
 
 
 # How far before a range's cutoff the SQL prefilter reaches. The column stores
@@ -377,6 +408,11 @@ _AGGREGATE_KEY = """strftime('%Y-%m-%dT%H:%M:00+00:00', ts),
                     (cost_usd IS NULL), (COALESCE(eco_bytes_saved, 0) = 0)"""
 
 
+# NULL rather than 0, so a request without prompt tokens adds nothing to a
+# SUM instead of dividing by zero.
+_PROMPT_TOKENS = "NULLIF(input_tokens + cache_creation_input_tokens + cache_read_input_tokens, 0)"
+
+
 def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) -> list[UsageEvent]:
     """`cutoff_iso` narrows using the index on `ts` (text compare, hence the
     margin its callers add); `exact_cutoff_iso` then decides membership on
@@ -396,6 +432,7 @@ def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) ->
             cost_usd=r["cost_usd"],
             eco_bytes_saved=r["eco_bytes_saved"], eco_tokens_saved=r["eco_tokens_saved"],
             eco_mode=r["eco_mode"], speech_mode=r["speech_mode"],
+            eco_split=(r["eco_input"] or 0.0, r["eco_write"] or 0.0, r["eco_read"] or 0.0),
             merged_requests=int(r["merged_requests"]),
         )
         for r in db.query(
@@ -408,6 +445,9 @@ def _aggregated_rows(cutoff_iso: str, exact_cutoff_iso: Optional[str] = None) ->
                        SUM(cost_usd)          AS cost_usd,
                        SUM(eco_bytes_saved)   AS eco_bytes_saved,
                        SUM(eco_tokens_saved)  AS eco_tokens_saved,
+                       SUM(1.0 * eco_tokens_saved * input_tokens / {_PROMPT_TOKENS}) AS eco_input,
+                       SUM(1.0 * eco_tokens_saved * cache_creation_input_tokens / {_PROMPT_TOKENS}) AS eco_write,
+                       SUM(1.0 * eco_tokens_saved * cache_read_input_tokens / {_PROMPT_TOKENS}) AS eco_read,
                        COUNT(*)               AS merged_requests
                   FROM usage_event WHERE ts >= ?{exact}
                  GROUP BY {_AGGREGATE_KEY}
@@ -682,6 +722,19 @@ def monthly_totals(events: list[UsageEvent], months: int = 12) -> list[dict]:
     return [{"date": d.isoformat(), "tokens": buckets[d]} for d in ordered]
 
 
+def _eco_split(e: UsageEvent) -> tuple[float, float, float]:
+    """A row's saved tokens as (input, cache write, cache read), in the same
+    proportions as the prompt that was sent."""
+    if e.eco_split is not None:
+        return e.eco_split
+    prompt = e.input_tokens + e.cache_creation_input_tokens + e.cache_read_input_tokens
+    if not prompt:
+        return 0.0, 0.0, 0.0
+    return (e.eco_tokens_saved * e.input_tokens / prompt,
+            e.eco_tokens_saved * e.cache_creation_input_tokens / prompt,
+            e.eco_tokens_saved * e.cache_read_input_tokens / prompt)
+
+
 def eco_totals(events: list[UsageEvent]) -> dict:
     """What ECO saved over `events`.
 
@@ -693,9 +746,13 @@ def eco_totals(events: list[UsageEvent]) -> dict:
       * otherwise the real figures
 
     `bytes` is ground truth. `tokens` is the sum of per-request calibrated
-    estimates. `cost_usd` is an estimate OF an estimate — saved input tokens
-    priced at each model's input rate — so it is None unless at least one
-    row could be priced, and the UI must mark it approximate.
+    estimates. `cost_usd` is an estimate OF an estimate, so it is None unless
+    at least one row could be priced, and the UI must mark it approximate.
+
+    The saved tokens are priced like the prompt they were cut from, not all
+    at the input rate. Claude Code sends the whole conversation again on every
+    turn, so ECO cuts the same tool output again on every turn, and all but
+    the first time those tokens would have been cache reads.
     """
     saved_bytes = 0
     saved_tokens = 0
@@ -714,9 +771,10 @@ def eco_totals(events: list[UsageEvent]) -> dict:
             saved_tokens += e.eco_tokens_saved
             price = pricing.find_price(e.model, at=datetime.fromisoformat(e.timestamp))
             if price is not None:
-                # Saved tokens are INPUT tokens (ECO only shortens what is
-                # sent), and prices are per MILLION tokens.
-                cost += e.eco_tokens_saved * price.input_per_mtok / 1_000_000
+                # Prices are per MILLION tokens.
+                fresh, written, read = _eco_split(e)
+                cost += (fresh * price.input_per_mtok + written * price.cache_write_5m_per_mtok
+                         + read * price.cache_read_per_mtok) / 1_000_000
                 priced_any = True
     return {
         "requests": requests,

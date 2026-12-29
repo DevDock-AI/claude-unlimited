@@ -93,6 +93,37 @@ def test_activity_since_until_query_params_respected(running_server):
     assert [e["text"] for e in body["events"]] == ["day-20", "day-19"]
 
 
+def _fill(rows):
+    import claude_unlimited.db as db
+    db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) "
+               "INSERT INTO activity_event (ts, category, text) "
+               "SELECT '2026-08-19T00:00:00+00:00', CASE i % 2 WHEN 0 THEN 'config' ELSE 'error' END, 'event-' || i FROM n",
+               (rows,))
+
+
+def test_older_activity_is_read_page_by_page(running_server):
+    """By row, not by time: these all carry the same timestamp."""
+    base, _ = running_server
+    _fill(10)
+    seen, before = [], ""
+    for _ in range(9):
+        with urllib.request.urlopen(f"{base}/api/activity?limit=2&category=config{before}", timeout=2) as resp:
+            events = json.loads(resp.read())["events"]
+        if not events:
+            break
+        seen += [e["text"] for e in events]
+        before = f"&before={events[-1]['id']}"
+    assert seen == ["event-10", "event-8", "event-6", "event-4", "event-2"]
+
+
+def test_activity_export_holds_every_event(running_server):
+    base, _ = running_server
+    _fill(2500)
+    with urllib.request.urlopen(f"{base}/api/activity/export", timeout=10) as resp:
+        events = json.loads(resp.read())["events"]
+    assert [e["text"] for e in events] == [f"event-{i}" for i in range(2500, 0, -1)]
+
+
 def test_activity_export_downloads_full_json_with_disposition_header(running_server):
     base, _ = running_server
     import claude_unlimited.activity as activity

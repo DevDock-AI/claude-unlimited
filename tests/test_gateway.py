@@ -931,6 +931,23 @@ def test_a_leaked_in_flight_slot_self_heals_and_stops_pinning_used_now(pool_env,
     assert gw.is_idle(60)                      # ...and no longer wedges the idle check
 
 
+def test_waiting_for_an_answer_that_is_not_streamed_keeps_the_pool_busy(pool_env, monkeypatch):
+    # An idle pool lets a downloaded update restart the daemon.
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="oauth", automatic=True, enabled=True)]))
+    fake_now = [1000.0]
+    monkeypatch.setattr(gateway_module.time, "monotonic", lambda: fake_now[0])
+    seen = []
+
+    def transport(req):
+        fake_now[0] += 599
+        seen.append((gw.in_flight_ids(), gw.is_idle(60)))
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    assert gw.handle("POST", "/v1/messages", {}, b'{"stream": false}').status == 200
+    assert seen == [({"a"}, False)]
+
+
 def test_force_active_clears_the_previous_profiles_used_now(pool_env):
     # A profile that just served shows "Used now" for its grace window. Taking
     # over with a DIFFERENT profile is an explicit "I'm on this one now", so the
@@ -1244,6 +1261,80 @@ def test_raising_token_threshold_instantly_recovers_an_exhausted_api_profile(poo
     save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True,
                                       token_threshold=1000)]))
     assert gw.runtime_snapshot()["a"].state == gateway_module.ProfileState.ELIGIBLE
+
+
+def _spend(profile_id, model="claude-sonnet-5"):
+    """Records one request that cost $2."""
+    import claude_unlimited.usage_history as usage_history
+    usage_history.record(profile_id, None, model, {"input_tokens": 1_000_000, "output_tokens": 0})
+
+
+def _capped_pool(cap, kind="api", **fields):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind=kind, priority=1, automatic=True, enabled=True,
+                monthly_budget_cap=cap, **fields),
+        Profile(id="b", name="B", kind=kind, priority=2, automatic=True, enabled=True),
+    ]))
+
+
+def test_api_profile_at_its_monthly_budget_cap_is_excluded_from_rotation(pool_env):
+    _capped_pool(4.0)
+    gw = Gateway(transport=lambda req: fake_response(200))
+    _spend("a")
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "a"  # $2 of $4
+
+    _spend("a")
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "b"
+    assert gw.runtime_snapshot()["a"].state == ProfileState.EXHAUSTED
+    # A restarted daemon works the cap out again from the stored requests.
+    assert Gateway(transport=lambda req: fake_response(200)).handle(
+        "POST", "/v1/messages", {}, b"{}").profile_id == "b"
+
+
+@pytest.mark.parametrize("cap", [5.0, None])
+def test_raising_or_removing_the_monthly_cap_instantly_recovers_the_profile(pool_env, cap):
+    _capped_pool(1.0)
+    _spend("a")
+    gw = Gateway(transport=lambda req: fake_response(200))
+    assert gw.runtime_snapshot()["a"].state == ProfileState.EXHAUSTED
+
+    _capped_pool(cap)
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+
+def test_a_new_month_brings_a_capped_profile_back(pool_env, monkeypatch):
+    import claude_unlimited.usage_history as usage_history
+    _capped_pool(1.0)
+    _spend("a")
+    gw = Gateway(transport=lambda req: fake_response(200))
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "b"
+
+    monkeypatch.setattr(usage_history, "_month_start_utc", lambda: "2999-01-01 00:00:00")
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+
+def test_a_reopened_usage_window_does_not_lift_the_monthly_cap(pool_env):
+    # An Anthropic-compatible gateway can pass usage windows on for an API key.
+    _capped_pool(1.0)
+    gw = Gateway(transport=lambda req: fake_response(200, {
+        "anthropic-ratelimit-unified-5h-utilization": "0.1",
+        "anthropic-ratelimit-unified-5h-reset": str(int(time.time()) - 60)}))
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "a"
+    assert gw.runtime_snapshot()["a"].resets_at is not None
+
+    _spend("a")
+    assert gw.handle("POST", "/v1/messages", {}, b"{}").profile_id == "b"
+
+
+def test_monthly_cap_has_no_effect_on_oauth_profiles_or_unpriced_models(pool_env):
+    gw = Gateway(transport=lambda req: fake_response(200))
+    _capped_pool(1.0, kind="oauth")
+    _spend("a")
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+    _capped_pool(1.0)
+    _spend("b", model="a-model-with-no-known-price")
+    assert gw.runtime_snapshot()["b"].state == ProfileState.ELIGIBLE
 
 
 def test_usage_numbers_and_current_profile_survive_a_restart(pool_env):

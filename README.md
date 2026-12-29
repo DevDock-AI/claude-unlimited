@@ -452,7 +452,7 @@ endpoint refuses the forced one. A refusal is remembered for that profile, so la
 go straight to the model that works. A "prompt is too long" error is never mistaken for a
 refused model.
 
-For a model server you run yourself, two more optional fields in the profile's edit dialog
+For a model server you run yourself, four more optional fields in the profile's edit dialog
 describe its limits:
 
 - **Context window** — the server's window in tokens. Every turn is then sized before it is
@@ -469,8 +469,18 @@ describe its limits:
   reserve the whole reply up front refuse a prompt that would leave no room for it. With a
   context window set, this is also what is kept free for the reply; without it, 32,000
   tokens are.
+- **Requests at once** — at most this many requests go to the profile at the same time. One
+  more waits up to two minutes for a slot to free, then gets an error saying all slots are
+  busy. It is not moved to another account while the server is only busy; if the profile is
+  cooled down or disabled while it waits, it goes wherever a new request would.
+- **Of which subagents** — how many of those slots subagent requests may hold at once.
+  Subagents alone can then never fill every slot, so a burst of them cannot leave your main
+  session queued behind them. It has to be lower than **Requests at once**.
 
-Both are empty by default, and an empty field changes nothing.
+A Codex profile's edit dialog has the last two as well. Requests that the `codex` CLI sends
+through the pool are not counted.
+
+All four are empty by default, and an empty field changes nothing.
 
 ---
 
@@ -486,8 +496,9 @@ streaming and tool calls included.
 - **It costs money per token.** On a paid-tier key, Google bills every request. It joins rotation like any other account,
   so if you want it only as a last resort, give it the highest priority number.
 - **Set a limit.** A **token threshold** takes the profile out of rotation once it has used
-  that many tokens in total. The cost shown in the dashboard is an estimate from Google's
-  published paid-tier prices.
+  that many tokens in total. A **monthly budget cap** does the same once the month's estimated
+  cost reaches it, and lets the profile back in when the next month starts. The cost shown in
+  the dashboard is an estimate from Google's published paid-tier prices.
 - **Which model answers** is up to [the model table](#grok-and-gemini-have-their-own-columns),
   or the profile's own override.
 - **No usage bar.** A key has no 5-hour or weekly window to show. If Google rate-limits it, the
@@ -970,8 +981,9 @@ What it guarantees:
 - **Fails open** — if anything inside ECO fails, the original request is sent.
 
 How savings are counted: the **bytes** removed are exact, recorded per request. **Tokens** are
-estimated from what that same request was actually billed, and **cost** from that model's
-input price, so Statistics marks both as approximate. Settings → ECO shows this same list.
+estimated from what that same request was actually billed, and **cost** from the mix of input
+and cache prices that request paid, so Statistics marks both as approximate. Settings → ECO shows
+this same list.
 
 ### Primitive speech
 
@@ -1105,7 +1117,8 @@ Desktop notifications tell you what's happening without watching the dashboard:
 | **Update available** | A new version has been released, downloaded, or installed |
 
 Turn them on per category in **Settings → Notifications**, and use **Send test
-notification** there to confirm they reach you.
+notification** there to confirm they reach you. If the system's notification
+command is missing or fails, the dashboard says so.
 
 > **Not seeing any?** Check two things. First, **Settings → Notifications** — each
 > category has its own switch, and *Rotated* and *Quota reset* are **off by default**, so
@@ -1360,7 +1373,7 @@ was skipped.
 |---|---|
 | Credentials | macOS Keychain / Linux Secret Service / Windows DPAPI — never plaintext on disk. On a Linux machine where you chose [the file store](#linux-server): `~/.claude-unlimited/secrets/`, encrypted, with the key beside them |
 | Account configuration | `~/.claude-unlimited/config.json` |
-| Usage history, activity log, project attribution | `~/.claude-unlimited/claude_unlimited.db` — one local SQLite file, kept in full (older `*.jsonl` logs are imported once on first start and renamed `*.imported`). Each usage row also says why its account was chosen, whether a subagent sent the request, and the Claude Code session id |
+| Usage history, activity log, project attribution | `~/.claude-unlimited/claude_unlimited.db` — one local SQLite file, kept in full (older `*.jsonl` logs are imported once on first start and renamed `*.imported`). Each usage row also says why its account was chosen, whether a subagent sent the request, and the Claude Code session id. When the file cannot be written (a full disk, for example), up to 20,000 usage rows wait in memory and are written once it can be; **Statistics** says how many wait and how many were dropped |
 | Logs | `~/.claude-unlimited/logs/` |
 | Which form ECO sent a tool output in | `~/.claude-unlimited/eco_forms.txt` — a hash and a form per line, no text |
 | Isolated login directories | `~/.claude-unlimited/claude-accounts/<id>/` and `~/.claude-unlimited/codex-accounts/<id>/` — one per subscription account, where its browser login runs. A Grok login uses a throwaway directory under `grok-accounts/` that is deleted afterwards. The plaintext token file a login writes there is deleted once it is imported; the credentials live in the OS keystore |

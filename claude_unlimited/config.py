@@ -101,6 +101,13 @@ class Profile:
     # reserves prompt + max_tokens per request needs it, and with
     # context_window set it is the reply reserve kept out of the input budget.
     max_output_tokens: Optional[int] = None
+    # CONCURRENCY_KINDS only, optional: how many requests this Profile is sent
+    # at once. One more waits for a slot to free (see Gateway._acquire_slot)
+    # and is answered 503 if none does in time.
+    max_concurrency: Optional[int] = None
+    # CONCURRENCY_KINDS only, optional, below max_concurrency: how many of those
+    # slots subagent requests may hold at once, so they alone can never fill them.
+    background_max_concurrency: Optional[int] = None
     token_threshold: Optional[int] = None  # api kind only, optional: lifetime cumulative tokens at which Rotation stops picking this Profile. The api-kind analogue of switch_threshold, since an API key has no session-percentage window to measure against.
     tag_color: Optional[str] = None  # cosmetic only
     account_uuid: Optional[str] = None  # oauth kind only: the account identity Anthropic expects in the request body
@@ -135,6 +142,10 @@ class Profile:
     # can renew it and the Dashboard shows when it runs out. None otherwise.
     token_expires_at: Optional[int] = None
 
+
+# Profile kinds that can hold max_concurrency and background_max_concurrency: a
+# model server the user runs, and a ChatGPT/OpenAI account.
+CONCURRENCY_KINDS = ("api", "codex")
 
 UPDATE_MODES = ("auto_install", "auto_download", "manual")
 # ECO tiers. "off" is the shipped default; see Settings.eco_tier.
@@ -312,20 +323,25 @@ def _positive_int(value) -> Optional[int]:
 
 
 def normalize_server_limits(profiles: List[Profile]) -> List[Profile]:
-    """The model server's limits, holding only what profiles.py would have
+    """The server and request limits, holding only what profiles.py would have
     saved. A hand-edited file or an import bundle can carry others: on a kind
-    that has no such limit, of the wrong type, or a window that leaves no
-    usable input budget. Every later edit of that Profile would then be
-    refused, and such a window would refuse every turn, so each reads as
-    unset instead."""
+    that has no such limit, of the wrong type, a window that leaves no usable
+    input budget, or a subagent share that is not below the total. Every later
+    edit of that Profile would then be refused, and such a window would refuse
+    every turn, so each reads as unset instead."""
     normalized = []
     for p in profiles:
-        window = cap = None
+        window = cap = slots = subagent_slots = None
         if p.kind == "api":
             window, cap = _positive_int(p.context_window), _positive_int(p.max_output_tokens)
             if window and gpt_windows.declared_window(None, window, cap).budget < gpt_windows.MIN_DECLARED_BUDGET:
                 window = None
-        normalized.append(replace(p, context_window=window, max_output_tokens=cap))
+        if p.kind in CONCURRENCY_KINDS:
+            slots, subagent_slots = _positive_int(p.max_concurrency), _positive_int(p.background_max_concurrency)
+            if subagent_slots and (not slots or subagent_slots >= slots):
+                subagent_slots = None
+        normalized.append(replace(p, context_window=window, max_output_tokens=cap,
+                                  max_concurrency=slots, background_max_concurrency=subagent_slots))
     return normalized
 
 
@@ -405,6 +421,8 @@ def _parse_pool(text: str) -> Pool:
             monthly_budget_cap=p.get("monthly_budget_cap"),
             context_window=p.get("context_window"),
             max_output_tokens=p.get("max_output_tokens"),
+            max_concurrency=p.get("max_concurrency"),
+            background_max_concurrency=p.get("background_max_concurrency"),
             token_threshold=p.get("token_threshold"),
             tag_color=p.get("tag_color"),
             account_uuid=p.get("account_uuid"),
@@ -494,6 +512,33 @@ def _refuse_to_write_the_users_real_config() -> None:
             "(a thread outliving its test, or a missing fixture)")
 
 
+def _with_unknown_keys(payload: dict) -> dict:
+    """`payload`, plus whatever the saved file holds under a key this version
+    does not know: a setting of a newer version, met after going back to an
+    older one. A save happens with no user involved (every token refresh is one), so
+    writing only the known keys would lose the setting within hours, and it
+    would be back at its default after the next update."""
+    try:
+        saved = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return payload
+    if not isinstance(saved, dict):
+        return payload
+
+    def merged(new: dict, old) -> dict:
+        return {**new, **{k: v for k, v in old.items() if k not in new}} if isinstance(old, dict) else new
+
+    rows = saved.get("profiles")
+    # By id: a deleted Profile takes its unknown keys with it.
+    by_id = {row["id"]: row for row in (rows if isinstance(rows, list) else [])
+             if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    return merged({
+        **payload,
+        "profiles": [merged(row, by_id.get(row["id"])) for row in payload["profiles"]],
+        "settings": merged(payload["settings"], saved.get("settings")),
+    }, saved)
+
+
 def save_pool(pool: Pool) -> None:
     # At most one Profile may be the forced subagent target: "every subagent
     # goes here" has no meaning if two Profiles claim it. Refused outright
@@ -506,11 +551,11 @@ def save_pool(pool: Pool) -> None:
             + ", ".join(p.name for p in forced))
     _refuse_to_write_the_users_real_config()
     ensure_app_dir()
-    payload = {
+    payload = _with_unknown_keys({
         "profiles": [asdict(p) for p in pool.profiles],
         "shared_claude_dir": pool.shared_claude_dir,
         "settings": asdict(pool.settings),
-    }
+    })
     tmp = CONFIG_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n")
     try:

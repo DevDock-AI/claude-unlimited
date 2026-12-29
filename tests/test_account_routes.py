@@ -10,9 +10,9 @@ from claude_unlimited import placeholder_token
 from test_daemon_proxy_e2e import fake_response, running_proxy_server  # noqa: F401
 
 
-def _ask(base, method, path):
+def _ask(base, method, path, body=b"{}"):   # an iterable is sent in chunks
     conn = http.client.HTTPConnection(base.removeprefix("http://"), timeout=5)
-    conn.request(method, path, b"{}" if method == "POST" else None,
+    conn.request(method, path, body if method == "POST" else None,
                  {"Authorization": f"Bearer {placeholder_token.get_or_create()}"})
     answer = conn.getresponse()
     return answer.status, answer.read()
@@ -33,6 +33,12 @@ def sent(running_proxy_server, monkeypatch):  # noqa: F811
 ])
 def test_an_account_route_is_not_relayed(running_proxy_server, sent, method, path):  # noqa: F811
     status, body = _ask(running_proxy_server, method, path)
+    assert status == 403 and json.loads(body)["error"]["type"] == "permission_error"
+    assert sent == []
+
+
+def test_an_account_route_is_not_relayed_with_a_body_in_chunks(running_proxy_server, sent):  # noqa: F811
+    status, body = _ask(running_proxy_server, "POST", "/v1/organizations/users", iter([b"{", b"}"]))
     assert status == 403 and json.loads(body)["error"]["type"] == "permission_error"
     assert sent == []
 
