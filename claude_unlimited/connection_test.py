@@ -16,7 +16,7 @@ import uuid
 from typing import Optional
 from urllib.parse import urlsplit
 
-from . import oauth_credential, proxy, responses_backend, secret_store, upstream
+from . import credential_text, oauth_credential, proxy, responses_backend, secret_store, upstream
 from .config import load_pool
 
 TEST_MODEL = "claude-haiku-4-5-20251001"
@@ -81,6 +81,9 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
         stored = secret_store.get_token(profile_id)
     except Exception as exc:  # noqa: BLE001 - surface any backend failure uniformly
         raise ConnectionTestError("Could not read the stored credential from Keychain.", str(exc)) from exc
+    unusable = credential_text.stored_problem(stored)
+    if unusable:
+        raise ConnectionTestError(f"{unusable[0].upper()}{unusable[1:]}.")
 
     backend = responses_backend.for_profile(profile)
     if backend is not None:

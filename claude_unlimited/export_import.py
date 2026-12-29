@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from . import activity as activity_module
+from . import credential_text
 from . import oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .profiles import _same_chatgpt_user, update_credential_raw, validate_auth_mode
 from .config import CONFIG_LOCK, Profile, load_pool, normalize_forced_subagents, normalize_server_limits, save_pool
@@ -173,6 +174,8 @@ def import_bundle(data: bytes, passphrase: Optional[str] = None) -> ParsedBundle
     except json.JSONDecodeError as exc:
         raise ExportImportError(f"Not a valid export bundle: {exc}") from exc
 
+    if not isinstance(envelope, dict):
+        raise ExportImportError("Not a valid export bundle.")
     if envelope.get("bundle_version") != BUNDLE_VERSION:
         raise ExportImportError(f"Unsupported bundle version {envelope.get('bundle_version')!r}.")
 
@@ -192,9 +195,18 @@ def import_bundle(data: bytes, passphrase: Optional[str] = None) -> ParsedBundle
     else:
         payload = envelope.get("data", {})
 
+    if not isinstance(payload, dict):
+        raise ExportImportError("Not a valid export bundle.")
+    profiles, settings = payload.get("profiles", []), payload.get("settings")
+    if not isinstance(profiles, list) or not isinstance(settings, (dict, type(None))):
+        raise ExportImportError("Not a valid export bundle.")
+    for n, item in enumerate(profiles, start=1):
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("name", "kind", "credential")):
+            raise ExportImportError(f"Profile {n} in this bundle has no name, kind or credential.")
+
     return ParsedBundle(
-        profiles=payload.get("profiles", []),
-        settings=payload.get("settings"),
+        profiles=profiles,
+        settings=settings,
         activity=payload.get("activity"),
     )
 
@@ -204,6 +216,15 @@ def _save_credential(profile_id: str, item: dict) -> None:
         secret_store.set_token(profile_id, item["credential"])
     except Exception as exc:
         raise ExportImportError(f"Could not store the credential of {item['name']!r}: {exc}") from exc
+
+
+def _with_checked_credential(item: dict) -> dict:
+    credential = item.get("credential")
+    credential = credential.strip() if isinstance(credential, str) else credential
+    problem = credential_text.stored_problem(credential)
+    if problem:
+        raise ExportImportError(f"Profile {item.get('name')!r} in this bundle cannot be imported: {problem}.")
+    return {**item, "credential": credential}
 
 
 def apply_import(
@@ -223,13 +244,34 @@ def apply_import(
 
     result = {"profiles_added": 0, "profiles_updated": 0, "profiles_skipped": 0, "settings_applied": False}
 
+    if import_settings and parsed.settings:
+        from .config import Settings, validated_settings_changes
+
+        # Validated, not trusted. A bundle is a file from somewhere else, and
+        # settings now carry decisions with real consequences — model_parity
+        # picks which model every codex request runs on, which is what Codex
+        # quota is spent on (docs/adr/0007). Importing that unchecked would let
+        # a bundle silently change someone's spending. Before the Profiles, so
+        # that refused settings leave those alone too.
+        incoming = {k: v for k, v in parsed.settings.items() if k in Settings.__dataclass_fields__}
+        incoming = validated_settings_changes(incoming)
+        # Who may connect is this computer's own choice. A bundle from elsewhere
+        # must neither lock its owner out nor quietly open the daemon again.
+        incoming.pop("only_my_user", None)
+
     if import_profiles:
+        # Every credential is read before the first one is stored, so a bad one
+        # leaves nothing half imported.
+        incoming_profiles = [_with_checked_credential(item) for item in parsed.profiles]
+        # Stored only after every row has passed: a login replaced by a bundle
+        # that is then refused is gone.
+        credentials = {}
         with CONFIG_LOCK:
             pool = load_pool()
             # Scoped by kind and auth_mode: a Claude login and a ChatGPT one
             # (or a ChatGPT key) can store the same id without being one account.
             by_account = {(p.kind, p.auth_mode, p.account_uuid): p for p in pool.profiles if p.account_uuid}
-            for item in parsed.profiles:
+            for item in incoming_profiles:
                 # A bundle is a file from somewhere else, so it gets the same
                 # auth_mode rule a create or a PATCH gets: a Grok Profile can
                 # only be grok_subscription. Raising rather than dropping the
@@ -267,7 +309,7 @@ def apply_import(
                     # "Use imported version" means the whole Profile, not
                     # only its credential: every bundle field below is
                     # applied, not just the stored token.
-                    _save_credential(existing.id, item)
+                    credentials[existing.id] = item
                     updated = replace(
                         existing, name=item["name"], base_url=item.get("base_url"),
                         auth_mode=item.get("auth_mode", "api_key"), priority=item.get("priority", 1),
@@ -306,7 +348,7 @@ def apply_import(
                     context_window=item.get("context_window"), max_output_tokens=item.get("max_output_tokens"),
                     max_concurrency=item.get("max_concurrency"), background_max_concurrency=item.get("background_max_concurrency"),
                 )
-                _save_credential(new_profile.id, item)
+                credentials[new_profile.id] = item
                 pool.profiles.append(new_profile)
                 result["profiles_added"] += 1
             # A bundle can bring a forced-subagent Profile into a pool that
@@ -314,19 +356,11 @@ def apply_import(
             # list) keeps it, rather than save_pool() rejecting the import. It
             # can also bring server limits no save would take; those are unset.
             pool.profiles = normalize_server_limits(normalize_forced_subagents(pool.profiles))
+            for profile_id, item in credentials.items():
+                _save_credential(profile_id, item)
             save_pool(pool)
 
     if import_settings and parsed.settings:
-        from .config import Settings, validated_settings_changes
-
-        # Validated, not trusted. A bundle is a file from somewhere else, and
-        # settings now carry decisions with real consequences — model_parity
-        # picks which model every codex request runs on, which is what Codex
-        # quota is spent on (docs/adr/0007). Importing that unchecked would let
-        # a bundle silently change someone's spending.
-        incoming = {k: v for k, v in parsed.settings.items() if k in Settings.__dataclass_fields__}
-        incoming = validated_settings_changes(incoming)
-
         with CONFIG_LOCK:
             pool = load_pool()
             # Merged onto the current settings, not built fresh from the

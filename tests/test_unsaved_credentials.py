@@ -149,10 +149,13 @@ def test_a_new_login_wins_over_a_held_one(keystore):
     assert unsaved_credentials.newer_than("p", "r0", lambda *a: None) is None
 
 
-def test_a_failed_macos_save_never_carries_the_token(monkeypatch):
+def test_a_failed_macos_save_never_carries_the_token(monkeypatch, tmp_path):
     from claude_unlimited.secret_store import macos_keychain
-    monkeypatch.setattr(macos_keychain.subprocess, "run",
-                        lambda argv, **kw: subprocess.CompletedProcess(argv, 36))
+
+    def refuse(argv, **kw):
+        raise subprocess.CalledProcessError(36, argv)
+    monkeypatch.setattr(macos_keychain.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(macos_keychain.subprocess, "run", refuse)
     with pytest.raises(subprocess.CalledProcessError) as caught:
         macos_keychain.set_token("p", "synthetic-secret")
     assert "synthetic-secret" not in str(caught.value) + repr(caught.value.cmd)

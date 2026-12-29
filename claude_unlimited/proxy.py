@@ -108,6 +108,13 @@ _STRIPPED_INBOUND_HEADERS = {
     # costs nothing on a loopback proxy and is allowed by spec: the server
     # then defaults to identity encoding.
     "accept-encoding",
+    # A browser's or another proxy's credentials are for this daemon, never
+    # for a provider.
+    "cookie",
+    "proxy-authorization",
+    # Our own marker (project_attribution.APP_SESSION_HEADER), read here and
+    # no provider's business.
+    "x-claude-unlimited-session",
 }
 
 # Response headers allowed to reach observation.classify(), and nothing

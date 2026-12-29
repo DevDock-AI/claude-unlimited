@@ -480,3 +480,13 @@ def test_relay_passes_each_sse_event_on_as_it_arrives():
     finally:
         first_seen.set()
         server.server_close()
+
+
+# --- what a provider is not sent -------------------------------------------------
+
+def test_cookies_proxy_credentials_and_our_own_marker_stay_here():
+    ours = {"Cookie": "a=b", "Proxy-Authorization": "Basic eA==", "X-Claude-Unlimited-Session": "s"}
+    theirs = {"X-Claude-Code-Session-Id": "s-1", "anthropic-beta": "x"}
+    for profile in (oauth_profile(), api_profile(base_url="https://gateway.example")):
+        sent = build_upstream_request(profile, "sk-key-0001", "POST", "/v1/messages", {**ours, **theirs}, b"{}").headers
+        assert not set(ours) & set(sent) and theirs.items() <= sent.items()

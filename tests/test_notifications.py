@@ -50,6 +50,21 @@ def test_powershell_string_literal_escapes_single_quotes():
     assert notifications._powershell_string_literal("it's a test") == "it''s a test"
 
 
+def test_powershell_string_literal_escapes_every_character_that_ends_the_string():
+    for quote in "'\u2018\u2019\u201a\u201b":
+        text = notifications._powershell_string_literal(f"x{quote}); calc; ({quote}")
+        assert text == f"x{quote * 2}); calc; ({quote * 2}"
+
+
+def test_a_notification_text_is_never_an_option_of_notify_send(monkeypatch):
+    calls = []
+    monkeypatch.setattr(notifications.sys, "platform", "linux")
+    monkeypatch.setattr(notifications.shutil, "which", lambda name: "/usr/bin/notify-send")
+    monkeypatch.setattr(notifications.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    real_send_linux_notification("--help", "-i x")
+    assert calls[0][calls[0].index("--"):] == ["--", "--help", "-i x"]
+
+
 def test_send_linux_notification_calls_notify_send_on_linux(monkeypatch):
     calls = []
     monkeypatch.setattr(notifications.sys, "platform", "linux")

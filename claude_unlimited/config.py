@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 from dataclasses import asdict, dataclass, field, replace
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import gpt_windows
+from .process_lock import ProcessLock
 
 APP_DIR = Path.home() / ".claude-unlimited"
 CONFIG_FILE = APP_DIR / "config.json"
@@ -45,10 +47,10 @@ def accounts_roots() -> tuple:
 # Guards the whole load_pool() -> mutate -> save_pool() cycle at the call
 # sites (profiles.py), not just the I/O inside this module. The daemon runs
 # one thread per connection, so without it two concurrent writes to
-# /api/profiles/* can both load the same old state and drop one change, and
-# their save_pool() calls can collide on the shared ".json.tmp" path and
-# raise FileNotFoundError out of tmp.replace().
-CONFIG_LOCK = threading.Lock()
+# /api/profiles/* can both load the same old state and drop one change. The
+# command line is another process writing the same file (`add-account`,
+# `reauth`), so the lock is on a file and holds between the two as well.
+CONFIG_LOCK = ProcessLock(lambda: CONFIG_FILE.with_name("config.lock"))
 
 DEFAULT_SWITCH_THRESHOLD = 98.0
 
@@ -268,6 +270,13 @@ class Settings:
     #                  accounts, and 200K there means compacting several
     #                  times as often for no reason.
     context_1m: str = "force_1m"
+    # Serve only connections of the daemon's own OS user (peer_uid.py). OFF by
+    # default: a pool shared between accounts of one computer, a reverse proxy
+    # or a Windows browser with WSL would stop working. While on, a client whose
+    # user cannot be told is refused as well. Turned on through the API only
+    # over a connection that passes the check itself (daemon.py), and never
+    # changed by an import (export_import.py). Read through only_my_user().
+    only_my_user: bool = False
 
 
 @dataclass
@@ -290,6 +299,48 @@ class Pool:
 _last_good: Optional[tuple] = None
 _unreadable: Optional[Path] = None
 _unreadable_lock = threading.Lock()
+
+
+# Settings.only_my_user as of the last load or save, None before the first. The
+# daemon asks for every connection, which is too often to parse config.json.
+_only_my_user: Optional[bool] = None
+_only_my_user_saves = 0
+_only_my_user_stamp: Optional[tuple] = None
+_only_my_user_lock = threading.Lock()
+
+
+def only_my_user() -> bool:
+    """Whether to serve only our own OS user. While off this reads a variable:
+    every request loads the Pool, and that keeps it current. While on, the ones
+    refused never get that far, so config.json is looked at (not read) each
+    time: an edit by an owner who locked themselves out counts at once."""
+    global _only_my_user_stamp
+    if _only_my_user is False:
+        return False
+    try:
+        st = CONFIG_FILE.stat()
+        stamp = (str(CONFIG_FILE), st.st_mtime_ns, st.st_ino, st.st_size)
+    except OSError:
+        stamp = None
+    if _only_my_user is None or stamp is None or stamp != _only_my_user_stamp:
+        try:
+            load_pool()
+        except Exception:
+            pass   # load_pool() noted what it could make out
+        _only_my_user_stamp = stamp
+    return bool(_only_my_user)
+
+
+def _note_only_my_user(on: bool, saves: Optional[int] = None) -> None:
+    """`saves` is the count from before the file was read: a save since then
+    has already noted the newer value, which the older text must not undo."""
+    global _only_my_user, _only_my_user_saves
+    with _only_my_user_lock:
+        if saves is None:
+            _only_my_user_saves += 1
+        elif saves != _only_my_user_saves:
+            return
+        _only_my_user = on
 
 
 def ensure_app_dir() -> None:
@@ -351,13 +402,19 @@ def load_pool() -> Pool:
     broken file) the error is raised."""
     global _last_good, _unreadable
     ensure_app_dir()
+    saves = _only_my_user_saves
     if not CONFIG_FILE.exists():
+        _note_only_my_user(False, saves)
         return Pool(profiles=[])
+    text = ""
     try:
         text = CONFIG_FILE.read_text()
         pool = _parse_pool(text)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         if _last_good is None or _last_good[0] != CONFIG_FILE:
+            # Started on a broken file: a typo elsewhere in it must not open
+            # the daemon to users the owner shut out.
+            _note_only_my_user(re.search(r'"only_my_user"\s*:\s*true\b', text) is not None, saves)
             raise
         pool = _parse_pool(_last_good[1])
         with _unreadable_lock:
@@ -369,6 +426,7 @@ def load_pool() -> Pool:
     with _unreadable_lock:
         leaving, _unreadable = _unreadable == CONFIG_FILE, None
         _last_good = (CONFIG_FILE, text)
+    _note_only_my_user(pool.settings.only_my_user, saves)
     if leaving:
         _announce("config.json can be read again")
     return pool
@@ -477,6 +535,7 @@ def _parse_pool(text: str) -> Pool:
         # quietly cost the user 800K of context.
         context_1m=(settings_data.get("context_1m")
                     if settings_data.get("context_1m") in CONTEXT_1M_MODES else "force_1m"),
+        only_my_user=settings_data.get("only_my_user") is True,
     )
 
     return Pool(
@@ -558,7 +617,9 @@ def save_pool(pool: Pool) -> None:
         "shared_claude_dir": pool.shared_claude_dir,
         "settings": asdict(pool.settings),
     })
-    tmp = CONFIG_FILE.with_suffix(".json.tmp")
+    # Named per process: where the file system cannot lock, two processes must
+    # at least not write into, or rename away, each other's half of a save.
+    tmp = CONFIG_FILE.with_suffix(f".json.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n")
     try:
         os.chmod(tmp, 0o600)
@@ -568,6 +629,7 @@ def save_pool(pool: Pool) -> None:
         _replace_unreadable_config(tmp)
     else:
         tmp.replace(CONFIG_FILE)
+    _note_only_my_user(pool.settings.only_my_user)
 
 
 _SETTINGS_FIELDS = {
@@ -577,7 +639,7 @@ _SETTINGS_FIELDS = {
     "gemini_model_parity",
     "eco_tier", "speech_level", "codex_spend_credits", "return_to_preferred", "codex_cli_serving",
     "grok_cli_serving",
-    "fable_limit_all_profiles", "context_1m",
+    "fable_limit_all_profiles", "context_1m", "only_my_user",
 }
 
 
@@ -742,6 +804,8 @@ def validated_settings_changes(changes: dict) -> dict:
         raise ValueError("grok_cli_serving must be true or false")
     if "fable_limit_all_profiles" in changes and not isinstance(changes["fable_limit_all_profiles"], bool):
         raise ValueError("fable_limit_all_profiles must be true or false")
+    if "only_my_user" in changes and not isinstance(changes["only_my_user"], bool):
+        raise ValueError("only_my_user must be true or false")
     if "context_1m" in changes and changes["context_1m"] not in CONTEXT_1M_MODES:
         raise ValueError(f"context_1m must be one of {CONTEXT_1M_MODES}")
     if "update_mode" in changes and changes["update_mode"] not in UPDATE_MODES:

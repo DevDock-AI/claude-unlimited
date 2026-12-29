@@ -32,6 +32,7 @@ from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
 from . import activity, codex_cli, eco, eco_forms, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, unsaved_credentials, usage_history, usage_probe, usage_tracking
+from . import credential_text
 from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
@@ -1598,7 +1599,10 @@ class Gateway:
                     return self._models_listing_response(profile, path, listing)
 
             try:
-                credential = secret_store.get_token(profile.id)
+                credential = credential_text.checked(secret_store.get_token(profile.id))
+            except credential_text.UnusableCredential as exc:
+                self._credential_unusable(pool, profile, str(exc), now)
+                continue
             except Exception:
                 # NOT QuotaExhausted, which this used to report. A credential
                 # store that will not answer is transient — a locked Keychain,
@@ -2010,6 +2014,7 @@ class Gateway:
         return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                               error="rotation_attempts_exhausted")
 
+    @unsaved_credentials.refreshing()
     def _maybe_check_oauth_credential(self, p: Profile, rt: ProfileRuntime) -> Optional[ProfileState]:
         """Runs at most once every _REFRESH_CHECK_COOLDOWN_SECONDS per
         Profile, called from every _sync_snapshot — i.e. every Dashboard
@@ -2490,7 +2495,10 @@ class Gateway:
                     f"The request is too large for the Codex backend ({exc}).", error_type="request_too_large"))
 
             try:
-                cred = openai_credential.decode(secret_store.get_token(profile.id))
+                cred = openai_credential.decode(credential_text.checked(secret_store.get_token(profile.id)))
+            except credential_text.UnusableCredential as exc:
+                self._credential_unusable(pool, profile, str(exc), now)
+                continue
             except Exception:
                 with self._lock:   # a locked keystore is transient, not this account's quota
                     self._observe_network_failure(profile.id, now)
@@ -2640,7 +2648,7 @@ class Gateway:
         profile = pool.get(decision.profile_id)
         try:
             cred = openai_bridge._refresh_if_needed(
-                profile, openai_credential.decode(secret_store.get_token(profile.id)))
+                profile, openai_credential.decode(credential_text.checked(secret_store.get_token(profile.id))))
             status, resp_headers, resp, conn = codex_cli.send(
                 cred, None, codex_cli.outbound_headers(headers, cred, None, keep_turn_state=False),
                 timeout=15, method="GET", path="/models" + (f"?{query}" if query else ""))
@@ -2803,7 +2811,10 @@ class Gateway:
                     f"The request is too large for the Grok backend ({exc}).", error_type="request_too_large"))
 
             try:
-                cred = openai_credential.decode(secret_store.get_token(profile.id))
+                cred = openai_credential.decode(credential_text.checked(secret_store.get_token(profile.id)))
+            except credential_text.UnusableCredential as exc:
+                self._credential_unusable(pool, profile, str(exc), now)
+                continue
             except Exception:
                 with self._lock:   # a locked keystore is transient, not this account's quota
                     self._observe(profile.id, ProviderUnavailable(retry_after_seconds=None), now)
@@ -2952,7 +2963,7 @@ class Gateway:
         profile = pool.get(profile_id)
         try:
             cred = openai_bridge._refresh_if_needed(
-                profile, openai_credential.decode(secret_store.get_token(profile.id)))
+                profile, openai_credential.decode(credential_text.checked(secret_store.get_token(profile.id))))
             status, resp_headers, resp, conn = grok_cli.send(
                 cred, body if method == "POST" else None,
                 grok_cli.outbound_headers(headers, cred, len(body) if method == "POST" else None),
@@ -3132,6 +3143,8 @@ class Gateway:
         with self._refresh_lock:
             if profile_id in self._refresh_in_progress:
                 return None   # another thread is already refreshing this one
+            if unsaved_credentials.refreshes_paused():
+                return None   # the daemon is stopping, the answer could be lost
             not_before = self._refresh_check_not_before.get(profile_id)
             if not_before is not None and now < not_before:
                 return None
@@ -3218,6 +3231,7 @@ class Gateway:
             lambda: profile_repo.update_credential(profile.id, refreshed.access_token,
                                                    refresh_token=refresh_token, expires_at=refreshed.expires_at))
 
+    @unsaved_credentials.refreshing()
     def _maybe_refresh_credential(self, profile: Profile, stored: str) -> str:
         """Proactively refreshes an OAuth Profile's access token before it's
         used, if it's within oauth_credential.EXPIRING_SOON_BUFFER_MS of its
@@ -4428,6 +4442,21 @@ class Gateway:
                                             "(network error). Check your connection; the request can be "
                                             "retried in a few seconds.")
         return "no_eligible_profile", None
+
+    def _credential_unusable(self, pool: Pool, profile: Profile, why: str, now: datetime) -> None:
+        """A stored credential no request can carry (credential_text) gets the
+        state a rejected one gets. Saving it again clears it. Found before
+        anything is built from it: http.client's own refusal is neither an
+        OSError nor an HTTPException, so it dropped the connection on every
+        request, and its text can hold the key."""
+        with self._lock:
+            old_rt = self._runtime.get(profile.id)
+            self._observe(profile.id, AuthInvalid(), now)
+        self._persist()
+        if old_rt is None or old_rt.state != ProfileState.AUTH_INVALID:
+            activity.record("error", f"{profile.name} needs re-authentication", meta=why)
+            notifications.notify_if_enabled("needs_attention", "Claude Unlimited",
+                                              f"{profile.name} needs re-authentication.", pool.settings)
 
     def _observe_network_failure(self, profile_id: str, now: datetime) -> None:
         """A transient failure reaching this Profile's upstream (network,

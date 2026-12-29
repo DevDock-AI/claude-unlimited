@@ -74,6 +74,10 @@ kind is not verified on the others — this is the project's most repeated defec
   See [ADR 0010](adr/0010-serving-the-codex-cli.md).
 - `refresh_backoff.py` — escalating backoff for OAuth token refreshes that keep failing,
   for every account kind, so a dead or throttled grant is not retried in a loop.
+- `unsaved_credentials.py` — a refreshed login the keystore refused, held in memory until it
+  takes it, since the one it replaces is spent. A daemon that stops waits (10 s at most, after its
+  open answers) for a refresh under way and retries failed saves; updates and dashboard restarts
+  hold off while a login is unsaved.
 - `openai_translate.py` — pure Anthropic ⇄ OpenAI shape mapping, both directions.
 - `wire_formats.py` — which endpoint shape a Profile speaks, and how to translate to it.
 - `usage_tracking.py` — tees the response to count tokens without altering a byte of it.
@@ -98,6 +102,8 @@ kind is not verified on the others — this is the project's most repeated defec
 - `usage_history.py` / `pricing.py` — per-request tokens, estimated cost, and the routing
   decision that picked the account.
 - `activity.py` — the append-only event log behind the Activity page.
+- `process_lock.py` — the lock behind `config.CONFIG_LOCK`, held on a file because the daemon
+  and `add-account` / `reauth` are separate processes that write the same config.json.
 - `export_import.py` — encrypted bundles. The only user of `cryptography` besides
   `secret_store/encrypted_file.py`.
 
@@ -108,6 +114,11 @@ kind is not verified on the others — this is the project's most repeated defec
   `daemon-PORT.stopping` for the next one to remove, so that `cu code` waits for that one
   instead of taking the port from it. The launchd
   job and the systemd unit allow `STOP_TIMEOUT_SECONDS` before they kill it.
+- `peer_uid.py` — which OS user a loopback client belongs to: `/proc/net/tcp` on Linux,
+  libproc on macOS. `daemon.py` asks it on the connection's own thread, before reading the
+  request, and only while `Settings.only_my_user` is on. `config.only_my_user()` answers from
+  memory while it is off, and checks whether `config.json` changed while it is on, so that an
+  owner who locked themselves out can edit the file without a restart.
 - `static/` — the Dashboard. Plain HTML/CSS/JS, no build step.
 - `locales/*.json` — one flat key→string map per language. A missing key falls back to
   English; a key in only one file is a bug a test catches.
@@ -326,6 +337,7 @@ if you are the first to run it elsewhere.
 | Credentials | Keychain ✅ | Secret Service, or an encrypted file by choice | DPAPI |
 | Auto-start | launchd ✅ | systemd --user | Task Scheduler |
 | Notifications | osascript ✅ | notify-send | PowerShell toast |
+| Only my user account | libproc ✅ | `/proc/net/tcp` | not supported |
 
 ## Not built yet
 
