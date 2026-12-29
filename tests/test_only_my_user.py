@@ -142,11 +142,16 @@ def test_a_flood_of_refusals_is_one_activity_entry(port, monkeypatch):
     _client_is(monkeypatch, None)
     for _ in range(5):
         _call(port)
+
+    def entries():
+        return len([e for e in activity.list_events() if e.text.startswith("Refused a connection")])
+
+    # Both are written after the answer, each on its connection's own thread.
     deadline = time.monotonic() + 5
-    while daemon._refused_since_note < 4 and time.monotonic() < deadline:
+    while (daemon._refused_since_note < 4 or not entries()) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert daemon._refused_since_note == 4
-    assert len([e for e in activity.list_events() if e.text.startswith("Refused a connection")]) == 1
+    assert entries() == 1
 
 
 # --- turning it on and off ---------------------------------------------------
