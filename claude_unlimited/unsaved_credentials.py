@@ -8,12 +8,14 @@ here, in this process's memory only, and handed back whenever a caller turns up
 with the login it replaced; each hand-over also retries the save.
 
 Never written anywhere but the keystore, so a daemon restart before the save
-succeeds does lose it. Shared by both refresh paths: gateway (Claude) and
-openai_bridge (Codex, Grok).
+succeeds does lose it. finish() is what a stop calls first: it waits for a
+refresh the provider may already have answered, and retries the save. Shared by
+both refresh paths: gateway (Claude) and openai_bridge (Codex, Grok).
 """
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +24,9 @@ from typing import Callable, Optional
 from . import activity
 
 SAVE_RETRY_SECONDS = 60.0
+# How long finish() keeps new refreshes from starting. A limit rather than for
+# good, because a daemon whose restart fails goes on serving.
+PAUSE_SECONDS = 60.0
 
 
 @dataclass
@@ -35,6 +40,9 @@ class _Held:
 _held: dict[str, _Held] = {}
 _lock = threading.Lock()
 _save_locks: dict[str, threading.Lock] = {}
+_refreshes = threading.Condition()   # guards the two below
+_under_way = 0
+_paused_until = 0.0
 
 
 def _saving(profile_id: str) -> threading.Lock:
@@ -114,6 +122,67 @@ def newer_than(profile_id: str, refresh_token: Optional[str],
     return held.blob
 
 
+@contextlib.contextmanager
+def refreshing():
+    """Around everything from the request that renews a login to its save, so
+    that finish() can wait for it."""
+    global _under_way
+    with _refreshes:
+        counted = not refreshes_paused()   # else it will not send anything
+        _under_way += counted
+    try:
+        yield
+    finally:
+        with _refreshes:
+            _under_way -= counted
+            _refreshes.notify_all()
+
+
+def refreshes_paused() -> bool:
+    """The daemon is about to stop: do not spend a refresh token now."""
+    return time.monotonic() < _paused_until
+
+
+def finish(seconds: float) -> list:
+    """Called before the daemon stops. Starts no new refresh, waits for those
+    under way and retries every failed save, all within `seconds`. Returns the
+    names of the accounts whose login is still only in memory."""
+    global _paused_until
+    deadline = time.monotonic() + seconds
+    with _refreshes:
+        _paused_until = deadline + PAUSE_SECONDS
+        _refreshes.wait_for(lambda: not _under_way, seconds)
+    return save_held(deadline - time.monotonic())
+
+
+def save_held(seconds: float) -> list:
+    """Retries every failed save now. Returns the names of the accounts whose
+    login is still only in memory after at most `seconds`: a keystore can sit
+    on a prompt for as long as it likes, so the retry has its own thread."""
+    with _lock:
+        waiting = list(_held)
+    if waiting:
+        retry = threading.Thread(target=_retry, args=(waiting,), daemon=True, name="save-logins")
+        retry.start()
+        retry.join(max(0.0, seconds))
+    with _lock:
+        return sorted(held.name for held in _held.values())
+
+
+def _retry(profile_ids: list) -> None:
+    from . import oauth_credential, profiles
+    for profile_id in profile_ids:
+        try:
+            stored = profiles.secret_store.get_token(profile_id)
+        except Exception:  # noqa: BLE001 - still held, tried again later
+            continue
+        with _lock:
+            if profile_id in _held:
+                _held[profile_id].retry_at = 0.0
+        # Every account kind's encoding names the refresh token alike.
+        newer_than(profile_id, oauth_credential.decode(stored).refresh_token, profiles.update_credential_raw)
+
+
 def forget(profile_id: str) -> None:
     """Nothing is held for this account any more: saved, or deleted."""
     with _lock:
@@ -121,6 +190,8 @@ def forget(profile_id: str) -> None:
 
 
 def forget_all() -> None:
-    """For tests: nothing held."""
+    """For tests: nothing held, no stop under way."""
+    global _paused_until
+    _paused_until = 0.0
     with _lock:
         _held.clear()

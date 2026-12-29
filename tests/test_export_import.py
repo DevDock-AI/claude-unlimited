@@ -238,6 +238,37 @@ def test_not_json_raises_clear_error(env):
         ei.import_bundle(b"not json at all")
 
 
+@pytest.mark.parametrize("bundle", [
+    [],
+    {"bundle_version": 1, "data": []},
+    {"bundle_version": 1, "data": {"profiles": {}}},
+    {"bundle_version": 1, "data": {"profiles": [None]}},
+    {"bundle_version": 1, "data": {"profiles": [{"name": "No credential", "kind": "oauth"}]}},
+    {"bundle_version": 1, "data": {"settings": []}},
+])
+def test_json_of_another_shape_raises_clear_error(bundle):
+    with pytest.raises(ei.ExportImportError):
+        ei.import_bundle(json.dumps(bundle).encode())
+
+
+@pytest.mark.parametrize(("bad_row", "settings", "error"), [
+    ({"name": "Bad", "kind": "grok", "auth_mode": "unknown", "credential": "tok-bad"}, None, ei.ExportImportError),
+    (None, {"update_mode": "unknown"}, ValueError),
+])
+def test_a_refused_import_leaves_logins_and_profiles_alone(env, bad_row, settings, error):
+    profile_repo.create_profile(name="Mine", kind="oauth", credential="tok-mine-long", account_uuid="u1")
+    tokens, pool = dict(env.tokens), load_pool()
+    rows = [{"name": "Mine", "kind": "oauth", "account_uuid": "u1", "credential": "tok-from-the-file"},
+            {"name": "New", "kind": "oauth", "credential": "tok-new-long"}]
+    parsed = ei.ParsedBundle(profiles=rows + ([bad_row] if bad_row else []), settings=settings, activity=None)
+
+    with pytest.raises(error):
+        ei.apply_import(parsed, import_profiles=True, import_settings=True, conflict_strategy="use_imported")
+
+    assert env.tokens == tokens
+    assert load_pool() == pool
+
+
 def test_the_account_tier_survives_an_export_import_round_trip(env):
     """`plan` ("max"/"pro") is discovered only by the add-account and
     import-login flows, and nothing recomputes it afterwards — so a Profile

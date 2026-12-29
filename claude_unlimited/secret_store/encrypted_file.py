@@ -81,7 +81,14 @@ def check() -> None:
 
 
 def _refuse_shared_directory() -> None:
-    mode = stat.S_IMODE(directory().stat().st_mode)
+    found = directory().lstat()   # of the entry itself: a link would answer for the place it points to
+    if not stat.S_ISDIR(found.st_mode):
+        raise FileStoreError(
+            f"{directory()} is not a directory. Move it away, then try again.")
+    if found.st_uid != os.geteuid():
+        raise FileStoreError(
+            f"{directory()} belongs to another user (uid {found.st_uid}). Move it away, then try again.")
+    mode = stat.S_IMODE(found.st_mode)
     if mode & 0o077:
         raise FileStoreError(
             f"{directory()} is open to other users (mode {mode:04o}). "
