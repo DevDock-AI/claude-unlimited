@@ -30,6 +30,13 @@ def _row(local, remote, uid, inode, state="01", v6=False):
             f"{uid:5d}        0 {inode} 1 0000000000000000 20 4 30 10 -1\n")
 
 
+@pytest.fixture(autouse=True)
+def a_uid_on_every_system(monkeypatch):
+    """The Linux and macOS lookups are tested with made-up tables, so on Windows too."""
+    if not hasattr(os, "getuid"):
+        monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+
+
 @pytest.fixture
 def proc(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "linux")
