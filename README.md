@@ -1276,6 +1276,21 @@ show real numbers for it within seconds instead of at the next scheduled read.
 </details>
 
 <details>
+<summary><b>Activity says "could not save refreshed credential"</b></summary>
+<br>
+
+The provider has renewed that account's login, but your keystore would not take the new
+one (it is locked, or the disk is full). The account keeps working from memory and the save
+is tried again. Unlock the keystore **before you restart the daemon**: the login still in
+the keystore no longer works, so a restart would mean logging in again.
+
+Until it is saved, automatic updates wait, and the dashboard's **Restart** and
+**Download & install now** refuse and name the account. Any other stop tries the save once
+more, and waits up to 10 seconds for a login that is being renewed at that moment. On
+Windows only a stop from the dashboard or with Ctrl-C does that.
+</details>
+
+<details>
 <summary><b>"Waiting for API response · will retry … check your network"</b></summary>
 <br>
 
