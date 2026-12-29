@@ -137,6 +137,21 @@ def test_gateway_retries_once_without_historical_thinking_and_relays_the_success
     assert all(b.get("type") != "thinking" for b in sent[1]["messages"][1]["content"])
 
 
+def test_the_fallback_model_is_asked_with_the_repaired_history(env):
+    save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True,
+                                     force_model="claude-forced", default_model="claude-fallback")]))
+    sent, answers = [], [(400, json.dumps(REJECTION).encode()), (404, b"model not found"), (200, b"ok")]
+
+    def transport(req):
+        sent.append(json.loads(req.body))
+        return _resp(*answers[len(sent) - 1])
+
+    result = Gateway(transport=transport).handle("POST", "/v1/messages", {}, json.dumps(_history()).encode())
+    assert result.status == 200
+    assert [s["model"] for s in sent] == ["claude-forced", "claude-forced", "claude-fallback"]
+    assert sent[2]["messages"] == sent[1]["messages"] != sent[0]["messages"]
+
+
 def test_gateway_repairs_at_most_once_and_otherwise_relays_the_400(env):
     sent = []
 

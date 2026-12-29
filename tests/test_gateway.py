@@ -2332,6 +2332,28 @@ def test_the_default_model_is_only_the_fallback_for_a_refused_forced_model(pool_
     assert sent[2:] == ["qwen-fallback"]   # the refusal is remembered: no repeat 404
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_the_next_account_gets_the_request_as_the_client_sent_it(pool_env, fallback):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True,
+                base_url="https://a.example.com", force_model="forced", default_model="default"),
+        Profile(id="b", name="B", kind="api", priority=2, automatic=True, enabled=True),
+    ]))
+    asked = {"model": "claude-opus-4-8", "messages": [],
+             "system": [{"type": "text", "text": gateway_module._BILLING_HEADER_PREFIX + " x"}]}
+    sent, answers = [], [404, 200, 402, 200] if fallback else [402, 200]
+
+    def transport(req):
+        sent.append(json.loads(req.body))
+        return fake_response(answers[len(sent) - 1])
+    gw = Gateway(transport=transport)
+    if fallback:   # the endpoint refused the forced model before: its default goes out at once
+        assert gw.handle("POST", "/v1/messages", {}, json.dumps(asked).encode()).profile_id == "a"
+    assert gw.handle("POST", "/v1/messages", {}, json.dumps(asked).encode()).profile_id == "b"
+    assert [s["model"] for s in sent] == (["forced", "default", "default"] if fallback else ["forced"]) + [asked["model"]]
+    assert sent[-1] == asked and sent[0]["system"] == []
+
+
 def test_prompt_too_long_is_not_mistaken_for_a_refused_model(pool_env):
     # A real failure: a 64K local model answered 400 "Prompt too long".
     # That used to trigger the default-model retry and remember the model as
