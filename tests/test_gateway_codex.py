@@ -599,6 +599,19 @@ def test_a_429_quota_with_credits_does_not_exhaust_the_profile(pool_env, monkeyp
     assert rt.state == gateway_module.ProfileState.ELIGIBLE
 
 
+def test_a_429_with_credits_left_moves_the_request_to_another_account(pool_env, monkeypatch):
+    save_pool(Pool(profiles=[_codex_profile(),
+                             Profile(id="a", name="A", kind="oauth", priority=2, automatic=True, enabled=True)],
+                   settings=Settings(codex_spend_credits=True)))
+    monkeypatch.setattr(gateway_module.openai_bridge, "run", _bridge_returning(429, _SPENT_HEADERS))
+
+    gw = Gateway(transport=_anthropic_ok)
+    for _ in range(2):
+        result = gw.handle("POST", "/v1/messages", {}, b"{}")
+        assert (result.status, result.profile_id) == (200, "a")
+    assert gw.runtime_snapshot()["c"].state == ProfileState.ELIGIBLE
+
+
 def test_a_429_quota_without_credits_still_exhausts_the_profile(pool_env, monkeypatch):
     from claude_unlimited.config import Settings
 

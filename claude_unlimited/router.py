@@ -195,8 +195,12 @@ def must_leave(p: ProfileRuntime, now: datetime) -> bool:
     return bool(p.leave_on_fable_limit) and fable_spent(p, now)
 
 
-def choose(pool: PoolSnapshot, now: datetime, fit: Optional[RequestFit] = None) -> RoutingDecision:
-    current = _find(pool, pool.current_profile_id)
+def choose(pool: PoolSnapshot, now: datetime, fit: Optional[RequestFit] = None,
+           exclude: frozenset = frozenset()) -> RoutingDecision:
+    # `exclude` as in choose_for_new_branch: an account that refused this
+    # request can still be ELIGIBLE (it reports credits, or its reset time has
+    # already passed), and sticking to it would leave the others unasked.
+    current = None if pool.current_profile_id in exclude else _find(pool, pool.current_profile_id)
     if current is not None and current.state == ProfileState.ELIGIBLE \
             and not must_leave(current, now) and fits(current, fit):
         return RoutingDecision(profile_id=current.profile_id, reason="sticky")
@@ -205,6 +209,7 @@ def choose(pool: PoolSnapshot, now: datetime, fit: Optional[RequestFit] = None) 
         p
         for p in pool.profiles
         if p.state == ProfileState.ELIGIBLE and (p.automatic or p.profile_id == pool.current_profile_id)
+        and p.profile_id not in exclude
     ]
     # Over capacity is treated like not-ELIGIBLE, NOT like must_leave: a
     # spent Fable week has "serve anyway, the provider says no" as its honest
