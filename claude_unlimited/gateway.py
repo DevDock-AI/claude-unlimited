@@ -1030,9 +1030,10 @@ class Gateway:
         # announcement above already avoids.
         self._capacity_noted_at: dict = {}
         # Monotonic time of the last Activity line about an Anthropic overload
-        # (see _note_overload). One for the whole pool, not per Profile: every
-        # Claude subscription reaches the same API.
-        self._overload_noted_at: Optional[float] = None
+        # and about Anthropic being out of reach (see _note_kept). For the
+        # whole pool, not per Profile: every Claude subscription reaches the
+        # same API.
+        self._kept_noted_at: dict = {}
         # Profiles that took a 429 their ACCOUNT-level windows cannot explain,
         # so a per-model limit is the likely cause and the usage endpoint is
         # worth re-reading now instead of at the next 5-10 minute tick.
@@ -1796,6 +1797,9 @@ class Gateway:
                 # observation be overwritten by this thread's stale snapshot —
                 # silently reviving a Profile another thread had just learned
                 # was out of quota.
+                kept = self._keep_unreachable(profile, forced_profile_id, fit, slot)
+                if kept is not None:
+                    return kept
                 with self._lock:
                     self._mark_profile_idle(profile.id, slot)
                     self._observe_network_failure(profile.id, now)
@@ -1830,6 +1834,9 @@ class Gateway:
                     # Release the slot and use the existing upstream-failure
                     # policy before any response bytes reach the caller.
                     resp.connection.close()
+                    kept = self._keep_unreachable(profile, forced_profile_id, fit, slot)
+                    if kept is not None:
+                        return kept
                     with self._lock:
                         self._mark_profile_idle(profile.id, slot)
                         self._observe_network_failure(profile.id, now)
@@ -1872,6 +1879,9 @@ class Gateway:
                     # As for the other error bodies read here: a partial one
                     # cannot be relayed as a complete answer.
                     resp.connection.close()
+                    kept = self._keep_unreachable(profile, forced_profile_id, fit, slot)
+                    if kept is not None:
+                        return kept
                     with self._lock:
                         self._mark_profile_idle(profile.id, slot)
                         self._observe_network_failure(profile.id, now)
@@ -1949,7 +1959,7 @@ class Gateway:
                 if isinstance(observation, ProviderUnavailable):
                     self._unavailable_cause[profile.id] = "overloaded" if resp.status in (503, 529) else "error"
             if kept_in_overload:
-                self._note_overload(profile, resp.status)
+                self._note_kept(profile, "overload", f"Anthropic is overloaded (HTTP {resp.status})")
             self._maybe_request_usage_recheck(profile.id, observation)
             new_rt = self._runtime.get(profile.id)
             self._persist()
@@ -4567,21 +4577,42 @@ class Gateway:
                        and rt.automatic and fits(rt, fit) for rt in self._runtime.values())
         return (refusal, True) if moves_on else (observation, False)
 
-    # Say that Anthropic is overloaded at most this often.
+    def _keep_unreachable(self, profile: Profile, forced_profile_id: Optional[str], fit: Optional[RequestFit],
+                          slot: Optional[int]) -> Optional[GatewayResult]:
+        """The answer to a request whose Claude subscription could not reach
+        Anthropic, or None when the usual cooldown and rotation apply. Every
+        Claude subscription uses the same address, so trying them one by one
+        waits for the timeout on each, cools them all and moves their
+        branches. With an account of another kind free, the cooldown stays:
+        it is what sends the request there. Call WITHOUT self._lock held."""
+        if profile.kind != "oauth":
+            return None
+        with self._lock:
+            if forced_profile_id is None and self._another_kind_can_serve(fit):
+                return None
+            self._mark_profile_idle(profile.id, slot)
+        self._note_kept(profile, "unreachable", "could not reach Anthropic")
+        return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
+                             error="upstream_unreachable",
+                             error_detail="[claude-unlimited] Could not reach Anthropic (network error). "
+                                          "Check your connection; the request can be retried.")
+
+    # Say that Anthropic is overloaded, or out of reach, at most this often.
     _OVERLOAD_NOTE_INTERVAL_SECONDS = 600.0
 
-    def _note_overload(self, profile: Profile, status: int) -> None:
-        """The Activity line for an overload that changed no Profile's state,
-        and would otherwise leave no trace on the Dashboard. A client retries
-        a 529 many times over, so one line per interval, not one per answer.
-        Call WITHOUT self._lock held."""
+    def _note_kept(self, profile: Profile, trouble: str, text: str) -> None:
+        """The Activity line for an overload or a network failure that changed
+        no Profile's state, and would otherwise leave no trace on the
+        Dashboard. A client retries many times over, so one line per kind of
+        `trouble` and interval, not one per answer. Call WITHOUT self._lock
+        held."""
         with self._lock:
             tick = _pin_clock()
-            if (self._overload_noted_at is not None
-                    and tick - self._overload_noted_at < self._OVERLOAD_NOTE_INTERVAL_SECONDS):
+            last = self._kept_noted_at.get(trouble)
+            if last is not None and tick - last < self._OVERLOAD_NOTE_INTERVAL_SECONDS:
                 return
-            self._overload_noted_at = tick
-        activity.record("error", f"{profile.name} — Anthropic is overloaded (HTTP {status})",
+            self._kept_noted_at[trouble] = tick
+        activity.record("error", f"{profile.name} — {text}",
                          meta="answer passed on to the client, which retries; the account stays in rotation")
 
     def _no_eligible_cause(self, snapshot) -> tuple:

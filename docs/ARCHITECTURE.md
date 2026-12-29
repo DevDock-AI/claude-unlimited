@@ -160,6 +160,9 @@ their own pointer, so they never move the account Claude Code is on.
   an account of another kind (Codex, Grok, Gemini, API key) is eligible and can hold the
   request. Then it cools down as usual, so the client's retry goes there. A session pinned
   with `--profile` always keeps its account.
+- A network error or timeout on the way to Anthropic is treated the same: every Claude
+  subscription uses the same address, so the request gets a 503 to retry and the account
+  keeps its place, unless an account of another kind can take over.
 - When a window resets, the Profile rejoins rotation automatically.
 - A turn that finds no Profile able to serve, while one is only cooling down and back within
   20 seconds, waits for it once instead of getting a 503, or instead of being told to compact
