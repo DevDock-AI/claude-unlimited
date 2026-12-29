@@ -83,6 +83,22 @@ def test_patch_settings_rejects_invalid_update_mode(running_server):
     assert status == 400
 
 
+@pytest.mark.parametrize("padding,expected", [(0, 200), (1_000_000, 400)], ids=["read", "over-the-limit"])
+def test_patch_settings_reads_a_body_sent_in_chunks(running_server, padding, expected):
+    base, token, _ = running_server
+    # A body urllib has no length for goes out with Transfer-Encoding: chunked.
+    parts = iter([b'{"update_mode":', b" " * (padding or 1), b'"manual"}'])
+    req = urllib.request.Request(f"{base}/api/settings", data=parts, method="PATCH", headers={"X-CSRF-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    assert status == expected
+    _, body = _request(f"{base}/api/settings")
+    assert (body["settings"]["update_mode"] == "manual") == (expected == 200)
+
+
 def test_patch_settings_requires_csrf(running_server):
     base, _, _ = running_server
     status, body = _request(f"{base}/api/settings", "PATCH", {"update_mode": "manual"})

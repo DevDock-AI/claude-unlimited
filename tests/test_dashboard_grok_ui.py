@@ -2,6 +2,7 @@
 static/app.js is run in node against a stub DOM (tests/js/dashboard_render.js)
 and these tests read what it rendered, saved and toggled."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,9 +20,14 @@ def rendered():
     if not node:
         pytest.skip("node is not installed")
     run = subprocess.run([node, str(ROOT / "tests" / "js" / "dashboard_render.js")],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "TZ": "Etc/GMT+5"})
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
+
+
+def test_cost_chart_labels_keep_bucket_dates_in_a_negative_utc_offset(rendered):
+    assert rendered["stats_labels"] == rendered["expected_stats_labels"]
 
 
 def test_a_grok_card_names_its_tier_and_weekly_window_like_a_codex_one(rendered):
@@ -69,6 +75,12 @@ def test_the_model_table_merges_the_grok_list_by_claude_model_and_keeps_rows_onl
                                          {"claude_model": "claude-haiku-5-5", "model": "grok-y", "effort": "low"}]
 
 
+def test_the_profile_sort_list_follows_the_language(rendered):
+    assert rendered["profile_sort"] == {
+        "es": {"list": ["Prioridad", "Nombre", "Uso"], "closed": "Uso"},
+        "en": {"list": ["Priority", "Name", "Usage"], "closed": "Usage"}}
+
+
 def test_adding_a_row_seeds_its_grok_pair_and_save_and_reset_write_both_settings(rendered):
     assert rendered["map_after_add"][-1] == {"claude_model": "claude-fable-5-5", "model": "grok-y", "effort": "medium"}
     [saved] = rendered["map_save"]
@@ -88,9 +100,25 @@ def test_the_grok_cli_toggle_patches_the_setting_and_the_sections_need_a_grok_pr
     assert rendered["visible_without_grok"] == {"cli": "none"}
 
 
+def test_a_confirmed_action_that_fails_says_so(rendered):
+    assert set(rendered["refused"]) == {
+        "removeProfileFromDetail", "resetAllProfiles", "regeneratePlaceholderToken", "killProcess"}
+    for toasts in rendered["refused"].values():
+        assert toasts == [["error", "Couldn't complete that action", "offline"]]
+
+
 def test_every_grok_string_the_page_asks_for_exists_in_english():
     en = json.loads((PKG / "locales" / "en.json").read_text(encoding="utf-8"))
     page = (PKG / "static" / "app.js").read_text(encoding="utf-8") + (PKG / "static" / "index.html").read_text(encoding="utf-8")
     asked = set(re.findall(r"""['"]((?:settings\.grok|modal\.detail\.grok)[a-z0-9_.]*)['"]""", page))
     assert asked and [k for k in asked if k not in en] == []
     assert [k for k in en if k.startswith(("settings.grok", "modal.detail.grok")) and k not in asked] == []
+
+
+def test_statistics_displays_missing_prices_and_keeps_known_zero(rendered):
+    assert "Total spend — " in rendered["stats_unpriced"]
+    assert "$0.00" not in rendered["stats_unpriced"]
+    mixed = rendered["stats_mixed"]
+    assert "mixed $1.00 · 100% · Unpriced requests: 2" in mixed
+    assert "zero $0.00 · 0%" in mixed
+    assert mixed.count("unpriced — · Unpriced requests: 2") == 4

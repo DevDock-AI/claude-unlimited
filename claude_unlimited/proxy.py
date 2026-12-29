@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
 
-from . import observation, responses_backend
+from . import activity, observation, responses_backend
 from .config import Profile
 
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -171,6 +171,8 @@ def build_upstream_request(
         headers["x-api-key"] = credential
 
     body = inbound_body
+    if urlsplit(resolve_base_url(profile)).hostname == "api.anthropic.com" and _is_messages_path(path):
+        body = _drop_unsigned_thinking(body)
     if profile.kind == "oauth" and profile.account_uuid and _is_messages_path(path) and inbound_body:
         body = _rewrite_account_uuid(body, profile.account_uuid)
     if claude_effort and profile.kind in ("oauth", "api") and _is_messages_path(path) and body:
@@ -183,7 +185,16 @@ def build_upstream_request(
         headers["Content-Length"] = str(len(body))
 
     base_url = resolve_base_url(profile)
-    return UpstreamRequest(url=f"{base_url}{path}", method=method, headers=headers, body=body,
+    url = f"{base_url}{path}"
+    # The request target is client input. Without a leading "/" it joins onto
+    # the host ("@evil.example/..." or ".evil.example/...") and the account's
+    # credential would be sent there.
+    base, joined = urlsplit(base_url), urlsplit(url)
+    if not path.startswith("/") or (joined.scheme, joined.hostname, joined.port) != (base.scheme, base.hostname,
+                                                                                     base.port):
+        activity.record("error", "Request refused: target outside the Profile's host", meta=repr(path[:200]))
+        raise ValueError("the request target must be a path on the Profile's own host")
+    return UpstreamRequest(url=url, method=method, headers=headers, body=body,
                            allow_http=profile.kind == "api")
 
 
@@ -313,6 +324,51 @@ def rewrite_model(body: bytes, model: str) -> bytes:
 def filter_response_headers(headers: dict[str, str]) -> dict[str, str]:
     lower = {k.lower(): v for k, v in headers.items()}
     return {k: lower[k] for k in RESPONSE_HEADER_ALLOWLIST if k in lower}
+
+
+def _drop_unsigned_thinking(body: bytes) -> bytes:
+    """Remove thinking blocks without a signature from the history.
+
+    An Anthropic-compatible endpoint can answer with thinking it does not
+    sign. The client replays it, and once the session moves to a Claude
+    account Anthropic refuses the whole request over it, on every turn. It
+    takes no block without a signature, so nothing usable is lost, not even in
+    an active tool turn. A signature that is there is opaque and stays (see
+    retry_without_rejected_thinking).
+
+    A message with nothing else in it goes too. Fails open: a body that will
+    not parse, or has no such block, goes out exactly as it came in."""
+    if b'"thinking"' not in body:
+        return body
+    try:
+        parsed = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return body
+    messages = parsed.get("messages") if isinstance(parsed, dict) else None
+    if not isinstance(messages, list):
+        return body
+
+    changed = False
+    kept_messages = []
+    for i, message in enumerate(messages):
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            kept = [b for b in content if not (isinstance(b, dict) and b.get("type") == "thinking"
+                                               and not b.get("signature"))]
+            if len(kept) != len(content):
+                changed = True
+                if not kept:
+                    # Anthropic also refuses a system message that a user message follows directly.
+                    around = kept_messages[-1:] + messages[i + 1:i + 2]
+                    if [m.get("role") for m in around if isinstance(m, dict)] != ["system", "user"]:
+                        continue
+                    kept = [{"type": "text", "text": "(no answer)"}]
+                message = {**message, "content": kept}
+        kept_messages.append(message)
+    if not changed:
+        return body
+    parsed["messages"] = kept_messages
+    return json.dumps(parsed).encode("utf-8")
 
 
 def retry_without_rejected_thinking(

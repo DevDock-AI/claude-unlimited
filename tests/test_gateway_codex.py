@@ -139,6 +139,19 @@ def test_count_tokens_path_never_calls_openai_bridge(pool_env, monkeypatch):
     assert b"input_tokens" in body
 
 
+def test_count_tokens_counts_the_tools_too(pool_env):
+    save_pool(Pool(profiles=[_codex_profile()]))
+    gw = Gateway(transport=lambda req: (_ for _ in ()).throw(AssertionError("no transport expected")))
+    tools = [{"name": "Read", "description": "Reads a file. " * 100, "input_schema": {"type": "object"}}]
+
+    def count(**fields):
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}], **fields}).encode()
+        return json.loads(b"".join(gw.handle("POST", "/v1/messages/count_tokens", {}, body).body_chunks))["input_tokens"]
+
+    assert count(tools=[]) == count()
+    assert count(tools=tools) - count() == pytest.approx(len(json.dumps(tools)) / 4, abs=1)
+
+
 def test_unsupported_path_returns_404_not_a_mistranslated_bridge_call(pool_env, monkeypatch):
     save_pool(Pool(profiles=[_codex_profile()]))
 
@@ -279,6 +292,27 @@ def test_openai_bridge_connection_failure_rotates_to_next_profile(pool_env, monk
 
     assert result.status == 200
     assert result.profile_id == "a"
+
+
+@pytest.mark.parametrize("forced", [None, "c"])
+@pytest.mark.parametrize("body", [b'{"model": "claude-opus-5", "messages": [{"role": "us', b"[]"])
+def test_a_body_that_is_not_a_json_object_is_a_400_and_cools_no_profile(pool_env, monkeypatch, body, forced):
+    from claude_unlimited import daemon
+
+    monkeypatch.setattr(gateway_module, "secret_store", FakeSecretStore({"c": "tok-c", "d": "tok-d"}))
+    save_pool(Pool(profiles=[_codex_profile(), _codex_profile(id="d", name="D", priority=2)]))
+    monkeypatch.setattr(gateway_module.openai_bridge.http.client, "HTTPSConnection",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not reach OpenAI")))
+
+    gw = Gateway(transport=lambda req: (_ for _ in ()).throw(AssertionError("no transport expected")))
+    result = gw.handle("POST", "/v1/messages", {}, body, forced_profile_id=forced)
+
+    status, payload = daemon._proxy_error_payload(result)
+    assert (status, payload["error"]["type"]) == (400, "invalid_request_error")
+    assert "JSON" in payload["error"]["message"]
+    assert all(rt.state == gateway_module.ProfileState.ELIGIBLE and rt.cooldown_until is None
+               for rt in gw.runtime_snapshot().values())
+    assert gw.serving_now_ids() == set()
 
 
 def test_pinned_codex_profile_that_fails_returns_error_not_rotate(pool_env, monkeypatch):

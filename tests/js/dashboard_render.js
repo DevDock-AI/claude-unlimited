@@ -80,6 +80,19 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   run(`_lastProfiles = ${JSON.stringify([grok, codex])}`);
 
   const out = {};
+  const dayFormat = { day: 'numeric', month: 'short' };
+  out.stats_labels = {
+    day: run("statsAxisLabel('2026-12-26', 'day')"),
+    week: run("statsAxisLabel('2026-12-26', 'week')"),
+    month: run("statsAxisLabel('2026-12-01', 'month')"),
+    hour: run("statsAxisLabel('2026-12-26T14:00:00-05:00', 'hour')"),
+  };
+  out.expected_stats_labels = {
+    day: new Date(2026, 11, 26).toLocaleDateString(undefined, dayFormat),
+    week: new Date(2026, 11, 26).toLocaleDateString(undefined, dayFormat),
+    month: new Date(2026, 11, 1).toLocaleDateString(undefined, { month: 'short' }),
+    hour: '14:00',
+  };
   out.grok_card = text(run(`renderProfileCard(${JSON.stringify(grok)})`));
   out.codex_card = text(run(`renderProfileCard(${JSON.stringify(codex)})`));
   // A key billed per token shows its token limit in the table, never a percentage.
@@ -110,6 +123,18 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   await run(`saveProfileDetail()`);
   out.grok_detail_save = JSON.parse((calls.find((c) => c.method === 'PATCH') || {}).body || 'null');
 
+  // The sort list is built before the texts arrive and has to follow each language.
+  const sort = els.profileSortSelect;
+  const sortValue = { textContent: '' };
+  sort.querySelector = () => sortValue;
+  sort.dataset.value = 'usage';
+  out.profile_sort = {};
+  for (const code of ['es', 'en']) {
+    responses[`/api/locales/${code}`] = { strings: JSON.parse(fs.readFileSync(path.join(root, 'locales', `${code}.json`), 'utf8')) };
+    await run(`setLanguage('${code}', { persist: false })`);
+    out.profile_sort[code] = { list: sort._cuOptions.map((o) => o.label), closed: sortValue.textContent };
+  }
+
   run(`openProfileDetailModal('c1')`);
   out.codex_detail = {
     sub: els.pd_sub.textContent, bars: text(els.pd_bars.innerHTML),
@@ -124,6 +149,20 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   calls.length = 0;
   await run(`saveProfileDetail()`);
   out.codex_detail_save = JSON.parse((calls.find((c) => c.method === 'PATCH') || {}).body || 'null');
+
+  // Every action behind the confirm dialog, refused: the stub answers 404 to all of them.
+  delete responses['/api/profiles/c1'];   // an earlier step may have answered for it
+  run(`openProfileDetailModal('c1')`);
+  const showToast = sandbox.showToast;
+  out.refused = {};
+  for (const action of ['removeProfileFromDetail', 'resetAllProfiles', 'regeneratePlaceholderToken', 'killProcess']) {
+    out.refused[action] = [];
+    sandbox.showToast = (...args) => out.refused[action].push(args);
+    run(`${action}()`);
+    els.confirm_input.value = els.confirm_input.dataset.expected;
+    await run('submitConfirmModal()').catch(() => {});
+  }
+  sandbox.showToast = showToast;
 
   // One table: the Codex list and the Grok list merge by claude_model.
   responses['/api/codex/model-map'] = {
@@ -172,6 +211,20 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
   run(`_lastProfiles = ${JSON.stringify([codex])}`);
   await run(`refreshCodexCreditsVisibility()`);
   out.visible_without_grok = { cli: els.grokCliSection.style.display };
+
+  const unknown = { key: 'unpriced', cost_usd: null, share: 0, requests: 2, tokens: 200, uncosted_events: 2 };
+  const zero = { key: 'zero', cost_usd: 0, share: 0, requests: 1, tokens: 100, uncosted_events: 0 };
+  const mixed = { key: 'mixed', cost_usd: 1, share: 100, requests: 3, tokens: 300, uncosted_events: 2 };
+  const statsUrl = '/api/usage/stats?range=1m';
+  responses[statsUrl] = {
+    totals: mixed, by_model: [mixed, zero, unknown], by_project: [unknown],
+    by_profile: [unknown], by_requested_model: [unknown],
+  };
+  await run('loadStats()');
+  out.stats_mixed = text(run('_lastLiveHtml.statsBody'));
+  responses[statsUrl] = { totals: unknown, by_model: [unknown] };
+  await run('delete _lastLiveHtml.statsBody; loadStats()');
+  out.stats_unpriced = text(run('_lastLiveHtml.statsBody'));
 
   console.log(JSON.stringify(out, null, 2));
 })().catch((e) => { console.error(e); process.exit(1); });

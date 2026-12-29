@@ -31,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
-from . import activity, codex_cli, eco, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, unsaved_credentials, usage_history, usage_probe, usage_tracking
+from . import activity, codex_cli, eco, eco_forms, grok_cli, grok_observation, refresh_backoff, responses_backend, gpt_windows, media_budget, speech, connectors, notifications, oauth_credential, oauth_login, openai_bridge, openai_credential, openai_models, openai_observation, openai_translate, project_attribution, project_usage, runtime_state, secret_store, unsaved_credentials, usage_history, usage_probe, usage_tracking
 from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
@@ -338,20 +338,24 @@ def _eco_compact(body: bytes, tier: str) -> tuple[bytes, "eco.CompactionStats"]:
     Called once per handle(), not per rotation attempt: a failover re-sends
     from the original body, and compacting an already-compacted body is how
     markers stack up.
+
+    "off" is for results that are new. Those already sent shortened stay so
+    (eco_forms.py), and what that saves is recorded without a tier.
     """
-    if tier == "off" or not body:
+    if not body or eco_forms.nothing_to_do(tier):
         return body, eco.CompactionStats()
     try:
         parsed = json.loads(body)
     except (ValueError, TypeError):
         return body, eco.CompactionStats()
     try:
-        new_body, stats = eco.compact_request(parsed, tier)
+        new_body, stats = eco.compact_request(parsed, tier, eco_forms.shorten)
     except Exception:
         return body, eco.CompactionStats()
     if not stats.touched:
         return body, stats
-    object.__setattr__(stats, "tier", tier)
+    if tier != "off":
+        object.__setattr__(stats, "tier", tier)
     try:
         # Compact separators and real UTF-8: the defaults inflate non-ASCII to
         # \uXXXX escapes and add a byte per key/element, which made the body
@@ -519,8 +523,8 @@ def _restorable_state_fields(persisted: Optional[dict], now: datetime) -> dict:
         replaced (see _sync_snapshot's credential_refreshed branch).
       * COOLDOWN persists only while its own deadline is still in the future.
       * Everything else is re-derived. ELIGIBLE/DRAINING follow from the usage
-        numbers that are restored alongside, EXHAUSTED from a token budget
-        that is recomputed anyway, and DISABLED from configuration.
+        numbers that are restored alongside, EXHAUSTED from a budget that is
+        recomputed anyway, and DISABLED from configuration.
 
     Never raises: a malformed or missing entry means "nothing to restore",
     exactly like a first run."""
@@ -881,11 +885,12 @@ class Gateway:
     _USED_NOW_GRACE_SECONDS = 900.0  # 15 minutes — see the class docstring
     # Upper bound on how long a single in-flight request can keep a Profile
     # "Used now". A real streaming request finishes in seconds to a couple of
-    # minutes; anything still marked in-flight past this is a leaked/hung slot
+    # minutes, and one that is not streamed may take ten (see upstream.py);
+    # anything still marked in-flight past this is a leaked/hung slot
     # (a client that walked away, an upstream that never closed), so stop
     # counting it rather than pinning the indicator — and the idle check — on
     # forever. Generous enough never to drop a genuinely-live request.
-    _IN_FLIGHT_MAX_SECONDS = 300.0  # 5 minutes
+    _IN_FLIGHT_MAX_SECONDS = 660.0  # 11 minutes
     _REFRESH_CHECK_COOLDOWN_SECONDS = 60.0
     # Recovery attempts on a Profile that is ALREADY needs-re-auth get their
     # own, much longer interval.
@@ -1070,9 +1075,14 @@ class Gateway:
         # a network call would stall every request anyway.
         self._refresh_lock = threading.Lock()
         self._refresh_in_progress: set = set()
+        # Profiles out of rotation because of monthly_budget_cap, as of the
+        # last sync. Tells a new crossing from an old one, and a Profile held
+        # by the cap from one that is EXHAUSTED for another reason.
+        self._over_monthly_cap: set[str] = set()
         persisted = runtime_state.load()
         self._persisted_profiles: dict = persisted["profiles"]
         self._current_profile_id = persisted["current_profile_id"]
+        self._restore_branch_pins(persisted["branch_pins"])
 
     def _sync_snapshot(self, pool: Pool) -> PoolSnapshot:
         """Folds the persisted Pool (source of truth for config: priority,
@@ -1102,6 +1112,17 @@ class Gateway:
                 return False
             return tokens_by_profile.get(p.id, {}).get("tokens", 0) >= p.token_threshold
 
+        # monthly_budget_cap works the same way, in dollars and per calendar
+        # month: the Profile returns when the month turns, or as soon as the
+        # cap is raised or removed.
+        capped = [p for p in pool.profiles if p.enabled and _bills_per_token(p) and p.monthly_budget_cap]
+        month_cost = usage_history.month_cost_by_profile() if capped else {}
+        was_over_cap = self._over_monthly_cap
+        self._over_monthly_cap = {p.id for p in capped if month_cost.get(p.id, 0.0) >= p.monthly_budget_cap}
+        for p in capped:
+            if p.id in self._over_monthly_cap and p.id not in was_over_cap:
+                self._notify_monthly_cap_reached(p, month_cost[p.id], pool)
+
         for p in pool.profiles:
             if p.id not in self._runtime:
                 state = ProfileState.ELIGIBLE if p.enabled else ProfileState.DISABLED
@@ -1114,6 +1135,8 @@ class Gateway:
                     # exactly this: "explicit hard quota".
                     state = ProfileState.EXHAUSTED
                     self._notify_token_budget_exhausted(p, tokens_by_profile, pool)
+                if p.id in self._over_monthly_cap:
+                    state = ProfileState.EXHAUSTED
                 persisted = self._persisted_profiles.get(p.id)
                 now_utc = datetime.now(timezone.utc)
                 # Carry any rate-limit refresh backoff across the restart BEFORE
@@ -1204,6 +1227,9 @@ class Gateway:
                     # raising token_threshold above the current lifetime
                     # usage recovers it immediately.
                     new_state = ProfileState.ELIGIBLE
+                elif (rt.state == ProfileState.EXHAUSTED and p.id in was_over_cap
+                        and p.id not in self._over_monthly_cap):
+                    new_state = ProfileState.ELIGIBLE
                 # An AUTH_INVALID Profile that self-recovered via its
                 # refresh_token is already ELIGIBLE in self._runtime by now:
                 # _run_due_credential_checks applied it before this sync, so
@@ -1235,6 +1261,9 @@ class Gateway:
                     if new_state != ProfileState.EXHAUSTED:
                         self._notify_token_budget_exhausted(p, tokens_by_profile, pool)
                     new_state = ProfileState.EXHAUSTED
+                over_cap = p.id in self._over_monthly_cap and new_state != ProfileState.AUTH_INVALID
+                if over_cap:
+                    new_state = ProfileState.EXHAUSTED
                 self._runtime[p.id] = ProfileRuntime(
                     profile_id=p.id, priority=p.priority, switch_threshold=p.switch_threshold,
                     automatic=p.automatic, kind=p.kind, state=new_state,
@@ -1247,7 +1276,8 @@ class Gateway:
                     # rebuild that forgot it would drop it a second later.
                     plan=p.plan,
                     last_usage_percent=rt.last_usage_percent, cooldown_until=rt.cooldown_until,
-                    resets_at=rt.resets_at,
+                    # A usage window that reopens does not lift the cap.
+                    resets_at=None if over_cap else rt.resets_at,
                     last_usage_percent_7d=rt.last_usage_percent_7d, resets_at_7d=rt.resets_at_7d,
                     window_label=rt.window_label, window_label_7d=rt.window_label_7d,
                     model_usage=rt.model_usage,   # rebuilt every poll tick; dropping it erased every read
@@ -1314,6 +1344,16 @@ class Gateway:
         notifications.notify_if_enabled(
             "needs_attention", "Claude Unlimited",
             f"{p.name} hit its token budget ({used}/{p.token_threshold}) — excluded from rotation.", pool.settings)
+
+    @staticmethod
+    def _notify_monthly_cap_reached(p: Profile, cost: float, pool: Pool) -> None:
+        amounts = f"${cost:.2f} of ${p.monthly_budget_cap:.2f}"
+        activity.record("error", f"{p.name} hit its monthly budget cap",
+                         meta=f"{amounts} — excluded from rotation until next month")
+        notifications.notify_if_enabled(
+            "needs_attention", "Claude Unlimited",
+            f"{p.name} hit its monthly budget cap ({amounts}) — excluded from rotation until next month.",
+            pool.settings)
 
     def handle(self, method: str, path: str, headers: dict, body: bytes,
                forced_profile_id: Optional[str] = None,
@@ -2172,6 +2212,15 @@ class Gateway:
             activity.record("error", f"{profile.name} — could not reach {provider}",
                              meta=f"network error, rotating to next eligible profile ({exc})")
             return None
+        except openai_bridge.InvalidRequestError as exc:
+            # The same bytes would fail on every account, so nothing is
+            # observed and no other Profile is tried.
+            with self._lock:
+                self._mark_profile_idle(profile.id)
+            activity.record("error", "Request refused: its body is not a JSON object",
+                            meta=f"no account cooled down, client={_client_label(headers)}")
+            return GatewayResult(status=400, headers={}, body_chunks=None, profile_id=None,
+                                  error="invalid_request", error_detail=f"[claude-unlimited] {exc}")
         except BaseException:
             # Same reasoning as the Anthropic path: an unexpected failure must
             # still surface, but not while leaking this Profile's in-flight
@@ -2419,7 +2468,7 @@ class Gateway:
         thread = codex_cli.thread_key(parsed, headers)
         requested_model = parsed.get("model") if isinstance(parsed.get("model"), str) else None
         attempted: set = set()
-        for _ in range(MAX_ROTATION_ATTEMPTS):
+        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool.profiles))):
             with self._lock:
                 pool = load_pool()
                 snapshot = self._sync_snapshot(pool)
@@ -2734,7 +2783,7 @@ class Gateway:
         requested_model = parsed.get("model") if isinstance(parsed.get("model"), str) else None
         attempted: set = set()
         last_error = None   # (profile, status, headers, body) of the last upstream error rotated away from
-        for _ in range(MAX_ROTATION_ATTEMPTS):
+        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool.profiles))):
             with self._lock:
                 pool = load_pool()
                 snapshot = self._sync_snapshot(pool)
@@ -2971,6 +3020,9 @@ class Gateway:
             except _json.JSONDecodeError:
                 parsed = {}
             text_len = len(_json.dumps(parsed.get("messages", []))) + len(str(parsed.get("system", "")))
+            tools = parsed.get("tools")
+            if tools:
+                text_len += len(_json.dumps(tools))
             estimate = max(1, text_len // 4)
             payload = _json.dumps({"input_tokens": estimate}).encode("utf-8")
             return GatewayResult(status=200, headers={"content-type": "application/json"},
@@ -3519,8 +3571,9 @@ class Gateway:
                 }
                 for pid, rt in self._runtime.items()
             }
+            pins = self._pins_to_keep()
         try:
-            runtime_state.save(current_profile_id, profiles)
+            runtime_state.save(current_profile_id, profiles, pins)
         except Exception:
             pass
 
@@ -3592,6 +3645,34 @@ class Gateway:
         return generator()
 
     # ---- branch pinning (call with self._lock held) ------------------------
+
+    def _pins_to_keep(self) -> list:
+        """The live pins as rows for runtime_state.py, on the wall clock: the
+        monotonic one means nothing to the next process. The ids come from
+        request headers, so only plain ones reach the disk (see
+        usage_history)."""
+        now = _pin_clock()
+        shift = time.time() - now
+        return [{**vars(pin), "session_id": session, "last_touch": pin.last_touch + shift,
+                 "created_at": pin.created_at + shift}
+                for (session, agent), pin in self._branch_pins.items()
+                if now - pin.last_touch < BRANCH_PIN_TTL_SECONDS
+                and all(map(usage_history._plain_session_id, (session, agent, pin.parent_agent_id or agent)))]
+
+    def _restore_branch_pins(self, rows: list) -> None:
+        """Takes back the pins the last run saved. The time the daemon was
+        down counts as idle, and _sync_snapshot drops a pin whose Profile was
+        deleted or disabled meanwhile."""
+        shift = time.time() - _pin_clock()
+        for row in rows[-BRANCH_PIN_CAP:]:
+            try:
+                agent = str(row["agent_id"])
+                self._branch_pins[str(row["session_id"]), agent] = BranchPin(
+                    profile_id=str(row["profile_id"]), last_touch=row["last_touch"] - shift,
+                    created_at=row["created_at"] - shift, agent_id=agent,
+                    parent_agent_id=row["parent_agent_id"], distributed=row["distributed"] is True)
+            except (KeyError, TypeError):
+                continue
 
     def _live_pin(self, key: tuple, attempted: set,
                   snapshot: Optional[PoolSnapshot] = None, now: Optional[datetime] = None,

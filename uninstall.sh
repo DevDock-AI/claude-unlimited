@@ -26,7 +26,10 @@ case "$(uname -s)" in
       rm -f "$HOME/.config/systemd/user/claude-unlimited.service"
       systemctl --user daemon-reload 2>/dev/null || true
     fi
-    command -v loginctl >/dev/null 2>&1 && loginctl disable-linger "$(id -un)" 2>/dev/null || true
+    # Only when install switched it on: the user's other services need it too.
+    if [ -f "$HOME/.claude-unlimited/linger-enabled" ]; then
+      loginctl disable-linger "$(id -un)" 2>/dev/null || true
+    fi
     ;;
   Darwin)
     PLIST="$HOME/Library/LaunchAgents/com.claude-unlimited.daemon.plist"
