@@ -2335,7 +2335,7 @@ class Gateway:
         thread = codex_cli.thread_key(parsed, headers)
         requested_model = parsed.get("model") if isinstance(parsed.get("model"), str) else None
         attempted: set = set()
-        for _ in range(MAX_ROTATION_ATTEMPTS):
+        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool.profiles))):
             with self._lock:
                 pool = load_pool()
                 snapshot = self._sync_snapshot(pool)
@@ -2650,7 +2650,7 @@ class Gateway:
         requested_model = parsed.get("model") if isinstance(parsed.get("model"), str) else None
         attempted: set = set()
         last_error = None   # (profile, status, headers, body) of the last upstream error rotated away from
-        for _ in range(MAX_ROTATION_ATTEMPTS):
+        for _ in range(max(MAX_ROTATION_ATTEMPTS, len(pool.profiles))):
             with self._lock:
                 pool = load_pool()
                 snapshot = self._sync_snapshot(pool)
