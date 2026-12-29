@@ -540,11 +540,13 @@ The dashboard URL stays in Claude Code's status line while you work.
    reads 100% is marked exhausted even with 5-hour room left, and rejoins at the weekly reset;
    a Claude account is only taken out when Claude itself rejects the request for its week.
 3. The next account takes over **on the next request**. Your session continues
-   uninterrupted; nothing is lost and nothing is restarted.
+   uninterrupted; nothing is lost and nothing is restarted. When an API key, ChatGPT, Grok or
+   Gemini account answers a request with a rejected login, a rate limit or a server error, the
+   next account answers that same request.
 4. When a quota window resets, that account rejoins the rotation automatically.
 
-A brief rate-limit blip never causes a switch — only a real threshold crossing or genuine
-exhaustion does.
+A brief rate-limit blip never causes a switch: when the provider asks for a wait of a few
+seconds, the answer goes to Claude Code, which tries again on the same account.
 
 **Coming back.** Once it has switched, the pool stays on the new account for as long as that
 account works — even after your first-choice one refills. That is on purpose: moving back
