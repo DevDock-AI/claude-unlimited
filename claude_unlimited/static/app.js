@@ -2309,6 +2309,7 @@ function openProfileDetailModal(profileId) {
   document.getElementById('pd_budget_input').value = p.monthly_budget_cap != null ? p.monthly_budget_cap.toFixed(2) : '';
   document.getElementById('pd_context_window_input').value = p.context_window != null ? p.context_window : '';
   document.getElementById('pd_max_output_tokens_input').value = p.max_output_tokens != null ? p.max_output_tokens : '';
+  document.getElementById('pd_health_url_input').value = p.health_url || '';
   document.getElementById('pd_concurrency_fields').style.display = isApi || isCodex ? '' : 'none';
   document.getElementById('pd_max_concurrency_input').value = p.max_concurrency != null ? p.max_concurrency : '';
   document.getElementById('pd_background_max_concurrency_input').value = p.background_max_concurrency != null ? p.background_max_concurrency : '';
@@ -2463,6 +2464,7 @@ async function saveProfileDetail() {
     payload.context_window = rawWindow === '' ? null : Math.round(Number(rawWindow));
     const rawOutput = document.getElementById('pd_max_output_tokens_input').value.trim();
     payload.max_output_tokens = rawOutput === '' ? null : Math.round(Number(rawOutput));
+    payload.health_url = document.getElementById('pd_health_url_input').value.trim() || null;
   }
   if (isApi || isCodex) {
     const rawSlots = document.getElementById('pd_max_concurrency_input').value.trim();

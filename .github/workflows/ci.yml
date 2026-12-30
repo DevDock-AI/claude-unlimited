@@ -16,12 +16,12 @@ jobs:
     # macOS is what matches most users' environment; Linux is here because a
     # test that fakes the platform the wrong way passes on a Mac and fails
     # everywhere else — one did, caught only by running the suite on Linux by
-    # hand. Windows joins once the suite is green on real Windows hardware.
+    # hand. Windows is here because its own code paths run nowhere else.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.12"]
 
     steps:

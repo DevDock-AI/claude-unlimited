@@ -6,6 +6,7 @@ caches a prefix and Claude Code re-sends history every turn, so unstable output
 means a cache miss per turn, which costs far more than ECO saves.
 """
 
+import os
 import subprocess
 import sys
 
@@ -60,7 +61,7 @@ def test_compaction_is_deterministic_across_processes():
     runs = []
     for seed in ("0", "1", "random"):
         result = subprocess.run([sys.executable, "-c", script], capture_output=True,
-                                text=True, env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"})
+                                text=True, env={**os.environ, "PYTHONHASHSEED": seed})
         assert result.returncode == 0, result.stderr
         runs.append(result.stdout)
     assert len(set(runs)) == 1, "output changed with PYTHONHASHSEED"
