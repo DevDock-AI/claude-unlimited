@@ -639,18 +639,18 @@ def update_profile(profile_id: str, **changes) -> Profile:
             pool.profiles = [updated if p.id == profile_id else p for p in pool.profiles]
         save_pool(pool)
 
-    changed = ", ".join(f"{k}={_server_of(v) if k == 'base_url' and v else v}" for k, v in changes.items())
+    changed = ", ".join(f"{k}={_server_of(v) if k in ('base_url', 'health_url') and v else v}" for k, v in changes.items())
     activity.record("config", f"{updated.name} updated", meta=changed)
     _record_released_forced_subagents(released, updated)
     return updated
 
 
-def _server_of(base_url: str) -> str:
-    """A base_url as Activity shows it. An address can carry a key in its
-    path, and an Activity-only export is not encrypted."""
-    parts = urlsplit(base_url)
+def _server_of(url: str) -> str:
+    """A base_url or health_url as Activity shows it. An address can carry a
+    key in its path, and an Activity-only export is not encrypted."""
+    parts = urlsplit(url)
     server = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
-    return server if base_url.rstrip("/") == server else f"{server}/…"
+    return server if url.rstrip("/") == server else f"{server}/…"
 
 
 def _renumber_priorities_sequentially(profiles: list[Profile]) -> list[Profile]:
