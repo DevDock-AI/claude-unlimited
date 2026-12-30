@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -207,7 +208,7 @@ def test_install_rolls_back_when_the_new_version_cannot_be_imported(tmp_path):
     staged, app, previous, venv, bin_dir = _prepare(tmp_path)
 
     def runner(cmd, **kw):
-        if cmd[1:3] == ["-c", "import claude_unlimited"]:
+        if cmd[1:3] == ["-c", "import claude_unlimited.cli"]:
             return _completed(returncode=1, stderr="ImportError: boom")
         return _completed()
 
@@ -215,6 +216,35 @@ def test_install_rolls_back_when_the_new_version_cannot_be_imported(tmp_path):
         updater.install_staged(staged, runner=runner, app_dir=app,
                                 previous_dir=previous, venv_python=venv, bin_dir=bin_dir)
     assert (app / "marker.txt").read_text() == "old"  # the working version is back
+
+
+def _install_this_package(tmp_path, added_to_daemon=""):
+    """Updates to a copy of this package. pip is a stand-in, the check runs for real."""
+    staged, app, previous, venv, bin_dir = _prepare(tmp_path)
+    shutil.copytree(Path(updater.__file__).parent, staged / "claude_unlimited",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    with (staged / "claude_unlimited" / "daemon.py").open("a", encoding="utf-8") as daemon:
+        daemon.write(added_to_daemon)
+
+    def runner(cmd, **kw):
+        if "pip" in cmd:
+            return _completed()
+        return subprocess.run([sys.executable, *cmd[1:]], env={**os.environ, "PYTHONPATH": str(app)}, **kw)
+
+    updater.install_staged(staged, runner=runner, app_dir=app, previous_dir=previous,
+                            venv_python=venv, bin_dir=bin_dir)
+
+
+def test_install_keeps_a_new_version_whose_daemon_can_be_imported(tmp_path):
+    _install_this_package(tmp_path)
+    assert (tmp_path / "app" / "marker.txt").read_text() == "new"
+
+
+def test_install_rolls_back_when_the_daemon_needs_a_module_that_is_missing(tmp_path):
+    """A dependency added in the new version: the update installs with --no-deps."""
+    with pytest.raises(UpdateError, match="rolled back: ModuleNotFoundError: No module named 'added_dependency'"):
+        _install_this_package(tmp_path, "\nimport added_dependency\n")
+    assert (tmp_path / "app" / "marker.txt").read_text() == "old"
 
 
 def test_install_rolls_back_when_pip_fails(tmp_path):
