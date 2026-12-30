@@ -551,7 +551,7 @@
   "status.exhausted": "epuizat",
   "status.weekly_exhausted": "limită săptămânală atinsă",
   "status.payment_required": "Plată necesară",
-  "status.payment_required_note": "Furnizorul a returnat HTTP 402; reîncercarea automată este suspendată pentru o oră.",
+  "status.payment_required_note": "Furnizorul cere o plată (HTTP 402) sau contul și-a atins limita lunară de cheltuieli. Reîncercarea automată este suspendată pentru o oră.",
   "status.cooldown": "în așteptare",
   "status.needs_reauth": "necesită reautentificare",
   "status.disabled": "dezactivat",

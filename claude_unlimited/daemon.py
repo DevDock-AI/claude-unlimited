@@ -258,12 +258,12 @@ class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
 
 def _memory_mb() -> float:
     if platform.system() == "Windows":
-        # UNVERIFIED on a real Windows machine, like the other Windows
-        # backends. GetProcessMemoryInfo is the documented, dependency-free
-        # (ctypes + psapi.dll) way to read a process's own working set.
+        # GetProcessMemoryInfo is the documented, dependency-free (ctypes +
+        # psapi.dll) way to read a process's own working set.
         counters = _PROCESS_MEMORY_COUNTERS()
         counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        # As a HANDLE: a plain int is passed in 32 bits, which names no process.
+        handle = wintypes.HANDLE(ctypes.windll.kernel32.GetCurrentProcess())
         ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
         return round(counters.WorkingSetSize / (1024 * 1024), 1)
 
@@ -911,6 +911,12 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         token = self.headers.get("X-CSRF-Token", "")
         # compare_digest raises on a non-ASCII str, which is simply a wrong one
         if not token.isascii() or not secrets.compare_digest(token, _CSRF_TOKEN):
+            # The body first: closed over unread bytes, the connection is reset
+            # and the page never sees the answer that makes it reload.
+            try:
+                self._read_body(0)
+            except ValueError:
+                pass
             self._send_json(403, {"error": "csrf", "message": "Missing or invalid X-CSRF-Token header."})
             return False
         return True

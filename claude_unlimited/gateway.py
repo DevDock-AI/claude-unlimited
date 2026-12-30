@@ -37,7 +37,7 @@ from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
 from .proxy import (REQUEST_TOO_LARGE_STATUS, RequestTooLarge, build_upstream_request, check_request_size,
-                    filter_response_headers, max_request_bytes, request_model, rewrite_model, retry_without_rejected_thinking)
+                    filter_response_headers, goes_past_anthropic, max_request_bytes, request_model, rewrite_model, retry_without_rejected_thinking)
 from .router import (
     PoolSnapshot,
     ProfileRuntime,
@@ -190,6 +190,12 @@ def _peek_error_body(resp: "UpstreamResponse") -> tuple[bytes, "UpstreamResponse
     return data, replace(resp, body_chunks=rest)
 
 
+# A Claude account whose organisation caps its spending answers 429 "This request
+# would exceed your account's monthly spend limit", with no window marked as
+# rejected. Waiting a minute does not help, so it is no ShortRateLimit.
+_SPEND_LIMIT_MARKER = b"monthly spend limit"
+
+
 def _is_model_refusal(status: int, error_body: bytes) -> bool:
     """Whether this error means "this endpoint does not serve that model"."""
     text = error_body.lower()
@@ -229,10 +235,7 @@ def _strip_billing_header_body(profile: "Profile", body: bytes) -> Optional[byte
     """The body without Claude Code's per-request attribution block, for an
     api Profile that does not point at Anthropic. None when there is nothing
     to strip, so Anthropic-bound and oauth traffic are never touched."""
-    if profile.kind != "api" or not profile.base_url:
-        return None
-    host = (urlparse(profile.base_url).hostname or "").lower()
-    if host == "anthropic.com" or host.endswith(".anthropic.com"):
+    if not goes_past_anthropic(profile):
         return None
     if _BILLING_HEADER_PREFIX.encode() not in body:
         return None
@@ -1548,7 +1551,7 @@ class Gateway:
                     if budget_blocked is not None and budget_blocked.budget_unavailable:
                         return GatewayResult(status=402, headers={}, body_chunks=None, profile_id=held_to,
                                              error="provider_budget_unavailable",
-                                             error_detail="Pinned provider requires funding (HTTP 402).")
+                                             error_detail="The pinned account has no budget left: its provider requires funding, or its monthly spend limit is reached.")
                     return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                                           error=decision.reason)
                 budget_blocked = [rt for rt in snapshot.profiles
@@ -1558,7 +1561,7 @@ class Gateway:
                 if budget_blocked:
                     return GatewayResult(status=402, headers={}, body_chunks=None, profile_id=None,
                                          error="provider_budget_unavailable",
-                                         error_detail="Configured fallback provider requires funding (HTTP 402); no eligible Profile is available.")
+                                         error_detail="No other account is free, and one has no budget left: its provider requires funding, or its monthly spend limit is reached.")
                 exhausted, resets_at = _capacity_exhaustion(snapshot, pool)
                 # Said ONCE per outage, not once per request: a client that
                 # retries in a loop used to write an Activity line and raise a
@@ -1859,6 +1862,27 @@ class Gateway:
                         activity.record("session", "Retried rejected historical thinking signature",
                                         meta="one request-only repair; active tool turn preserved")
 
+            if profile.kind == "oauth" and resp.status == 429 and isinstance(observation, ShortRateLimit):
+                try:
+                    error_body, resp = _peek_error_body(resp)
+                except (OSError, http.client.HTTPException):
+                    # As for the other error bodies read here: a partial one
+                    # cannot be relayed as a complete answer.
+                    resp.connection.close()
+                    with self._lock:
+                        self._mark_profile_idle(profile.id, slot)
+                        self._observe_network_failure(profile.id, now)
+                    if forced_profile_id is not None:
+                        activity.record("error", f"{profile.name} — could not reach upstream",
+                                        meta="pinned profile, error body disconnected")
+                        return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
+                                             error="upstream_unreachable")
+                    activity.record("error", f"{profile.name} — could not reach upstream",
+                                    meta="error body disconnected, rotating to next eligible profile")
+                    continue
+                if _SPEND_LIMIT_MARKER in error_body.lower():
+                    observation = BudgetUnavailable()
+
             if (profile.kind == "api" and profile.default_model
                     and isinstance(observation, Unknown) and observation.status_code in _MODEL_FALLBACK_STATUS_CODES):
                 # Read the (small) error body to tell "model not found" from
@@ -1886,7 +1910,9 @@ class Gateway:
                     activity.record("error", f"{profile.name} — could not reach upstream",
                                      meta="network error, rotating to next eligible profile")
                     continue
-                if _is_model_refusal(observation.status_code, error_body):
+                # Only a turn tells: a server that cannot count tokens refuses
+                # that for every model, and serves them all.
+                if is_turn and _is_model_refusal(observation.status_code, error_body):
                     self._remember_rejected_model(profile, request_model(eco_body))
                     retried = self._maybe_retry_with_default_model(
                         profile, credential, method, path, headers, eco_body, now,
@@ -1938,7 +1964,9 @@ class Gateway:
                     self._warned_approaching.discard(profile.id)
 
             if isinstance(observation, BudgetUnavailable):
-                activity.record("error", f"{profile.name} — provider requires funding (HTTP 402)",
+                activity.record("error", f"{profile.name} — "
+                                + ("monthly spend limit reached" if resp.status == 429
+                                   else "provider requires funding (HTTP 402)"),
                                 meta="billing cooldown for one hour")
                 if forced_profile_id is None:
                     with self._lock:
@@ -2022,7 +2050,7 @@ class Gateway:
         if budget_blocked:
             return GatewayResult(status=402, headers={}, body_chunks=None, profile_id=None,
                                  error="provider_budget_unavailable",
-                                 error_detail="Configured fallback provider requires funding (HTTP 402); no eligible Profile is available.")
+                                 error_detail="No other account is free, and one has no budget left: its provider requires funding, or its monthly spend limit is reached.")
         activity.record("error", "Rotation attempts exhausted without a usable Profile")
         notifications.notify_if_enabled("needs_attention", "Claude Unlimited",
                                           "Rotation attempts exhausted — no usable Profile was found.", pool.settings)

@@ -551,7 +551,7 @@
   "status.exhausted": "agotado",
   "status.weekly_exhausted": "límite semanal alcanzado",
   "status.payment_required": "Pago requerido",
-  "status.payment_required_note": "El proveedor devolvió HTTP 402; el reintento automático está pausado durante una hora.",
+  "status.payment_required_note": "El proveedor pide un pago (HTTP 402) o la cuenta alcanzó su límite de gasto mensual. El reintento automático está pausado durante una hora.",
   "status.cooldown": "en espera",
   "status.needs_reauth": "requiere reautenticación",
   "status.disabled": "desactivado",
