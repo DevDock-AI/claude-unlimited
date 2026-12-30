@@ -440,6 +440,11 @@ or your own server. Plain http sends the key unencrypted, so use it where you tr
 network. This applies to API-key profiles only — a Codex profile's Base URL is always
 `https://`.
 
+Claude Code names your account and your device in every request (`account_uuid` and `device_id` in
+`metadata.user_id`). They are meant for Anthropic, so a server at any other address does not get
+them; the session id stays. If your own gateway counts usage by these ids, count by its API key or
+by the session id instead.
+
 Two optional model fields decide what the endpoint is asked for:
 
 - **Force model** — every request to this profile uses exactly this model, whatever Claude

@@ -37,7 +37,7 @@ from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
 from .proxy import (REQUEST_TOO_LARGE_STATUS, RequestTooLarge, build_upstream_request, check_request_size,
-                    filter_response_headers, max_request_bytes, request_model, rewrite_model, retry_without_rejected_thinking)
+                    filter_response_headers, goes_past_anthropic, max_request_bytes, request_model, rewrite_model, retry_without_rejected_thinking)
 from .router import (
     PoolSnapshot,
     ProfileRuntime,
@@ -229,10 +229,7 @@ def _strip_billing_header_body(profile: "Profile", body: bytes) -> Optional[byte
     """The body without Claude Code's per-request attribution block, for an
     api Profile that does not point at Anthropic. None when there is nothing
     to strip, so Anthropic-bound and oauth traffic are never touched."""
-    if profile.kind != "api" or not profile.base_url:
-        return None
-    host = (urlparse(profile.base_url).hostname or "").lower()
-    if host == "anthropic.com" or host.endswith(".anthropic.com"):
+    if not goes_past_anthropic(profile):
         return None
     if _BILLING_HEADER_PREFIX.encode() not in body:
         return None
