@@ -89,6 +89,14 @@ def test_install_service_requires_csrf(running_server, monkeypatch):
     assert status == 403
 
 
+def test_a_request_without_the_token_gets_its_answer_although_it_has_a_body(running_server):
+    # More than the socket's buffers hold: left unread, it reset the connection
+    # under the client, and the page never saw the answer that makes it reload.
+    base, _ = running_server
+    status, body = _request(f"{base}/api/service/install", "POST", {"port": 4317, "padding": "x" * 20_000_000})
+    assert (status, body["error"]) == (403, "csrf")
+
+
 def test_install_service_failure_surfaces_error(running_server, monkeypatch):
     def boom(port):
         raise daemon_installer.DaemonInstallerError("launchctl exploded")

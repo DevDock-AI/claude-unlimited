@@ -11,7 +11,7 @@ from test_daemon_proxy_e2e import fake_response, running_proxy_server  # noqa: F
 
 
 def _ask(base, method, path, body=b"{}"):   # an iterable is sent in chunks
-    conn = http.client.HTTPConnection(base.removeprefix("http://"), timeout=5)
+    conn = http.client.HTTPConnection(base.removeprefix("http://"), timeout=30)
     conn.request(method, path, body if method == "POST" else None,
                  {"Authorization": f"Bearer {placeholder_token.get_or_create()}"})
     answer = conn.getresponse()

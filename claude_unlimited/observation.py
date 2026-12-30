@@ -67,7 +67,8 @@ class ProviderUnavailable:
 
 @dataclass(frozen=True)
 class BudgetUnavailable:
-    """HTTP 402: provider requires funding, not a quota reset or bad login."""
+    """HTTP 402, or a Claude account over its monthly spend limit: money, not a
+    quota reset or bad login."""
     pass
 
 

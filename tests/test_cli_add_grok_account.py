@@ -1,6 +1,6 @@
 import json
 import os
-import stat
+import sys
 
 import pytest
 
@@ -32,13 +32,20 @@ def _fake_grok(monkeypatch, tmp_path, *, auth: str = None, exit_code: int = 0):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "grok-calls.json"
-    script = bindir / "grok"
+    script = bindir / "grok.py"
     script.write_text(
-        "#!/bin/sh\n"
-        'printf \'{"args": "%s", "home": "%s"}\' "$*" "$GROK_HOME" > "$FAKE_GROK_LOG"\n'
-        '[ -n "$FAKE_GROK_AUTH" ] && printf "%s" "$FAKE_GROK_AUTH" > "$GROK_HOME/auth.json"\n'
-        "exit $FAKE_GROK_EXIT\n")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        "import json, os, pathlib, sys\n"
+        "home, auth = os.environ['GROK_HOME'], os.environ.get('FAKE_GROK_AUTH')\n"
+        "pathlib.Path(os.environ['FAKE_GROK_LOG']).write_text(json.dumps({'args': ' '.join(sys.argv[1:]), 'home': home}))\n"
+        "if auth:\n"
+        "    pathlib.Path(home, 'auth.json').write_text(auth)\n"
+        "sys.exit(int(os.environ['FAKE_GROK_EXIT']))\n")
+    if os.name == "nt":
+        (bindir / "grok.cmd").write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        launcher = bindir / "grok"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        launcher.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_GROK_LOG", str(log))
     monkeypatch.setenv("FAKE_GROK_AUTH", auth if auth is not None else "")

@@ -72,7 +72,7 @@ CONNECTORS: dict[str, ConnectorSpec] = {
         display_name="API endpoint",
         auth_modes=("api_key", "bearer"),
         profile_fields=("base_url", "auth_mode", "default_model", "force_model", "monthly_budget_cap", "token_threshold",
-                        "context_window", "max_output_tokens",
+                        "context_window", "max_output_tokens", "health_url",
                         "max_concurrency", "background_max_concurrency"),
         quota_style="token_budget",
     ),

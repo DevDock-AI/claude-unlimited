@@ -2,6 +2,7 @@
 being named, and a running conversation keeps the bytes it was sent."""
 import hashlib
 import json
+import os
 import random
 import re
 import subprocess
@@ -271,7 +272,7 @@ def test_the_same_bytes_in_another_process():
               "print(json.dumps([eco_filters.compact_text(t, 'aggressive') for t in json.load(sys.stdin)]))")
     texts = json.dumps(sorted(SAMPLES.values()))
     runs = {subprocess.run([sys.executable, "-c", script], input=texts, capture_output=True, text=True, check=True,
-                           env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"}).stdout for seed in ("0", "1", "random")}
+                           env={**os.environ, "PYTHONHASHSEED": seed}).stdout for seed in ("0", "1", "random")}
     assert len(runs) == 1
 
 

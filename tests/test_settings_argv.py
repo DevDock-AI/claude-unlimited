@@ -240,6 +240,7 @@ def test_an_unreadable_session_token_file_sweeps_nothing(pinned, tmp_path):
     assert file.exists()
 
 
+@posix_modes
 def test_a_file_with_the_users_own_token_outlives_the_next_launch(pinned, monkeypatch, tmp_path):
     _current(tmp_path, PINNED)
     own = cli._with_routing('{"env": {"ANTHROPIC_AUTH_TOKEN": "their-own"}}')

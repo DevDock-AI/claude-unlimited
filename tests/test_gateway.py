@@ -216,6 +216,47 @@ def test_a_network_error_with_another_profile_left_keeps_the_normal_cooldown(poo
     assert rt.cooldown_until >= datetime.now(timezone.utc) + timedelta(seconds=20)
 
 
+SPEND_LIMIT = (b'{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed '
+               b"your account's monthly spend limit. Please try again later.\"}}")
+
+
+@pytest.mark.parametrize("distribute", [False, True])
+def test_a_claude_account_over_its_monthly_spend_limit_hands_the_request_on(pool_env, distribute):
+    from datetime import datetime, timedelta, timezone
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    answers = [fake_response(429, body=SPEND_LIMIT), fake_response(200), fake_response(200)]
+    gw = Gateway(transport=lambda req: answers.pop(0))
+    headers = {"x-claude-code-session-id": "s1"}
+    first = gw.handle("POST", "/v1/messages", headers, b"{}", distribute=distribute)
+    second = gw.handle("POST", "/v1/messages", headers, b"{}", distribute=distribute)
+    assert (first.status, second.status) == (200, 200)
+    assert first.profile_id == second.profile_id
+    over = gw.runtime_snapshot()["b" if first.profile_id == "a" else "a"]
+    assert over.budget_unavailable and over.cooldown_until > datetime.now(timezone.utc) + timedelta(minutes=50)
+    assert not gw._in_flight - {first.profile_id}
+
+
+def test_a_session_pinned_to_an_account_over_its_spend_limit_gets_the_real_answer(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    gw = Gateway(transport=lambda req: fake_response(429, body=SPEND_LIMIT))
+    result = gw.handle("POST", "/v1/messages", {}, b"{}", forced_profile_id="a")
+    assert (result.status, result.profile_id, b"".join(result.body_chunks)) == (429, "a", SPEND_LIMIT)
+
+
+def test_any_other_429_of_a_claude_account_is_still_a_short_rate_limit(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    gw = Gateway(transport=lambda req: fake_response(429, body=b"Slow down"))
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert (result.status, b"".join(result.body_chunks)) == (429, b"Slow down")
+    assert not gw.runtime_snapshot()[result.profile_id].budget_unavailable
+
+
 def test_no_profile_after_an_upstream_529_is_reported_as_overloaded(pool_env):
     # An API key account: a Claude subscription keeps its place (below).
     save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", automatic=True, enabled=True)]))
@@ -2364,6 +2405,29 @@ def test_a_rejected_model_is_only_looked_up_once(pool_env):
     assert sent[2:] == ["local-model-1"]                    # no wasted round trip
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_server_that_cannot_count_tokens_keeps_the_model_that_was_asked_for(pool_env, status):
+    """It refuses /count_tokens for every model. That says nothing about the
+    model, and every later turn was answered by the default model instead."""
+    save_pool(Pool(profiles=[Profile(id="a", name="Gateway", kind="api", priority=1, automatic=True,
+                                     enabled=True, base_url="https://gw.example",
+                                     default_model="small-model")]))
+    turns = []
+
+    def transport(req):
+        if req.url.endswith("/count_tokens"):
+            return fake_response(status, body=b'{"error":"not found"}')
+        turns.append(json.loads(req.body)["model"])
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    body = json.dumps({"model": "big-model", "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert gw.handle("POST", "/v1/messages/count_tokens", {}, body).status == status
+    assert gw.handle("POST", "/v1/messages", {}, body).status == 200
+    assert turns == ["big-model"]
+
+
 def test_a_multi_model_endpoint_is_not_second_guessed(pool_env):
     """Only a model this endpoint actually refused is rewritten. A gateway
     that serves several models keeps getting exactly what was asked for."""
@@ -2534,6 +2598,25 @@ def test_gateway_sends_the_stripped_body_to_a_non_anthropic_api_profile(pool_env
     gw = Gateway(transport=lambda req: (sent.append(json.loads(req.body)), fake_response(200))[1])
     assert gw.handle("POST", "/v1/messages", {}, _billing_body()).status == 200
     assert sent[0]["system"] == [{"type": "text", "text": "You are Claude Code."}]
+
+
+def test_the_ids_left_out_for_another_provider_still_reach_the_subscription_that_takes_over(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True, base_url="http://127.0.0.1:5566"),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True, account_uuid="acct-b")]))
+    sent = []
+
+    def transport(req):
+        sent.append(json.loads(json.loads(req.body)["metadata"]["user_id"]))
+        if "127.0.0.1" in req.url:
+            raise ConnectionRefusedError("refused")
+        return fake_response(200)
+
+    user_id = json.dumps({"device_id": "dev", "account_uuid": "mine", "session_id": "ses"})
+    body = json.dumps({"model": "m", "metadata": {"user_id": user_id}, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert Gateway(transport=transport).handle("POST", "/v1/messages", {}, body).status == 200
+    assert sent[0] == {"session_id": "ses"}
+    assert sent[-1] == {"device_id": "dev", "account_uuid": "acct-b", "session_id": "ses"}
 
 
 def test_a_large_error_body_is_forwarded_whole_past_the_peek_cap():

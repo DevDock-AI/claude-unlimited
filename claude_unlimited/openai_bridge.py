@@ -381,6 +381,7 @@ def refresh_was_rejected(profile_id: str) -> bool:
     return profile_id in _refresh_rejected
 
 
+@unsaved_credentials.refreshing()
 def refresh_now(profile_id: str,
                 cred: openai_credential.StoredOpenAICredential,
                 *, cooldown: Optional[float] = None,
@@ -421,6 +422,8 @@ def refresh_now(profile_id: str,
     with _refresh_lock:
         if profile_id in _refresh_in_progress:
             return None   # another thread is already refreshing this one
+        if unsaved_credentials.refreshes_paused():
+            return None   # the daemon is stopping, the answer could be lost
         not_before = _refresh_not_before.get(profile_id)
         if not_before is not None and now < not_before:
             return None  # still inside the backoff window from a recent failed attempt

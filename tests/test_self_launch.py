@@ -137,6 +137,7 @@ def test_the_launchd_agent_does_not_import_from_its_folder(monkeypatch, tmp_path
     monkeypatch.setattr(macos_launchd, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(macos_launchd.os, "getuid", lambda: 501, raising=False)
     monkeypatch.setattr(macos_launchd, "_run_launchctl", lambda *args: OK)
+    monkeypatch.setattr(macos_launchd, "_is_registered", lambda: False)   # or install() waits for an old daemon to end
     macos_launchd.install(4999)
     argv = plistlib.loads((tmp_path / "agent.plist").read_bytes())["ProgramArguments"]
     assert _safe(argv) and argv[-3:] == ["start", "--port", "4999"]

@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from claude_unlimited.config import Profile
 from claude_unlimited.proxy import (
     ANTHROPIC_DEFAULT_BASE_URL,
@@ -112,6 +114,41 @@ def test_account_uuid_not_rewritten_for_api_kind_profiles():
     body = json.dumps({"metadata": {"user_id": inner}}).encode()
     req = build_upstream_request(p, "tok", "POST", "/v1/messages", {}, body)
     assert req.body == body  # untouched — api-kind has no account_uuid concept
+
+
+IDS = {"device_id": "dev-1", "account_uuid": "acct-1", "session_id": "ses-1"}
+
+
+def _ids_body(user_id):
+    return json.dumps({"model": "m", "metadata": {"user_id": user_id, "other": 1}, "messages": []}).encode()
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens"])
+@pytest.mark.parametrize("base_url", ["https://openrouter.ai/api", "http://127.0.0.1:5566", "https://notanthropic.com"])
+def test_another_provider_gets_neither_the_account_nor_the_device_id(base_url, path):
+    req = build_upstream_request(api_profile(base_url=base_url), "tok", "POST", path, {}, _ids_body(json.dumps(IDS)))
+    sent = json.loads(req.body)
+    assert json.loads(sent["metadata"].pop("user_id")) == {"session_id": "ses-1"}
+    assert sent == {"model": "m", "metadata": {"other": 1}, "messages": []}
+    assert b"acct-1" not in req.body and b"dev-1" not in req.body
+    assert req.headers["Content-Length"] == str(len(req.body))
+
+
+@pytest.mark.parametrize("profile", [
+    api_profile(), api_profile(base_url=""), api_profile(base_url="https://api.anthropic.com"),
+    api_profile(base_url="https://API.Anthropic.com/")])
+def test_an_api_account_at_anthropic_keeps_every_id(profile):
+    body = _ids_body(json.dumps(IDS))
+    assert build_upstream_request(profile, "tok", "POST", "/v1/messages", {}, body).body == body
+
+
+@pytest.mark.parametrize("body", [
+    _ids_body("user_device_id_account_uuid"), _ids_body(json.dumps(["account_uuid"])), _ids_body(json.dumps({"session_id": "device_id"})),
+    _ids_body({"device_id": "dev-1"}), _ids_body(None), _ids_body("[" * 100_000 + "device_id"),
+    b'{"metadata": "device_id"}', b'["device_id"]', b'{"device_id"', b"\xff device_id", b""])
+def test_a_user_id_in_any_other_form_is_passed_on_as_it_came(body):
+    req = build_upstream_request(api_profile(base_url="https://openrouter.ai/api"), "tok", "POST", "/v1/messages", {}, body)
+    assert req.body == body
 
 
 def test_account_uuid_rewrite_skipped_outside_v1_messages_path():
@@ -303,8 +340,6 @@ def test_claude_effort_passthrough_on_a_non_json_body():
 # One rule, two enforcers: profiles.py refuses to SAVE a bad base_url and
 # upstream.py refuses to SEND to one. They read the same module so a Profile
 # can never be accepted and then rejected at request time.
-
-import pytest
 
 from claude_unlimited import net_scope, upstream
 from claude_unlimited.proxy import UpstreamRequest

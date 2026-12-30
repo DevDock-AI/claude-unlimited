@@ -74,6 +74,10 @@ kind is not verified on the others — this is the project's most repeated defec
   See [ADR 0010](adr/0010-serving-the-codex-cli.md).
 - `refresh_backoff.py` — escalating backoff for OAuth token refreshes that keep failing,
   for every account kind, so a dead or throttled grant is not retried in a loop.
+- `unsaved_credentials.py` — a refreshed login the keystore refused, held in memory until it
+  takes it, since the one it replaces is spent. A daemon that stops waits (10 s at most, after its
+  open answers) for a refresh under way and retries failed saves; updates and dashboard restarts
+  hold off while a login is unsaved.
 - `openai_translate.py` — pure Anthropic ⇄ OpenAI shape mapping, both directions.
 - `wire_formats.py` — which endpoint shape a Profile speaks, and how to translate to it.
 - `usage_tracking.py` — tees the response to count tokens without altering a byte of it.
@@ -98,6 +102,8 @@ kind is not verified on the others — this is the project's most repeated defec
 - `usage_history.py` / `pricing.py` — per-request tokens, estimated cost, and the routing
   decision that picked the account.
 - `activity.py` — the append-only event log behind the Activity page.
+- `process_lock.py` — the lock behind `config.CONFIG_LOCK`, held on a file because the daemon
+  and `add-account` / `reauth` are separate processes that write the same config.json.
 - `export_import.py` — encrypted bundles. The only user of `cryptography` besides
   `secret_store/encrypted_file.py`.
 
@@ -253,6 +259,15 @@ and pauses the provider; 401/403 backs off 1 h → 24 h without touching the Pro
 other failures 5 min → 1 h. Backoff persists in `usage_probe_state.json`. Tokens are
 refreshed only through the existing per-Profile refresh clocks. The same tick backfills a missing Claude plan (`daemon._backfill_plan`): the read-only profile lookup the add flows use, at most one per tick and once per 24 h per account (`Scheduler.claim_plan_lookup`, attempt time persisted), skipping disabled, auth-invalid, setup-token, Codex and API accounts. Off switch:
 `Settings.keep_usage_fresh`.
+
+The same loop reads every enabled api Profile's `health_url` on each 30-second tick while the
+user is present, whatever `keep_usage_fresh` says (`daemon._run_health_checks`,
+`upstream.check_health`: GET, no credential, no redirect followed, 5 s for the whole read, only
+the status code kept; `net_scope.validate_health_url` holds it to `base_url`'s host).
+`Gateway.record_health` cools the Profile down after two failed reads in a row and lifts that
+once a read passes. It never takes out the last Profile that can serve, and
+`_sync_snapshot` puts a cooled one back when the others stop being able to, or when its
+`health_url` is cleared. This cooldown is not carried across a restart.
 
 ## Usage tracking
 
