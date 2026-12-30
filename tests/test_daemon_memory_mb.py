@@ -2,8 +2,8 @@
 branch.
 
 The Windows case proves the ctypes plumbing (struct layout, handle, function
-names, byte math) is wired correctly, not that GetProcessMemoryInfo behaves
-this way on a real Windows box.
+names, byte math). That a real Windows answers with a figure is shown by
+test_get_process_stats_are_real in test_dashboard_service_api.py.
 """
 
 import ctypes
@@ -43,10 +43,10 @@ def test_memory_mb_windows_reads_working_set_via_ctypes(monkeypatch):
     monkeypatch.setattr(daemon.platform, "system", lambda: "Windows")
 
     fake_windll = MagicMock()
-    fake_windll.kernel32.GetCurrentProcess.return_value = 12345
+    fake_windll.kernel32.GetCurrentProcess.return_value = -1   # what the real one returns
 
     def fake_get_process_memory_info(handle, counters_byref, cb):
-        assert handle == 12345
+        assert isinstance(handle, ctypes.c_void_p) and handle.value == ctypes.c_void_p(-1).value   # all 64 bits
         assert cb == ctypes.sizeof(daemon._PROCESS_MEMORY_COUNTERS)
         # counters_byref is the ctypes.byref() of the struct instance
         # _memory_mb() constructed — fill in WorkingSetSize the way the Win32

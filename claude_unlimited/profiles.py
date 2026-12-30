@@ -101,6 +101,17 @@ def _validate_server_limits(profile: Profile) -> None:
             "are needed. Lower max_output_tokens or raise context_window.")
 
 
+def _validate_health_url(profile: Profile) -> None:
+    if not profile.health_url:
+        return
+    if profile.kind != "api":
+        raise ValidationError("health_url applies to API profiles only.")
+    try:
+        net_scope.validate_health_url(profile.health_url, profile.base_url)
+    except net_scope.InvalidUpstreamURL as exc:
+        raise ValidationError(str(exc)) from exc
+
+
 def _validate_concurrency(profile: Profile) -> None:
     """The subagent share has to leave the main agent at least one slot, or it
     would not be a share."""
@@ -195,7 +206,7 @@ def _validate_field_types(**changes) -> None:
         if key in changes and not isinstance(changes[key], str):
             raise ValidationError(f"{key} must be a string.")
 
-    for key in ("base_url", "default_model", "force_model", "tag_color", "plan", "codex_model"):
+    for key in ("base_url", "default_model", "force_model", "tag_color", "plan", "codex_model", "health_url"):
         if key in changes and changes[key] is not None and not isinstance(changes[key], str):
             raise ValidationError(f"{key} must be a string, or null.")
 
@@ -315,6 +326,7 @@ def create_profile(
     monthly_budget_cap: Optional[float] = None,
     context_window: Optional[int] = None,
     max_output_tokens: Optional[int] = None,
+    health_url: Optional[str] = None,
     max_concurrency: Optional[int] = None,
     background_max_concurrency: Optional[int] = None,
     token_threshold: Optional[int] = None,
@@ -341,7 +353,7 @@ def create_profile(
     _validate_field_types(
         switch_threshold=switch_threshold, token_threshold=token_threshold,
         monthly_budget_cap=monthly_budget_cap, context_window=context_window,
-        max_output_tokens=max_output_tokens, automatic=automatic,
+        max_output_tokens=max_output_tokens, health_url=health_url, automatic=automatic,
         max_concurrency=max_concurrency, background_max_concurrency=background_max_concurrency,
         default_model=default_model, force_model=force_model, tag_color=tag_color, plan=plan,
         codex_model=codex_model, codex_reasoning_effort=codex_reasoning_effort,
@@ -382,6 +394,7 @@ def create_profile(
         monthly_budget_cap=monthly_budget_cap,
         context_window=context_window,
         max_output_tokens=max_output_tokens,
+        health_url=health_url,
         max_concurrency=max_concurrency,
         background_max_concurrency=background_max_concurrency,
         token_threshold=token_threshold,
@@ -397,6 +410,7 @@ def create_profile(
         token_expires_at=token_expires_at if kind == "oauth" else None,
     )
     _validate_server_limits(profile)
+    _validate_health_url(profile)
     _validate_concurrency(profile)
 
     if credential_already_encoded:
@@ -580,7 +594,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
     allowed = {
         "name", "priority", "switch_threshold", "enabled", "automatic",
         "default_model", "force_model", "monthly_budget_cap", "token_threshold", "tag_color", "base_url", "auth_mode", "plan",
-        "context_window", "max_output_tokens",
+        "context_window", "max_output_tokens", "health_url",
         "max_concurrency", "background_max_concurrency",
         "claude_config_dir", "codex_home", "codex_model", "codex_reasoning_effort",
         "forced_for_subagents", "leave_on_fable_limit", "token_expires_at",
@@ -613,6 +627,7 @@ def update_profile(profile_id: str, **changes) -> Profile:
         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
         _validate_effort_for_kind(updated.kind, updated.codex_reasoning_effort)
         _validate_server_limits(updated)
+        _validate_health_url(updated)
         _validate_concurrency(updated)
         released: list[Profile] = []
         if updated.forced_for_subagents:
@@ -733,14 +748,24 @@ def reset_all_profiles() -> int:
         pool = load_pool()
         count = len(pool.profiles)
         removed = list(pool.profiles)
-        for p in pool.profiles:
-            secret_store.delete_token(p.id)
         pool.profiles = []
         save_pool(pool)
+    # Credentials deleted last, as delete_profile does: a save that fails
+    # leaves every account with its login. One that cannot be deleted does not
+    # keep the others: no account names them any more, so no second reset would.
+    failed = None
+    for p in removed:
+        try:
+            secret_store.delete_token(p.id)
+        except Exception as exc:  # noqa: BLE001 - raised below
+            failed = exc
+        unsaved_credentials.forget(p.id)
     # Same cleanup delete_profile does, for the same reason: each isolated
     # login directory holds a live refresh token, and "remove everything"
     # that leaves credentials behind has not removed everything.
     for p in removed:
         _remove_isolated_login_artifacts(p)
     activity.record("config", f"All {count} profile(s) removed (reset)")
+    if failed is not None:
+        raise failed
     return count

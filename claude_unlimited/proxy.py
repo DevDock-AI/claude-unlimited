@@ -146,6 +146,16 @@ def resolve_base_url(profile: Profile) -> str:
     return (profile.base_url or ANTHROPIC_DEFAULT_BASE_URL).rstrip("/")
 
 
+def goes_past_anthropic(profile: Profile) -> bool:
+    """An api Profile whose Base URL is another company's or the user's own
+    server, so what Claude Code puts into a request for Anthropic is of no
+    use there."""
+    if profile.kind != "api" or not profile.base_url:
+        return False
+    host = (urlsplit(profile.base_url).hostname or "").lower()
+    return host != "anthropic.com" and not host.endswith(".anthropic.com")
+
+
 def _is_messages_path(path: str) -> bool:
     return path.rstrip("/").endswith("/v1/messages")
 
@@ -182,6 +192,8 @@ def build_upstream_request(
         body = _drop_unsigned_thinking(body)
     if profile.kind == "oauth" and profile.account_uuid and _is_messages_path(path) and inbound_body:
         body = _rewrite_account_uuid(body, profile.account_uuid)
+    if goes_past_anthropic(profile):
+        body = _drop_account_and_device_id(body)
     if claude_effort and profile.kind in ("oauth", "api") and _is_messages_path(path) and body:
         body = _inject_output_effort(body, claude_effort)
     cap = getattr(profile, "max_output_tokens", None)
@@ -295,6 +307,24 @@ def _rewrite_account_uuid(body: bytes, account_uuid: str) -> bytes:
         return json.dumps(parsed).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise AccountUuidRewriteError(f"Failed to re-serialize body after account_uuid rewrite: {exc}") from exc
+
+
+def _drop_account_and_device_id(body: bytes) -> bytes:
+    """`metadata.user_id` without `account_uuid` and `device_id`. Claude Code
+    puts them there for Anthropic; another provider could link requests to one
+    account or machine with them. The session id is random and stays. Any other
+    form of user_id is passed on as it came."""
+    if b"account_uuid" not in body and b"device_id" not in body:
+        return body
+    try:
+        parsed = json.loads(body)
+        user_id = json.loads(parsed["metadata"]["user_id"])
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return body
+    if not isinstance(user_id, dict) or not {"account_uuid", "device_id"} & user_id.keys():
+        return body
+    parsed["metadata"]["user_id"] = json.dumps({k: v for k, v in user_id.items() if k not in ("account_uuid", "device_id")})
+    return json.dumps(parsed).encode("utf-8")
 
 
 def request_model(body: bytes) -> Optional[str]:
