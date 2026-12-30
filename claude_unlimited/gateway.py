@@ -37,7 +37,7 @@ from . import profiles as profile_repo
 from .config import Pool, Profile, load_pool
 from .observation import AuthInvalid, BudgetUnavailable, ModelWindow, ProviderUnavailable, QuotaExhausted, ShortRateLimit, Unknown, UsageSnapshot, classify
 from .proxy import (REQUEST_TOO_LARGE_STATUS, RequestTooLarge, build_upstream_request, check_request_size,
-                    filter_response_headers, max_request_bytes, request_model, rewrite_model, retry_without_rejected_thinking)
+                    filter_response_headers, goes_past_anthropic, max_request_bytes, request_model, rewrite_model, retry_without_rejected_thinking)
 from .router import (
     PoolSnapshot,
     ProfileRuntime,
@@ -229,10 +229,7 @@ def _strip_billing_header_body(profile: "Profile", body: bytes) -> Optional[byte
     """The body without Claude Code's per-request attribution block, for an
     api Profile that does not point at Anthropic. None when there is nothing
     to strip, so Anthropic-bound and oauth traffic are never touched."""
-    if profile.kind != "api" or not profile.base_url:
-        return None
-    host = (urlparse(profile.base_url).hostname or "").lower()
-    if host == "anthropic.com" or host.endswith(".anthropic.com"):
+    if not goes_past_anthropic(profile):
         return None
     if _BILLING_HEADER_PREFIX.encode() not in body:
         return None
@@ -1871,7 +1868,9 @@ class Gateway:
                     activity.record("error", f"{profile.name} — could not reach upstream",
                                      meta="network error, rotating to next eligible profile")
                     continue
-                if _is_model_refusal(observation.status_code, error_body):
+                # Only a turn tells: a server that cannot count tokens refuses
+                # that for every model, and serves them all.
+                if is_turn and _is_model_refusal(observation.status_code, error_body):
                     self._remember_rejected_model(profile, request_model(eco_body))
                     retried = self._maybe_retry_with_default_model(
                         profile, credential, method, path, headers, eco_body, now,
@@ -2014,6 +2013,7 @@ class Gateway:
         return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                               error="rotation_attempts_exhausted")
 
+    @unsaved_credentials.refreshing()
     def _maybe_check_oauth_credential(self, p: Profile, rt: ProfileRuntime) -> Optional[ProfileState]:
         """Runs at most once every _REFRESH_CHECK_COOLDOWN_SECONDS per
         Profile, called from every _sync_snapshot — i.e. every Dashboard
@@ -3142,6 +3142,8 @@ class Gateway:
         with self._refresh_lock:
             if profile_id in self._refresh_in_progress:
                 return None   # another thread is already refreshing this one
+            if unsaved_credentials.refreshes_paused():
+                return None   # the daemon is stopping, the answer could be lost
             not_before = self._refresh_check_not_before.get(profile_id)
             if not_before is not None and now < not_before:
                 return None
@@ -3228,6 +3230,7 @@ class Gateway:
             lambda: profile_repo.update_credential(profile.id, refreshed.access_token,
                                                    refresh_token=refresh_token, expires_at=refreshed.expires_at))
 
+    @unsaved_credentials.refreshing()
     def _maybe_refresh_credential(self, profile: Profile, stored: str) -> str:
         """Proactively refreshes an OAuth Profile's access token before it's
         used, if it's within oauth_credential.EXPIRING_SOON_BUFFER_MS of its
