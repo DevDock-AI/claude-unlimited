@@ -75,6 +75,7 @@ from . import project_attribution
 from . import project_usage
 from . import self_launch
 from . import session_tokens
+from . import unsaved_credentials
 from . import updater
 from . import usage_history
 from . import config
@@ -739,6 +740,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     # ---- shared request handling ----
+
+    def _refuse_to_lose_logins(self) -> bool:
+        """Answers 409 when a restart would sign an account out: its refreshed
+        login is only in this process's memory."""
+        unsaved = unsaved_credentials.save_held(_LOGIN_SAVE_SECONDS)
+        if unsaved:
+            self._send_json(409, {
+                "error": "login_not_saved",
+                "message": f"The refreshed login of {', '.join(unsaved)} could not be saved, so a restart now "
+                           "would mean logging in again. Unlock the keystore and try again, or run "
+                           "`claude-unlimited restart` to restart anyway.",
+            })
+        return bool(unsaved)
 
     def handle(self) -> None:
         # On the connection's own thread, so a slow lookup never holds up the
@@ -1616,6 +1630,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # should come back showing what it showed before.
                 _gateway._persist()
                 if service["installed"]:
+                    unsaved_credentials.finish(_LOGIN_SAVE_SECONDS)   # here too: on Windows a stop sends no signal
                     try:
                         daemon_installer.stop()
                     except daemon_installer.DaemonInstallerError:
@@ -1648,6 +1663,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                                "things are idle, or stop the session first.",
                 })
                 return
+            if self._refuse_to_lose_logins():
+                return
             outcome = updater.run_update_cycle(__version__, "auto_install")
             _record_update_outcome(outcome, settings)
             if outcome.error:
@@ -1673,6 +1690,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                                "Run `claude-unlimited install` first so it's managed as a background service.",
                 })
                 return
+            if self._refuse_to_lose_logins():
+                return
             self._send_json(200, {"restarting": True})
 
             def _do_restart() -> None:
@@ -1680,6 +1699,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 # usage percentages and states survive rather than the
                 # Dashboard coming back blank.
                 _gateway._persist()
+                unsaved_credentials.finish(_LOGIN_SAVE_SECONDS)   # as above
                 try:
                     daemon_installer.start()  # atomic stop+start via the service manager
                 except daemon_installer.DaemonInstallerError:
@@ -2502,6 +2522,26 @@ def _public_update_state(settings=None) -> dict:
     return state
 
 
+# How long a stop waits for a login that is being refreshed or saved. Together
+# with STOP_DRAIN_SECONDS it stays below STOP_TIMEOUT_SECONDS.
+_LOGIN_SAVE_SECONDS = 10.0
+
+
+def _update_must_wait() -> bool:
+    """A session is running, or a refreshed login is only in memory and the
+    restart would lose it."""
+    return (not _gateway.is_idle(_UPDATE_IDLE_REQUIRED_SECONDS)
+            or bool(unsaved_credentials.save_held(_LOGIN_SAVE_SECONDS)))
+
+
+def _save_logins() -> None:
+    """The last thing a stop waits for. Once the provider has answered a
+    refresh, the login in the keystore is spent."""
+    for name in unsaved_credentials.finish(_LOGIN_SAVE_SECONDS):
+        activity.record("error", f"{name} — stopped before its refreshed credential could be saved",
+                        meta="this account needs a new login")
+
+
 def _restart_for_update(port: int) -> bool:
     """Restarts this daemon so freshly installed code is actually running.
 
@@ -2517,6 +2557,7 @@ def _restart_for_update(port: int) -> bool:
 
     Returns True if a restart was actually arranged."""
     _gateway._persist()  # so the replacement comes back showing what this one showed
+    unsaved_credentials.finish(_LOGIN_SAVE_SECONDS)   # here too: on Windows a stop sends no signal
 
     if daemon_installer.status()["installed"]:
         try:
@@ -2578,8 +2619,7 @@ def _run_update_check(settings=None, *, respect_idle: bool = True,
     # says it is looking.
     mode = mode_override or settings.update_mode
     deferred = False
-    if (respect_idle and mode in updater.MODE_INSTALLS
-            and not _gateway.is_idle(_UPDATE_IDLE_REQUIRED_SECONDS)):
+    if respect_idle and mode in updater.MODE_INSTALLS and _update_must_wait():
         mode = "auto_download"  # fetch and verify now, install once idle
         deferred = True
 
@@ -2603,7 +2643,7 @@ def _install_deferred_update_if_idle() -> None:
     running."""
     with _update_lock:
         pending = _update_state.get("install_deferred_until_idle")
-    if not pending or not _gateway.is_idle(_UPDATE_IDLE_REQUIRED_SECONDS):
+    if not pending or _update_must_wait():
         return
     settings = load_pool().settings
     if settings.update_mode not in updater.MODE_INSTALLS:
@@ -2930,6 +2970,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
             pass
         server.server_close()   # before the wait, so nothing new is accepted
         server.finish_answers(STOP_DRAIN_SECONDS)
+        _save_logins()
         # Closes the store's connection, which truncates the write-ahead log.
         # Left open across a restart, that log is what the next start has to
         # rebuild an index over before its first read.

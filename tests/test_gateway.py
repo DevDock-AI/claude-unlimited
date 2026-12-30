@@ -2251,6 +2251,29 @@ def test_a_rejected_model_is_only_looked_up_once(pool_env):
     assert sent[2:] == ["local-model-1"]                    # no wasted round trip
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_server_that_cannot_count_tokens_keeps_the_model_that_was_asked_for(pool_env, status):
+    """It refuses /count_tokens for every model. That says nothing about the
+    model, and every later turn was answered by the default model instead."""
+    save_pool(Pool(profiles=[Profile(id="a", name="Gateway", kind="api", priority=1, automatic=True,
+                                     enabled=True, base_url="https://gw.example",
+                                     default_model="small-model")]))
+    turns = []
+
+    def transport(req):
+        if req.url.endswith("/count_tokens"):
+            return fake_response(status, body=b'{"error":"not found"}')
+        turns.append(json.loads(req.body)["model"])
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    body = json.dumps({"model": "big-model", "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert gw.handle("POST", "/v1/messages/count_tokens", {}, body).status == status
+    assert gw.handle("POST", "/v1/messages", {}, body).status == 200
+    assert turns == ["big-model"]
+
+
 def test_a_multi_model_endpoint_is_not_second_guessed(pool_env):
     """Only a model this endpoint actually refused is rewritten. A gateway
     that serves several models keeps getting exactly what was asked for."""
@@ -2421,6 +2444,25 @@ def test_gateway_sends_the_stripped_body_to_a_non_anthropic_api_profile(pool_env
     gw = Gateway(transport=lambda req: (sent.append(json.loads(req.body)), fake_response(200))[1])
     assert gw.handle("POST", "/v1/messages", {}, _billing_body()).status == 200
     assert sent[0]["system"] == [{"type": "text", "text": "You are Claude Code."}]
+
+
+def test_the_ids_left_out_for_another_provider_still_reach_the_subscription_that_takes_over(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True, base_url="http://127.0.0.1:5566"),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True, account_uuid="acct-b")]))
+    sent = []
+
+    def transport(req):
+        sent.append(json.loads(json.loads(req.body)["metadata"]["user_id"]))
+        if "127.0.0.1" in req.url:
+            raise ConnectionRefusedError("refused")
+        return fake_response(200)
+
+    user_id = json.dumps({"device_id": "dev", "account_uuid": "mine", "session_id": "ses"})
+    body = json.dumps({"model": "m", "metadata": {"user_id": user_id}, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert Gateway(transport=transport).handle("POST", "/v1/messages", {}, body).status == 200
+    assert sent[0] == {"session_id": "ses"}
+    assert sent[-1] == {"device_id": "dev", "account_uuid": "acct-b", "session_id": "ses"}
 
 
 def test_a_large_error_body_is_forwarded_whole_past_the_peek_cap():

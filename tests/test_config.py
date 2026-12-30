@@ -65,7 +65,7 @@ def test_save_pool_writes_atomically_no_leftover_tmp_file(tmp_path, monkeypatch)
     save_pool(Pool(profiles=[Profile(id="a", name="A")]))
 
     assert cfg_file.exists()
-    assert not (tmp_path / "config.json.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
     data = json.loads(cfg_file.read_text())
     assert data["profiles"][0]["id"] == "a"
 
