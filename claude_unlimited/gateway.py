@@ -1868,7 +1868,9 @@ class Gateway:
                     activity.record("error", f"{profile.name} — could not reach upstream",
                                      meta="network error, rotating to next eligible profile")
                     continue
-                if _is_model_refusal(observation.status_code, error_body):
+                # Only a turn tells: a server that cannot count tokens refuses
+                # that for every model, and serves them all.
+                if is_turn and _is_model_refusal(observation.status_code, error_body):
                     self._remember_rejected_model(profile, request_model(eco_body))
                     retried = self._maybe_retry_with_default_model(
                         profile, credential, method, path, headers, eco_body, now,

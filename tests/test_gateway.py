@@ -2251,6 +2251,29 @@ def test_a_rejected_model_is_only_looked_up_once(pool_env):
     assert sent[2:] == ["local-model-1"]                    # no wasted round trip
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_server_that_cannot_count_tokens_keeps_the_model_that_was_asked_for(pool_env, status):
+    """It refuses /count_tokens for every model. That says nothing about the
+    model, and every later turn was answered by the default model instead."""
+    save_pool(Pool(profiles=[Profile(id="a", name="Gateway", kind="api", priority=1, automatic=True,
+                                     enabled=True, base_url="https://gw.example",
+                                     default_model="small-model")]))
+    turns = []
+
+    def transport(req):
+        if req.url.endswith("/count_tokens"):
+            return fake_response(status, body=b'{"error":"not found"}')
+        turns.append(json.loads(req.body)["model"])
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    body = json.dumps({"model": "big-model", "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert gw.handle("POST", "/v1/messages/count_tokens", {}, body).status == status
+    assert gw.handle("POST", "/v1/messages", {}, body).status == 200
+    assert turns == ["big-model"]
+
+
 def test_a_multi_model_endpoint_is_not_second_guessed(pool_env):
     """Only a model this endpoint actually refused is rewritten. A gateway
     that serves several models keeps getting exactly what was asked for."""
