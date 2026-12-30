@@ -9,7 +9,7 @@ subclass so it can be tested with a fake `transport` callable instead of a
 real HTTPS connection.
 
 Safety rule, structural rather than by convention: this module NEVER forwards a single byte of the upstream
-response body before deciding whether to retry on quota-exhaustion. Status
+response body before deciding whether to try another Profile. Status
 and headers arrive first (see upstream.send's use of http.client, which
 reads the header block before any body read); the retry decision is made
 right there, before body_chunks is ever iterated. Once the caller starts
@@ -70,6 +70,9 @@ COOLDOWN_WAIT_SECONDS = 20.0
 # Turns waiting for the same Profile resume spread over this long after its
 # cooldown ends: a burst in the same instant could earn the next 429.
 COOLDOWN_WAIT_SPREAD_SECONDS = 2.0
+# A Retry-After shorter than this is a blip the client waits out on the same
+# account; for a longer one another account takes the request.
+BRIEF_WAIT_SECONDS = 10.0
 
 # How long an idle branch keeps its account pin. A pin is only a routing
 # preference, so outliving Anthropic's prompt cache costs nothing; expiring too
@@ -1699,7 +1702,7 @@ class Gateway:
 
             if responses_backend.for_profile(profile) is not None:
                 result = self._handle_codex(profile, credential, method, path, headers, eco_body, now,
-                                             forced_profile_id, previous_profile_id, pool,
+                                             forced_profile_id, previous_profile_id, pool, attempted, fit,
                                              branch_routed=branch_routed, eco_stats=eco_stats,
                                              reason=decision.reason, slot=slot)
                 if slot is not None:
@@ -1924,6 +1927,7 @@ class Gateway:
 
             old_rt = self._runtime.get(profile.id)
             old_state = old_rt.state if old_rt is not None else None
+            moves_on = False
             with self._lock:
                 # A 529/503 from Anthropic says the API is overloaded, not that
                 # this account is, and every other Claude subscription reaches
@@ -1938,9 +1942,12 @@ class Gateway:
                     and (forced_profile_id is not None or not self._another_kind_can_serve(fit)))
                 if kept_in_overload:
                     observation = Unknown(status_code=resp.status)
+                if forced_profile_id is None:
+                    observation, moves_on = self._after_refusal(
+                        profile, observation, resp.status, attempted, fit, turn=is_turn)
                 self._observe(profile.id, observation, now)
                 if isinstance(observation, ProviderUnavailable):
-                    self._unavailable_cause[profile.id] = "overloaded"
+                    self._unavailable_cause[profile.id] = "overloaded" if resp.status in (503, 529) else "error"
             if kept_in_overload:
                 self._note_overload(profile, resp.status)
             self._maybe_request_usage_recheck(profile.id, observation)
@@ -1991,6 +1998,14 @@ class Gateway:
                     resp.connection.close()
                     activity.record("rotation", f"{profile.name} hit its quota", meta="rotating to next eligible profile")
                     continue
+
+            if moves_on:
+                with self._lock:
+                    self._mark_profile_idle(profile.id, slot)
+                resp.connection.close()
+                activity.record("rotation", f"{profile.name} answered {resp.status}",
+                                 meta="rotating to next eligible profile")
+                continue
 
             if forced_profile_id is None and not branch_routed:
                 # A pinned session's requests must never move the shared
@@ -2210,7 +2225,8 @@ class Gateway:
 
     def _handle_codex(self, profile: Profile, credential: str, method: str, path: str, headers: dict,
                        body: bytes, now: datetime, forced_profile_id: Optional[str],
-                       previous_profile_id: Optional[str], pool: Pool,
+                       previous_profile_id: Optional[str], pool: Pool, attempted: set[str],
+                       fit: Optional[RequestFit],
                        branch_routed: bool = False,
                        eco_stats: Optional["eco.CompactionStats"] = None,
                        reason: str = "", slot: Optional[int] = None) -> Optional["GatewayResult"]:
@@ -2293,7 +2309,11 @@ class Gateway:
 
         old_rt = self._runtime.get(profile.id)
         old_state = old_rt.state if old_rt is not None else None
+        moves_on = False
         with self._lock:
+            if forced_profile_id is None:
+                observation, moves_on = self._after_refusal(
+                    profile, observation, result.status, attempted, fit)
             self._observe(profile.id, observation, now)
         self._maybe_request_usage_recheck(profile.id, observation)
         new_rt = self._runtime.get(profile.id)
@@ -2334,6 +2354,13 @@ class Gateway:
                     self._mark_profile_idle(profile.id)
                 activity.record("rotation", f"{profile.name} hit its quota", meta="rotating to next eligible profile")
                 return None
+
+        if moves_on:
+            with self._lock:
+                self._mark_profile_idle(profile.id)
+            activity.record("rotation", f"{profile.name} answered {result.status}",
+                             meta="rotating to next eligible profile")
+            return None
 
         # Same rule as the oauth/api path: a pinned OR branch-routed request
         # speaks for one terminal/branch, never for the shared pointer.
@@ -4518,6 +4545,27 @@ class Gateway:
         return any(rt.kind not in (None, "oauth") and rt.state == ProfileState.ELIGIBLE
                    and rt.automatic and fits(rt, fit)
                    for rt in self._runtime.values())
+
+    def _after_refusal(self, profile: Profile, observation, status: int, attempted: set,
+                       fit: Optional[RequestFit], turn: bool = True) -> tuple:
+        """(observation to record, whether another Profile takes the request)
+        for an answer that speaks for the account or its provider and not for
+        the request: a rejected credential, a rate limit, an overload, or any
+        other 5xx to a real turn. That 5xx only cools the Profile when the
+        request can move, so the last one able to serve stays in service. A
+        wait the client can sit out keeps the request, and its prompt cache,
+        where they are. Claude subscriptions are left out: they all reach the
+        same API. Caller holds the lock."""
+        refusal = observation
+        if turn and status >= 500 and isinstance(observation, Unknown):
+            refusal = ProviderUnavailable(retry_after_seconds=None)
+        wait = getattr(refusal, "retry_after_seconds", None)
+        if (profile.kind == "oauth" or not isinstance(refusal, (AuthInvalid, ShortRateLimit, ProviderUnavailable))
+                or (wait is not None and wait < BRIEF_WAIT_SECONDS)):
+            return observation, False
+        moves_on = any(rt.profile_id not in attempted and rt.state == ProfileState.ELIGIBLE
+                       and rt.automatic and fits(rt, fit) for rt in self._runtime.values())
+        return (refusal, True) if moves_on else (observation, False)
 
     # Say that Anthropic is overloaded at most this often.
     _OVERLOAD_NOTE_INTERVAL_SECONDS = 600.0

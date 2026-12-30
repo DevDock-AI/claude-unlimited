@@ -267,6 +267,119 @@ def test_no_profile_after_an_upstream_529_is_reported_as_overloaded(pool_env):
     assert second.status == 503 and second.error == "upstream_overloaded"
 
 
+@pytest.mark.parametrize("status", [401, 429, 500, 502, 503, 529])
+def test_api_refusal_moves_the_same_request_to_the_next_profile(pool_env, monkeypatch, status):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    calls = []
+    closed = []
+    refusal = fake_response(status, body=b"refused")
+    monkeypatch.setattr(refusal.connection, "close", lambda: closed.append(True))
+
+    def transport(req):
+        if "x-api-key" in req.headers:
+            calls.append("a")
+            return refusal
+        assert closed == [True]
+        calls.append("b")
+        return fake_response(200)
+
+    gw = Gateway(transport=transport)
+    for _ in range(3):
+        result = gw.handle("POST", "/v1/messages", {}, b"{}")
+        assert (result.status, result.profile_id) == (200, "b")
+        assert b"".join(result.body_chunks) == b"ok"
+    assert calls == ["a", "b", "b", "b"]
+    expected = ProfileState.AUTH_INVALID if status == 401 else ProfileState.COOLDOWN
+    assert gw.runtime_snapshot()["a"].state == expected
+    assert not gw._in_flight
+
+
+@pytest.mark.parametrize("status, pinned", [
+    (400, False), (404, False), (413, False), (422, False),
+    (401, True), (429, True), (502, True),
+])
+def test_api_refusal_is_relayed_for_request_errors_or_explicit_pins(pool_env, status, pinned):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+
+    def transport(req):
+        assert "x-api-key" in req.headers
+        return fake_response(status, body=b"refused")
+
+    gw = Gateway(transport=transport)
+    result = gw.handle("POST", "/v1/messages", {}, b"{}", forced_profile_id="a" if pinned else None)
+    assert (result.status, result.profile_id) == (status, "a")
+    assert b"".join(result.body_chunks) == b"refused"
+
+
+@pytest.mark.parametrize("retry_after, served_by", [("2", "a"), ("60", "b")])
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_wait_of_seconds_stays_with_the_account(pool_env, status, retry_after, served_by):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw = Gateway(transport=lambda req: fake_response(status, {"retry-after": retry_after})
+                 if "x-api-key" in req.headers else fake_response(200))
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert (result.status, result.profile_id) == ((status, "a") if served_by == "a" else (200, "b"))
+
+
+@pytest.mark.parametrize("path, b_automatic", [("/v1/messages/count_tokens", True), ("/v1/messages", False)])
+def test_a_500_stays_with_the_account_off_a_turn_or_with_only_a_manual_one_left(pool_env, path, b_automatic):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=b_automatic, enabled=True),
+    ]))
+    gw = Gateway(transport=lambda req: fake_response(500))
+    result = gw.handle("POST", path, {}, b"{}")
+    assert (result.status, result.profile_id) == (500, "a")
+    assert gw.runtime_snapshot()["a"].state == ProfileState.ELIGIBLE
+
+
+def test_a_500_is_not_reported_as_an_overload_when_the_next_account_fails_too(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+
+    def transport(req):
+        if "x-api-key" in req.headers:
+            return fake_response(500)
+        raise ConnectionRefusedError("refused")
+
+    assert Gateway(transport=transport).handle("POST", "/v1/messages", {}, b"{}").error == "upstream_unreachable"
+
+
+@pytest.mark.parametrize("distribute", [False, True])
+def test_api_server_error_from_the_last_available_profile_is_relayed(pool_env, distribute):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="api", priority=2, automatic=True, enabled=True),
+    ]))
+    calls = []
+
+    def transport(req):
+        first = req.headers["x-api-key"] == "tok-a"
+        calls.append("a" if first else "b")
+        return fake_response(500 if first else 502, body=b"refused")
+
+    gw = Gateway(transport=transport)
+    headers = {"x-claude-code-session-id": "s1"}
+    result = gw.handle("POST", "/v1/messages", headers, b"{}", distribute=distribute)
+    assert (result.status, result.profile_id) == (502, "b")
+    assert b"".join(result.body_chunks) == b"refused"
+    assert calls == ["a", "b"]
+    assert gw.runtime_snapshot()["b"].state == ProfileState.ELIGIBLE
+    if distribute:
+        assert [pin["profile_id"] for pin in gw.branch_pins()] == ["b"]
+
+
 OVERLOADED = b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
 
 

@@ -137,7 +137,9 @@ kind is not verified on the others — this is the project's most repeated defec
 4. For `oauth`/`api` the request is relayed as-is; for `codex` it is translated.
 5. The response is classified into an `Observation` and folded back into rotation state.
 6. On quota exhaustion the next eligible Profile is tried, invisibly — the client sees one
-   request and one answer.
+   request and one answer. The same goes for a rejected credential, a rate limit or a 5xx
+   from an API-key, Codex, Grok or Gemini Profile, unless the provider asks for a wait of
+   under ten seconds. With no other Profile free, the provider's own answer is relayed.
 7. The body streams back untouched while a tee counts tokens for the usage history.
 
 The `codex` CLI's own requests (`cu codex`) take a separate route, `/codex/v1`, with
