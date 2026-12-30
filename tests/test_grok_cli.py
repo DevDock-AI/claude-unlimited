@@ -185,7 +185,8 @@ def test_seeding_copies_the_users_config_once_and_never_writes_their_home(tmp_pa
     home = tmp_path / "app" / "grok-home"
     grok_cli.seed_home(home, user_home=user)
     assert (home / "config.toml").read_text() == "theme = 'dark'\n" and not (home / "auth.json").exists()
-    assert (home / "config.toml").stat().st_mode & 0o777 == 0o600      # it can hold a token: owner-only
+    if os.name == "posix":
+        assert (home / "config.toml").stat().st_mode & 0o777 == 0o600      # it can hold a token: owner-only
     (home / "config.toml").write_text("edited")
     grok_cli.seed_home(home, user_home=user)
     assert (home / "config.toml").read_text() == "edited"                  # never overwritten

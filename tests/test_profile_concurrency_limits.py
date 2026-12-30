@@ -253,6 +253,23 @@ def test_a_failed_attempt_gives_its_slot_back(store):
     assert not gw._slots.get("s")
 
 
+def test_a_turn_that_moves_on_after_an_error_gives_its_slot_back(store):
+    save_pool(Pool(profiles=[_server(max_concurrency=1), _backup()]))
+    sent = []
+
+    def transport(req):
+        sent.append(req.url)
+        return UpstreamResponse(status=500 if SERVER_URL in req.url else 200, headers={},
+                                body_chunks=iter([b"a"]), connection=_Conn())
+    gw = Gateway(transport=transport)
+    gw.SLOT_WAIT_SECONDS = 0.05
+
+    result = _drain(gw.handle("POST", "/v1/messages", {}, _turn()))
+
+    assert (result.status, result.profile_id, len(sent)) == (200, "b", 2)
+    assert not gw._slots["s"] and "s" not in gw._in_flight
+
+
 def test_only_a_turn_takes_a_slot(store):
     save_pool(Pool(profiles=[_server(max_concurrency=1)]))
     sent = []

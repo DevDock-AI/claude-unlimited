@@ -20,7 +20,7 @@ def rendered():
     if not node:
         pytest.skip("node is not installed")
     run = subprocess.run([node, str(ROOT / "tests" / "js" / "dashboard_render.js")],
-                         capture_output=True, text=True, timeout=60,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60,
                          env={**os.environ, "TZ": "Etc/GMT+5"})
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
