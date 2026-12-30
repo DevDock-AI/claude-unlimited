@@ -150,6 +150,7 @@ def test_a_new_login_wins_over_a_held_one(keystore):
 
 
 def test_a_failed_macos_save_never_carries_the_token(monkeypatch, tmp_path):
+    pytest.importorskip("fcntl")   # the Keychain backend does not load on Windows
     from claude_unlimited.secret_store import macos_keychain
 
     def refuse(argv, **kw):

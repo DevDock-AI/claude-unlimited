@@ -31,6 +31,8 @@ def fresh(monkeypatch):
     monkeypatch.setattr(config, "_only_my_user_stamp", None)
     monkeypatch.setattr(daemon, "_refused_note_at", None)
     monkeypatch.setattr(daemon, "_refused_since_note", 0)
+    if not hasattr(os, "getuid"):   # Windows, where these tests act as if on Linux
+        monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
 
 
 @pytest.fixture
@@ -42,6 +44,10 @@ def port():
     server.shutdown()
     t.join(timeout=2)
     server.server_close()
+    # A refusal is noted after its answer; a late one landed in the next test's log.
+    for thread in threading.enumerate():
+        if "process_request_thread" in thread.name:
+            thread.join(timeout=5)
 
 
 def _call(port, method="GET", path="/health", body=None):

@@ -257,12 +257,12 @@ class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
 
 def _memory_mb() -> float:
     if platform.system() == "Windows":
-        # UNVERIFIED on a real Windows machine, like the other Windows
-        # backends. GetProcessMemoryInfo is the documented, dependency-free
-        # (ctypes + psapi.dll) way to read a process's own working set.
+        # GetProcessMemoryInfo is the documented, dependency-free (ctypes +
+        # psapi.dll) way to read a process's own working set.
         counters = _PROCESS_MEMORY_COUNTERS()
         counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        # As a HANDLE: a plain int is passed in 32 bits, which names no process.
+        handle = wintypes.HANDLE(ctypes.windll.kernel32.GetCurrentProcess())
         ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
         return round(counters.WorkingSetSize / (1024 * 1024), 1)
 
