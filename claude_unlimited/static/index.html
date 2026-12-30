@@ -3019,6 +3019,11 @@
           <input class="text-input mono" id="pd_max_output_tokens_input" type="number" min="1" step="1024" placeholder="16384">
           <div class="field-help" data-i18n="modal.detail.max_output_tokens_help">A request that asks for a longer reply is lowered to this. Set it when the server reserves room for the whole reply up front.</div>
         </div>
+        <div class="field-group">
+          <div class="field-label" data-i18n="modal.detail.health_url_label">Health check URL (optional)</div>
+          <input class="text-input mono" id="pd_health_url_input" type="text" spellcheck="false" placeholder="http://localhost:8000/health">
+          <div class="field-help" data-i18n="modal.detail.health_url_help">A URL on your model server, on the same host as the Base URL, that answers 2xx while the server is up. While you are active it is read every 30 seconds, without your API key. Two failed reads in a row take the profile out of rotation until a read passes again, as long as another profile can serve. Leave blank to send nothing.</div>
+        </div>
       </div>
       <div id="pd_codex_fields" style="display:none">
         <div class="field-group" id="pd_codex_base_url_wrap">

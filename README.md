@@ -179,8 +179,8 @@ This is the part worth being explicit about:
   with a local placeholder token. The real credential is substituted server-side and never
   returned to the client.
 - **Most outbound traffic is the API call you already intended to make** — same
-  destination as without this tool. Four other kinds of request go out on their own,
-  and they are all of them:
+  destination as without this tool. Five other kinds of request go out on their own,
+  the last only if you set it up, and they are all of them:
   - a once-a-day version check against GitHub's public API;
   - refreshing a subscription account's own OAuth token with the provider it belongs to
     (`auth.x.ai` for Grok) shortly before it expires, so an account you
@@ -190,9 +190,12 @@ This is the part worth being explicit about:
     read-only usage endpoint (for Grok, the billing read its own CLI makes) every 5–10 minutes. It
     pauses after 30 minutes idle and sends no messages ([details](#keeping-usage-numbers-fresh));
   - for a Claude account whose plan (Pro/Max/Ultra) is still unknown, one read-only
-    account-profile lookup, at most once a day while you're active.
+    account-profile lookup, at most once a day while you're active;
+  - if you give an API-key profile a health check URL, a plain GET to it every 30 seconds
+    while you're active. It carries no key and can only go to the host the profile already
+    points at.
 
-  API keys, Gemini's included, are never polled. Beyond your own requests, a key is used for one
+  An API key, Gemini's included, is never used for polling. Beyond your own requests, a key is used for one
   small test request when you add or enable it, and for a connection test when you ask for one.
 
 ---
@@ -485,7 +488,16 @@ describe its limits:
 A Codex profile's edit dialog has the last two as well. Requests that the `codex` CLI sends
 through the pool are not counted.
 
-All four are empty by default, and an empty field changes nothing.
+A server can also be down while its key is still fine. Give the API profile a **Health check
+URL** in the same dialog, for example `http://localhost:8000/health`. It has to be on the same
+host as the Base URL; the port may differ. While you're active it is read every 30 seconds
+with a plain GET, without the key and without following redirects, and only the status code
+is looked at. Two failed reads in a row (no answer within 5 seconds, or anything but 2xx)
+take the profile out of rotation, and the next read that passes puts it back. The last
+profile that can serve is never taken out, and a read that fails while the server is
+answering a request of yours is not counted. Leave the field blank and nothing is sent.
+
+All five fields are empty by default, and an empty field changes nothing.
 
 ---
 

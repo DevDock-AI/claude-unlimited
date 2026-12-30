@@ -291,6 +291,8 @@
   "modal.detail.context_window_help": "Das Kontextfenster des Modellservers hinter dieser URL, in Tokens. Ein Zug, der nicht hineinpasst, geht an ein anderes Konto, oder Claude Code wird zum Komprimieren aufgefordert. Für Anthropics eigene API leer lassen.",
   "modal.detail.max_output_tokens_label": "Maximale Ausgabe-Tokens (optional)",
   "modal.detail.max_output_tokens_help": "Eine Anfrage, die eine längere Antwort verlangt, wird auf diesen Wert gesenkt. Setzen, wenn der Server den Platz für die ganze Antwort vorab reserviert.",
+  "modal.detail.health_url_label": "URL für die Zustandsprüfung (optional)",
+  "modal.detail.health_url_help": "Eine URL auf deinem Modellserver, auf demselben Host wie die Basis-URL, die mit 2xx antwortet, solange der Server läuft. Solange du aktiv bist, wird sie alle 30 Sekunden abgefragt, ohne deinen API-Schlüssel. Zwei Fehlschläge hintereinander nehmen das Profil aus der Rotation, bis eine Abfrage wieder gelingt, solange ein anderes Profil einspringen kann. Leer lassen, um nichts zu senden.",
   "modal.detail.max_concurrency_label": "Gleichzeitige Anfragen (optional)",
   "modal.detail.max_concurrency_help": "Wie viele Anfragen dieses Profil gleichzeitig erhält. Eine weitere wartet bis zu zwei Minuten auf einen freien Platz und bekommt dann einen Fehler, dass alle Plätze belegt sind.",
   "modal.detail.background_max_concurrency_label": "Davon Subagenten (optional)",
