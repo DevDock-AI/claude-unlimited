@@ -411,6 +411,56 @@ def test_reset_all_profiles_cleans_up_the_same_way(fake_store, tmp_path, monkeyp
     assert keychain == [str(claude_dir)]
 
 
+def test_a_reset_that_cannot_be_saved_keeps_every_login(fake_store, tmp_path, monkeypatch):
+    from claude_unlimited import unsaved_credentials
+
+    claude_dir = tmp_path / "claude-accounts" / "ddd"
+    claude_dir.mkdir(parents=True)
+    a = profiles.create_profile(name="A", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    b = profiles.create_profile(name="B", kind="api", credential="sk-ant-87654321")
+    profiles.update_profile(a.id, claude_config_dir=str(claude_dir))
+    unsaved_credentials.store(a.id, "A", "r0", "held-login", lambda: (_ for _ in ()).throw(OSError("locked")))
+
+    def full(pool):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(profiles, "save_pool", full)
+    with pytest.raises(OSError):
+        profiles.reset_all_profiles()
+
+    assert [p.id for p in profiles.list_profiles()] == [a.id, b.id]
+    assert fake_store.tokens == {a.id: "sk-ant-12345678", b.id: "sk-ant-87654321"}
+    assert claude_dir.exists()
+    assert unsaved_credentials.newer_than(a.id, "r0", lambda *args: None) == "held-login"
+
+
+def test_a_reset_deletes_the_other_logins_when_one_cannot_be_deleted(fake_store, monkeypatch):
+    a = profiles.create_profile(name="A", kind="api", credential="sk-ant-12345678")
+    profiles.create_profile(name="B", kind="api", credential="sk-ant-87654321")
+
+    def in_use(profile_id, delete=fake_store.delete_token):
+        if profile_id == a.id:
+            raise PermissionError(13, "The file is in use")
+        delete(profile_id)
+    monkeypatch.setattr(profiles.secret_store, "delete_token", in_use)
+    with pytest.raises(PermissionError):
+        profiles.reset_all_profiles()
+
+    assert profiles.list_profiles() == []
+    assert fake_store.tokens == {a.id: "sk-ant-12345678"}
+
+
+def test_reset_forgets_a_login_held_in_memory(fake_store):
+    from claude_unlimited import unsaved_credentials
+
+    a = profiles.create_profile(name="A", kind="oauth", credential="sk-ant-12345678", account_uuid="u1")
+    unsaved_credentials.store(a.id, "A", "r0", "held-login", lambda: (_ for _ in ()).throw(OSError("locked")))
+
+    assert profiles.reset_all_profiles() == 1
+
+    assert fake_store.tokens == {}
+    assert unsaved_credentials.newer_than(a.id, "r0", lambda *args: pytest.fail("nothing left to save")) is None
+
+
 def test_delete_still_succeeds_when_the_directory_is_already_gone(fake_store, tmp_path):
     """The Profile is out of config by this point; tidying up failing must not
     turn a completed delete into an error."""

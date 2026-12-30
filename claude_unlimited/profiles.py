@@ -739,14 +739,24 @@ def reset_all_profiles() -> int:
         pool = load_pool()
         count = len(pool.profiles)
         removed = list(pool.profiles)
-        for p in pool.profiles:
-            secret_store.delete_token(p.id)
         pool.profiles = []
         save_pool(pool)
+    # Credentials deleted last, as delete_profile does: a save that fails
+    # leaves every account with its login. One that cannot be deleted does not
+    # keep the others: no account names them any more, so no second reset would.
+    failed = None
+    for p in removed:
+        try:
+            secret_store.delete_token(p.id)
+        except Exception as exc:  # noqa: BLE001 - raised below
+            failed = exc
+        unsaved_credentials.forget(p.id)
     # Same cleanup delete_profile does, for the same reason: each isolated
     # login directory holds a live refresh token, and "remove everything"
     # that leaves credentials behind has not removed everything.
     for p in removed:
         _remove_isolated_login_artifacts(p)
     activity.record("config", f"All {count} profile(s) removed (reset)")
+    if failed is not None:
+        raise failed
     return count
