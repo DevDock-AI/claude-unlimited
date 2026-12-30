@@ -216,6 +216,47 @@ def test_a_network_error_with_another_profile_left_keeps_the_normal_cooldown(poo
     assert rt.cooldown_until >= datetime.now(timezone.utc) + timedelta(seconds=20)
 
 
+SPEND_LIMIT = (b'{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed '
+               b"your account's monthly spend limit. Please try again later.\"}}")
+
+
+@pytest.mark.parametrize("distribute", [False, True])
+def test_a_claude_account_over_its_monthly_spend_limit_hands_the_request_on(pool_env, distribute):
+    from datetime import datetime, timedelta, timezone
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    answers = [fake_response(429, body=SPEND_LIMIT), fake_response(200), fake_response(200)]
+    gw = Gateway(transport=lambda req: answers.pop(0))
+    headers = {"x-claude-code-session-id": "s1"}
+    first = gw.handle("POST", "/v1/messages", headers, b"{}", distribute=distribute)
+    second = gw.handle("POST", "/v1/messages", headers, b"{}", distribute=distribute)
+    assert (first.status, second.status) == (200, 200)
+    assert first.profile_id == second.profile_id
+    over = gw.runtime_snapshot()["b" if first.profile_id == "a" else "a"]
+    assert over.budget_unavailable and over.cooldown_until > datetime.now(timezone.utc) + timedelta(minutes=50)
+    assert not gw._in_flight - {first.profile_id}
+
+
+def test_a_session_pinned_to_an_account_over_its_spend_limit_gets_the_real_answer(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    gw = Gateway(transport=lambda req: fake_response(429, body=SPEND_LIMIT))
+    result = gw.handle("POST", "/v1/messages", {}, b"{}", forced_profile_id="a")
+    assert (result.status, result.profile_id, b"".join(result.body_chunks)) == (429, "a", SPEND_LIMIT)
+
+
+def test_any_other_429_of_a_claude_account_is_still_a_short_rate_limit(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True)]))
+    gw = Gateway(transport=lambda req: fake_response(429, body=b"Slow down"))
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert (result.status, b"".join(result.body_chunks)) == (429, b"Slow down")
+    assert not gw.runtime_snapshot()[result.profile_id].budget_unavailable
+
+
 def test_no_profile_after_an_upstream_529_is_reported_as_overloaded(pool_env):
     # An API key account: a Claude subscription keeps its place (below).
     save_pool(Pool(profiles=[Profile(id="a", name="A", kind="api", automatic=True, enabled=True)]))
