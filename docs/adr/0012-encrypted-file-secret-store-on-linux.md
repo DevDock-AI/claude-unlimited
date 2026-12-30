@@ -55,6 +55,7 @@ import it, after `export_import.py`.
 - There is no command to go back. Deleting `~/.claude-unlimited/secrets/`
   returns the machine to the Secret Service, and every credential has to be
   entered again.
-- A directory that other users can open is refused, not corrected, both when
-  the store is turned on and by `doctor`.
+- A directory that other users can open, that belongs to another user or that
+  is a link is refused, not corrected, both when the store is turned on and by
+  `doctor`.
 - macOS and Windows have one store each, as before.

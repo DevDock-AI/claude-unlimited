@@ -2011,6 +2011,7 @@ class Gateway:
         return GatewayResult(status=503, headers={}, body_chunks=None, profile_id=None,
                               error="rotation_attempts_exhausted")
 
+    @unsaved_credentials.refreshing()
     def _maybe_check_oauth_credential(self, p: Profile, rt: ProfileRuntime) -> Optional[ProfileState]:
         """Runs at most once every _REFRESH_CHECK_COOLDOWN_SECONDS per
         Profile, called from every _sync_snapshot — i.e. every Dashboard
@@ -3139,6 +3140,8 @@ class Gateway:
         with self._refresh_lock:
             if profile_id in self._refresh_in_progress:
                 return None   # another thread is already refreshing this one
+            if unsaved_credentials.refreshes_paused():
+                return None   # the daemon is stopping, the answer could be lost
             not_before = self._refresh_check_not_before.get(profile_id)
             if not_before is not None and now < not_before:
                 return None
@@ -3225,6 +3228,7 @@ class Gateway:
             lambda: profile_repo.update_credential(profile.id, refreshed.access_token,
                                                    refresh_token=refresh_token, expires_at=refreshed.expires_at))
 
+    @unsaved_credentials.refreshing()
     def _maybe_refresh_credential(self, profile: Profile, stored: str) -> str:
         """Proactively refreshes an OAuth Profile's access token before it's
         used, if it's within oauth_credential.EXPIRING_SOON_BUFFER_MS of its

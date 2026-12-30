@@ -92,6 +92,39 @@ def test_a_directory_open_to_other_users_is_refused_not_changed():
     assert _mode(store.directory()) == 0o755
 
 
+@pytest.mark.parametrize("target", ["directory", "file", "nothing"])
+def test_a_link_in_place_of_the_directory_is_refused(tmp_path, target):
+    """A private directory behind the link too: whoever can change the link
+    decides where the next credential goes."""
+    elsewhere = tmp_path / "elsewhere"
+    if target == "directory":
+        elsewhere.mkdir(mode=0o700)
+    elif target == "file":
+        elsewhere.write_text("")
+    store.directory().parent.mkdir(parents=True, exist_ok=True)
+    store.directory().symlink_to(elsewhere)
+    with pytest.raises(store.FileStoreError, match="is not a directory"):
+        store.turn_on()
+    assert target != "directory" or list(elsewhere.iterdir()) == []
+
+
+def test_a_link_put_there_later_is_reported(tmp_path):
+    store.turn_on()
+    store.directory().rename(tmp_path / "elsewhere")
+    store.directory().symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(store.FileStoreError, match="is not a directory"):
+        store.check()
+
+
+def test_a_directory_of_another_user_is_refused(monkeypatch):
+    store.directory().mkdir(mode=0o700, parents=True)
+    uid = os.geteuid()
+    monkeypatch.setattr(store.os, "geteuid", lambda: uid + 1)
+    with pytest.raises(store.FileStoreError, match=f"another user .uid {uid}"):
+        store.turn_on()
+    assert _names() == []
+
+
 def test_turning_it_on_again_keeps_the_key_and_the_credentials():
     store.turn_on()
     store.save("profile-1", "secret-token")
