@@ -12,6 +12,7 @@ import secrets
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 
 from . import activity, connectors, credential_text, gemini_models, gpt_windows, grok_models, net_scope, oauth_credential, openai_credential, secret_store, unsaved_credentials
 from .openai_models import upgrade_reasoning_effort
@@ -638,10 +639,18 @@ def update_profile(profile_id: str, **changes) -> Profile:
             pool.profiles = [updated if p.id == profile_id else p for p in pool.profiles]
         save_pool(pool)
 
-    changed = ", ".join(f"{k}={v}" for k, v in changes.items())
+    changed = ", ".join(f"{k}={_server_of(v) if k == 'base_url' and v else v}" for k, v in changes.items())
     activity.record("config", f"{updated.name} updated", meta=changed)
     _record_released_forced_subagents(released, updated)
     return updated
+
+
+def _server_of(base_url: str) -> str:
+    """A base_url as Activity shows it. An address can carry a key in its
+    path, and an Activity-only export is not encrypted."""
+    parts = urlsplit(base_url)
+    server = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+    return server if base_url.rstrip("/") == server else f"{server}/…"
 
 
 def _renumber_priorities_sequentially(profiles: list[Profile]) -> list[Profile]:

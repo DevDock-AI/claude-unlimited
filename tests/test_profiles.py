@@ -217,6 +217,22 @@ def test_update_profile_changes_allowed_fields(fake_store):
     assert updated.enabled is False
 
 
+@pytest.mark.parametrize(("base_url", "shown"), [
+    ("https://gateway.example/v1/made-up-key-1234/anthropic", "https://gateway.example/…"),
+    ("https://me:made-up@key-1234@gateway.example:8443", "https://gateway.example:8443/…"),
+    ("https://gateway.example?key=made-up-key-1234", "https://gateway.example/…"),
+    ("https://gateway.example#made-up-key-1234", "https://gateway.example/…"),
+    ("http://[::1]:5566/", "http://[::1]:5566"),
+    ("http://127.0.0.1:5566", "http://127.0.0.1:5566"),
+    (None, "None"),
+])
+def test_activity_shows_the_server_of_a_base_url_and_nothing_more(fake_store, base_url, shown):
+    p = profiles.create_profile(name="Gateway", kind="api", credential="test-key-5678", base_url="https://old.example")
+    profiles.update_profile(p.id, priority=2, base_url=base_url)
+    assert activity.list_events()[0].meta == f"priority=2, base_url={shown}"
+    assert profiles.list_profiles()[0].base_url == base_url
+
+
 def test_update_profile_rejects_unknown_field(fake_store):
     p = profiles.create_profile(name="X", kind="oauth", credential="sk-ant-12345678", account_uuid="acct-x")
     with pytest.raises(profiles.ValidationError):
