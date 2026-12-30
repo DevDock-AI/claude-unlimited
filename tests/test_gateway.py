@@ -2446,6 +2446,25 @@ def test_gateway_sends_the_stripped_body_to_a_non_anthropic_api_profile(pool_env
     assert sent[0]["system"] == [{"type": "text", "text": "You are Claude Code."}]
 
 
+def test_the_ids_left_out_for_another_provider_still_reach_the_subscription_that_takes_over(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="api", priority=1, automatic=True, enabled=True, base_url="http://127.0.0.1:5566"),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True, account_uuid="acct-b")]))
+    sent = []
+
+    def transport(req):
+        sent.append(json.loads(json.loads(req.body)["metadata"]["user_id"]))
+        if "127.0.0.1" in req.url:
+            raise ConnectionRefusedError("refused")
+        return fake_response(200)
+
+    user_id = json.dumps({"device_id": "dev", "account_uuid": "mine", "session_id": "ses"})
+    body = json.dumps({"model": "m", "metadata": {"user_id": user_id}, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert Gateway(transport=transport).handle("POST", "/v1/messages", {}, body).status == 200
+    assert sent[0] == {"session_id": "ses"}
+    assert sent[-1] == {"device_id": "dev", "account_uuid": "acct-b", "session_id": "ses"}
+
+
 def test_a_large_error_body_is_forwarded_whole_past_the_peek_cap():
     head = b"x" * gateway_module._MAX_ERROR_BODY_PEEK
     tail = b"tail"
