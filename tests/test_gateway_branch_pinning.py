@@ -198,6 +198,23 @@ def test_the_main_branch_is_never_given_the_forced_profile(pool_env):
 
 # ---- pin stability (cache affinity) ---------------------------------------
 
+def test_a_branch_keeps_its_account_when_anthropic_cannot_be_reached(pool_env):
+    save_pool(Pool(profiles=[prof("a"), prof("b")]))
+    down = [False]
+
+    def transport(req):
+        if down[0]:
+            raise TimeoutError("timed out")
+        return fake_response(200, HEALTHY)
+
+    gw = Gateway(transport=transport)
+    first = serve(gw, hdrs(agent="ag1"), distribute=True)
+    down[0] = True
+    assert serve(gw, hdrs(agent="ag1"), distribute=True).status == 503
+    down[0] = False
+    assert serve(gw, hdrs(agent="ag1"), distribute=True).profile_id == first.profile_id
+
+
 def test_a_branch_stays_on_its_account_across_turns(pool_env):
     # The cache-affinity guarantee: same branch -> same account every turn.
     save_pool(Pool(profiles=[prof("a"), prof("b")]))
