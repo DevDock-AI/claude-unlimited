@@ -1452,8 +1452,8 @@ class Gateway:
         may_create_pin = method == "POST" and path.rstrip("/").endswith("/v1/messages")
 
         # ECO compacts the body ONCE for this request; every rotation attempt
-        # then sends the same compacted bytes. Default tier is "off", in which
-        # case this is a no-op returning the original object.
+        # then starts from the same compacted bytes. Default tier is "off", in
+        # which case this is a no-op returning the original object.
         eco_body: Optional[bytes] = None
         eco_stats = eco.CompactionStats()
         # When this request stops waiting for a concurrency slot, across every
@@ -1725,18 +1725,12 @@ class Gateway:
             # This endpoint already refused the requested model once: send the
             # Profile's default straight away rather than paying the same 404
             # and retry on every request.
-            forced = _force_model_body(profile, eco_body)
-            if forced is not None:
-                eco_body = forced
-            stripped = _strip_billing_header_body(profile, eco_body)
-            if stripped is not None:
-                eco_body = stripped
-            known_bad = self._default_model_body(profile, eco_body)
-            if known_bad is not None:
-                eco_body = known_bad
-            claude_effort = openai_models.claude_effort_for(request_model(eco_body), pool.settings.model_parity)
+            send_body = _force_model_body(profile, eco_body) or eco_body
+            send_body = _strip_billing_header_body(profile, send_body) or send_body
+            send_body = self._default_model_body(profile, send_body) or send_body
+            claude_effort = openai_models.claude_effort_for(request_model(send_body), pool.settings.model_parity)
             try:
-                upstream_req = build_upstream_request(profile, credential, method, path, headers, eco_body,
+                upstream_req = build_upstream_request(profile, credential, method, path, headers, send_body,
                                                       claude_effort=claude_effort)
             except ValueError:
                 # A structurally invalid inbound request (e.g. over the body
@@ -1861,6 +1855,9 @@ class Gateway:
                         canonical_body = json.loads(eco_body)
                         canonical_body["messages"] = repaired_history
                         eco_body = json.dumps(canonical_body).encode("utf-8")
+                        attempt_body = json.loads(send_body)
+                        attempt_body["messages"] = repaired_history
+                        send_body = json.dumps(attempt_body).encode("utf-8")
                         observation = classify(resp.status, filter_response_headers(resp.headers), now)
                         activity.record("session", "Retried rejected historical thinking signature",
                                         meta="one request-only repair; active tool turn preserved")
@@ -1916,9 +1913,9 @@ class Gateway:
                 # Only a turn tells: a server that cannot count tokens refuses
                 # that for every model, and serves them all.
                 if is_turn and _is_model_refusal(observation.status_code, error_body):
-                    self._remember_rejected_model(profile, request_model(eco_body))
+                    self._remember_rejected_model(profile, request_model(send_body))
                     retried = self._maybe_retry_with_default_model(
-                        profile, credential, method, path, headers, eco_body, now,
+                        profile, credential, method, path, headers, send_body, now,
                         parity=pool.settings.model_parity)
                     if retried is not None:
                         resp.connection.close()  # the first attempt's response is being discarded
@@ -2047,7 +2044,7 @@ class Gateway:
 
             body_chunks = self._wrap_with_usage_capture(resp.body_chunks, resp.headers, profile.id, project_id,
                                                          eco_stats=eco_stats,
-                                                         sent_bytes=len(eco_body or body),
+                                                         sent_bytes=len(send_body or body),
                                                          decision_reason=decision.reason,
                                                          is_subagent=is_subagent, session_id=session_id)
             body_chunks = self._wrap_with_in_flight_clear(body_chunks, profile.id, slot, resp.connection)
