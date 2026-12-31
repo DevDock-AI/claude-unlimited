@@ -3912,16 +3912,17 @@ class Gateway:
                                else "higher-priority account is available again and the pool is idle"))
         return PoolSnapshot(profiles=snapshot.profiles, current_profile_id=None)
 
-    def _manual_choice(self, pool: Pool, snapshot: PoolSnapshot, now: datetime,
+    def _manual_choice(self, pool: Pool, snapshot: PoolSnapshot, now: datetime, attempted: set,
                        fit: Optional[RequestFit] = None) -> RoutingDecision:
         """Global (non-branch) routing: a standing "Take over" wins over the
         rotation pointer while its Profile is still ELIGIBLE; otherwise this is
         the unchanged sticky choose(). Cleared as soon as that Profile stops
-        being usable, so a manual override can never strand the pool."""
+        being usable or fails this request, so a manual override can never
+        strand the pool."""
         manual = self._manual_profile_id
         if manual is not None:
             chosen = next((rt for rt in snapshot.profiles if rt.profile_id == manual), None)
-            if chosen is not None and chosen.state == ProfileState.ELIGIBLE:
+            if chosen is not None and chosen.state == ProfileState.ELIGIBLE and manual not in attempted:
                 if not fits(chosen, fit):
                     # Honoured, not substituted — but not sent either (see
                     # _forced_decision): the client is asked to compact.
@@ -3935,7 +3936,7 @@ class Gateway:
                                                          "Take over — served anyway, not rotated")
                 return RoutingDecision(profile_id=manual, reason="manual_override")
             self._manual_profile_id = None
-        return choose(snapshot, now, fit)
+        return choose(snapshot, now, fit, exclude=frozenset(attempted))
 
     def _record_branch_move(self, pool: Pool, from_id: str, to_id: str, why: str = "unavailable") -> None:
         """A pinned agent had to leave its account: it stopped being eligible,
@@ -3975,7 +3976,7 @@ class Gateway:
         distribute = distribute or pool.settings.distribute_sessions_default
         forced_profile = self._forced_subagent_profile(pool) if is_subagent else None
         if key is None or not (distribute or app_pinned or forced_profile is not None):
-            return self._manual_choice(pool, snapshot, now, fit)
+            return self._manual_choice(pool, snapshot, now, attempted, fit)
 
         pinned = self._live_pin(key, attempted, snapshot, now, fit)
         if pinned is not None:

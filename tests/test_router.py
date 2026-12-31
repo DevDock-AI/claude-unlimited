@@ -79,6 +79,26 @@ def test_non_automatic_profile_only_chosen_if_already_current():
     assert choose(pool2, NOW).profile_id == "a"
 
 
+def test_an_account_this_request_already_tried_is_not_chosen_again():
+    """It can still be ELIGIBLE after refusing: it reports credits, or its
+    reset time has already passed."""
+    pool = PoolSnapshot(profiles=[rt("a", priority=1), rt("b", priority=2), rt("c", priority=3)],
+                         current_profile_id="a")
+    decision = choose(pool, NOW, exclude=frozenset({"a"}))
+    assert (decision.profile_id, decision.reason) == ("b", "rotated")
+    assert choose(pool, NOW, exclude=frozenset({"a", "b"})).profile_id == "c"
+    decision = choose(pool, NOW, exclude=frozenset({"a", "b", "c"}))
+    assert (decision.profile_id, decision.reason) == (None, "no_eligible_profile")
+
+
+def test_a_tried_account_is_no_way_out_when_the_others_spent_their_fable_week():
+    pool = PoolSnapshot(profiles=[
+        rt("a"), rt("b", leave_on_fable_limit=True, blocked_models=frozenset({"claude-fable-5"}))],
+        current_profile_id="a")
+    decision = choose(pool, NOW, exclude=frozenset({"a"}))
+    assert (decision.profile_id, decision.reason) == ("b", "fable_limit_no_alternative")
+
+
 def test_usage_snapshot_below_threshold_stays_eligible():
     pool = PoolSnapshot(profiles=[rt("a")], current_profile_id="a")
     new_pool = observe(pool, "a", UsageSnapshot(percent=40.0, resets_at=None, confidence="measured"), NOW)

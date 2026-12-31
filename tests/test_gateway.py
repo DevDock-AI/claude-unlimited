@@ -445,6 +445,56 @@ def test_rotates_transparently_on_quota_exhausted_without_client_seeing_it(pool_
     assert calls[1] == "Bearer tok-b"
 
 
+def _refusing_with_a_reset_already_past(*refusing):
+    """A gateway whose `refusing` accounts are out of quota until a time this
+    computer's clock has already passed, and the calls it made."""
+    past = str(int(real_time.time()) - 5)
+    calls = []
+
+    def transport(req):
+        calls.append(req.headers.get("Authorization").removeprefix("Bearer tok-"))
+        if calls[-1] in refusing:
+            return fake_response(429, {"anthropic-ratelimit-unified-5h-status": "rejected",
+                                        "anthropic-ratelimit-unified-5h-reset": past})
+        return fake_response(200)
+
+    return Gateway(transport=transport), calls
+
+
+def test_rotates_when_the_reset_of_the_refusing_account_is_already_past(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw, calls = _refusing_with_a_reset_already_past("a")
+    results = [gw.handle("POST", "/v1/messages", {}, b"{}") for _ in range(2)]
+    assert [(r.status, r.profile_id) for r in results] == [(200, "b"), (200, "b")]
+    assert calls == ["a", "b", "b"]
+
+
+def test_each_account_is_asked_once_when_all_refuse_with_a_past_reset(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw, calls = _refusing_with_a_reset_already_past("a", "b")
+    result = gw.handle("POST", "/v1/messages", {}, b"{}")
+    assert (result.status, result.error) == (503, "no_eligible_profile")
+    assert calls == ["a", "b"]
+
+
+def test_a_take_over_ends_when_that_account_refuses_with_a_past_reset(pool_env):
+    save_pool(Pool(profiles=[
+        Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
+        Profile(id="b", name="B", kind="oauth", priority=2, automatic=True, enabled=True),
+    ]))
+    gw, calls = _refusing_with_a_reset_already_past("b")
+    assert gw.force_active("b") is True
+    results = [gw.handle("POST", "/v1/messages", {}, b"{}") for _ in range(2)]
+    assert [(r.status, r.profile_id) for r in results] == [(200, "a"), (200, "a")]
+    assert calls == ["b", "a", "a"]
+
+
 def test_sticky_after_success_prefers_same_profile_next_request(pool_env):
     save_pool(Pool(profiles=[
         Profile(id="a", name="A", kind="oauth", priority=1, automatic=True, enabled=True),
