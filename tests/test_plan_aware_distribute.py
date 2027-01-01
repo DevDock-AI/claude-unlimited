@@ -60,7 +60,7 @@ def old_branch_weights(candidates, now):
         base = router._MIN_BRANCH_WEIGHT if rate is None else max(router._MIN_BRANCH_WEIGHT, rate)
         if cap is not None:
             base = min(base, cap)
-        weights[p.profile_id] = base * router._five_hour_room(p, now)
+        weights[p.profile_id] = base * router._burst_room(p, now)
     rated = [weights[pid] for pid, r in rates.items() if r is not None]
     if rated:
         no_weekly_cap = min(router._MIN_BRANCH_WEIGHT, min(rated))
@@ -150,14 +150,52 @@ def test_pros_share_shrinks_as_maxes_join_and_returns_to_equal_when_only_pros_re
     assert after["pro"] == pytest.approx(0.5)
 
 
-def test_a_20x_and_a_1x_account_each_get_roughly_their_share():
+def test_a_10x_and_a_1x_account_each_get_roughly_their_share():
     snapshot = pool(weekly("big", plan="ultra"), weekly("small", plan="pro"))
-    # 20x over 1x, clamped to the 10x ceiling.
-    ideal_small = 1 / (1 + router._MAX_CAPACITY_RATIO)
+    big, small = plan_capacity.capacity("oauth", "ultra"), plan_capacity.capacity("oauth", "pro")
+    ideal_small = small / (big + small)
     counts = place(snapshot, 100)
     # Not starved, not overloaded: within a factor of two of its capacity share.
     assert 0.5 * ideal_small <= counts.get("small", 0) / 100 <= 2 * ideal_small
     assert counts["big"] >= 8 * counts.get("small", 0)
+
+
+# ---- an account with a weekly window and no 5h one (Claude Ultra) -----------
+
+def weekly_only(pid, percent, hours, **kw):
+    return rt(pid, last_usage_percent=percent, resets_at=NOW + timedelta(hours=hours),
+              window_label="weekly", **kw)
+
+
+def test_an_ultra_on_pace_weighs_twice_a_max():
+    # Ultra's week is 10x Pro and Max's is 5x.
+    weights = _branch_weights([weekly_only("ultra", 49.0, 84, plan="ultra"),
+                               weekly("max", 51.0, 84, plan="max")], NOW)
+    assert weights["ultra"] / weights["max"] == pytest.approx(2.0)
+
+
+def test_a_weekly_only_account_ahead_of_pace_slows_down_more_than_its_spend_rate():
+    # 49% of the week gone after one day of seven: with no 5h window to stop
+    # it, a busy day would otherwise take the whole week.
+    on_pace = _branch_weights([weekly_only("u", 14.0, 144)], NOW)["u"]
+    ahead = _branch_weights([weekly_only("u", 49.0, 144)], NOW)["u"]
+    spend_rate_alone = (98 - 49) / (98 - 14)
+    assert ahead / on_pace < 0.75 * spend_rate_alone
+
+
+def test_a_weekly_only_account_behind_pace_is_not_slowed():
+    p = weekly_only("u", 60.0, 24)
+    assert router._burst_room(p, NOW) == 1.0
+    assert _branch_weights([p], NOW)["u"] == pytest.approx(router._weekly_spend_rate(p, NOW))
+
+
+@pytest.mark.parametrize("percent,hours", [(None, 100), (float("nan"), 100), (97.0, -1)])
+def test_a_weekly_only_account_unread_or_past_its_reset_has_full_room(percent, hours):
+    assert router._burst_room(weekly_only("u", percent, hours), NOW) == pytest.approx(1.0)
+
+
+def test_a_weekly_only_account_at_its_threshold_keeps_a_floor():
+    assert router._burst_room(weekly_only("u", 98.0, 100), NOW) == 0.05
 
 
 def test_equal_plans_still_share_evenly():

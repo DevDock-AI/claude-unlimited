@@ -6,7 +6,7 @@ from claude_unlimited.plan_capacity import capacity
 
 
 @pytest.mark.parametrize("kind,plan,expected", [
-    ("oauth", "pro", 1), ("oauth", "max", 5), ("oauth", "ultra", 20),
+    ("oauth", "pro", 1), ("oauth", "max", 5), ("oauth", "ultra", 10),
     ("oauth", "team", 1.5), ("oauth", "team_premium", 6),
     (None, "pro", 1),                       # kind None reads as oauth
     ("codex", "free", 0.25), ("codex", "go", 0.5), ("codex", "plus", 1),
@@ -22,7 +22,7 @@ def test_case_spacing_hyphens_and_underscores_do_not_matter(plan):
     assert capacity("oauth", plan) == 5
 
 
-@pytest.mark.parametrize("plan,expected", [("max_20x", 20), ("Max 20x", 20), ("pro-annual", 1),
+@pytest.mark.parametrize("plan,expected", [("max_20x", 10), ("Max 20x", 10), ("pro-annual", 1),
                                             ("plus_monthly", 1)])
 def test_a_suffix_is_tolerated_and_the_longest_listed_key_wins(plan, expected):
     kind = "codex" if plan.startswith("plus") else "oauth"
