@@ -313,13 +313,13 @@ def test_a_weekly_only_account_uses_its_switch_threshold_as_the_ceiling():
 
 
 def test_5h_scaling_skips_daily_and_monthly_primary_windows():
-    from claude_unlimited.router import _five_hour_room
+    from claude_unlimited.router import _burst_room
     daily = _rt("d", kind="codex", last_usage_percent=90.0, window_label="daily",
                 resets_at=NOW + timedelta(hours=10))
     five = _rt("f", kind="codex", last_usage_percent=90.0, window_label="5h",
                resets_at=NOW + timedelta(hours=2))
-    assert _five_hour_room(daily, NOW) == 1.0
-    assert _five_hour_room(five, NOW) < 0.1
+    assert _burst_room(daily, NOW) == 1.0
+    assert _burst_room(five, NOW) < 0.1
 
 
 def test_an_api_key_never_outweighs_a_subscription_low_on_5h_room():

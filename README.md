@@ -710,7 +710,8 @@ agent when the session starts, and each subagent when it's spawned — is placed
 quota would otherwise go to waste**. Each account takes a share of new agents in proportion
 to its unused weekly quota per hour left before its week resets (capped at three times the
 pool's median, so one account never takes everything), scaled down as its 5-hour window
-fills. API keys and accounts without a weekly window take only a small share. Two accounts at 50% weekly: the one resetting tomorrow takes about three new
+fills. An account with no 5-hour window (Claude Ultra) is scaled down instead while it is
+ahead of an even spend of its week, so one busy day does not use the whole week. API keys and accounts without a weekly window take only a small share. Two accounts at 50% weekly: the one resetting tomorrow takes about three new
 agents for every one the account resetting in three days takes, and an account nearly out
 for the week takes few. A Claude account whose week is at 100% takes no new agents until the
 week resets, unless no other account can take them; agents already on it stay. A percentage

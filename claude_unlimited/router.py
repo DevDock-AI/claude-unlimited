@@ -560,17 +560,27 @@ def _weekly_spend_rate(p: ProfileRuntime, now: datetime) -> Optional[float]:
     return headroom / hours
 
 
-def _five_hour_room(p: ProfileRuntime, now: datetime) -> float:
-    """How much of the 5h window is left before the switch threshold, as a
-    0.05..1 multiplier: piling branches onto an account about to hit its 5h
-    limit only moves them again shortly, each move a prompt-cache miss.
-    1.0 when the primary window isn't 5h, is unread, or has already reset."""
+def _burst_room(p: ProfileRuntime, now: datetime) -> float:
+    """How freely the account can take new branches right now, as a 0.05..1
+    multiplier.
+
+      * With a 5h window: how much of it is left before the switch threshold.
+        Piling branches onto an account about to hit its 5h limit only moves
+        them again shortly, each move a prompt-cache miss.
+      * With a weekly window only (Claude Ultra has no 5h limit): nothing stops
+        a busy day from spending the whole week, so its pace does. 1.0 at or
+        under an even spend of the week, less the further ahead of it.
+      * 1.0 for any other primary window, and for a 5h one that is unread or
+        has already reset."""
+    threshold = p.switch_threshold if p.switch_threshold > 0 else 100.0
+    if p.window_label == "weekly":
+        room = (_weekly_spend_rate(p, now) or 0.0) / (threshold / _WEEK_HOURS)
+        return min(1.0, max(0.05, room))
     if p.window_label not in (None, "5h"):
         return 1.0
     percent = _clean_percent(p.last_usage_percent)
     if percent is None or (p.resets_at is not None and p.resets_at <= now):
         return 1.0
-    threshold = p.switch_threshold if p.switch_threshold > 0 else 100.0
     return min(1.0, max(0.05, (threshold - percent) / threshold))
 
 
@@ -607,7 +617,7 @@ def _capacity_factors(candidates: list) -> dict[str, float]:
 def _branch_weights(candidates: list, now: datetime) -> dict[str, float]:
     """Distribute mode's weight per candidate: the weekly spend rate, capped
     at _MAX_WEIGHT_VS_MEDIAN times the candidates' median and floored at
-    _MIN_BRANCH_WEIGHT, times `_five_hour_room`, times `_capacity_factors`.
+    _MIN_BRANCH_WEIGHT, times `_burst_room`, times `_capacity_factors`.
     The spend rate says how badly an unused week needs spending, whatever the
     plan; the capacity factor says how much load the account can take, so the
     cap and floor act on the plan-blind rate and the factor comes after them.
@@ -625,7 +635,7 @@ def _branch_weights(candidates: list, now: datetime) -> dict[str, float]:
         base = _MIN_BRANCH_WEIGHT if rate is None else max(_MIN_BRANCH_WEIGHT, rate)
         if cap is not None:
             base = min(base, cap)
-        weights[p.profile_id] = base * _five_hour_room(p, now) * factors[p.profile_id]
+        weights[p.profile_id] = base * _burst_room(p, now) * factors[p.profile_id]
     rated = [weights[pid] for pid, r in rates.items() if r is not None]
     if rated:
         no_weekly_cap = min(_MIN_BRANCH_WEIGHT, min(rated))

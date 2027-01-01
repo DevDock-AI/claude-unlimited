@@ -719,7 +719,7 @@ def test_the_plan_survives_the_per_tick_runtime_rebuild_and_follows_a_change(poo
 
 def test_distribute_mode_gives_a_big_plan_more_subagents_than_a_small_one(pool_env):
     """End to end through the gateway: subagents placed by distribute mode land
-    on a 20x account far more often than on a 1x one, and the 1x still gets some."""
+    on a 10x account far more often than on a 1x one, and the 1x still gets some."""
     save_pool(Pool(profiles=[prof("big", plan="ultra"), prof("small", plan="pro")]))
     gw = healthy_gateway()
     picks = [serve(gw, hdrs(agent=f"ag{i}"), distribute=True).profile_id for i in range(42)]
